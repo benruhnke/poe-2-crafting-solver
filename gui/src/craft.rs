@@ -1,0 +1,1040 @@
+//! Craft along screen: shows the item and the best next action, and asks what the game did.
+
+use crate::style::{self, money, muted, number, percent};
+use eframe::egui::{self, Color32, RichText, Ui};
+use poe_calc::craft::{
+    Advice, Answers, Bench, Item, ItemMod, ItemRarity, Kind, Outcome, SideRef, Step, side_name,
+};
+use poe_calc::data::{Side, Source};
+use poe_calc::model::Op;
+use poe_calc::problem::{GameData, group_label};
+use poe_calc::solution::Solution;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// One recorded action, with the item before it.
+#[derive(Clone, Serialize, Deserialize)]
+struct Record {
+    action: String,
+    cost: f64,
+    before: Item,
+    fresh_base: bool,
+}
+
+/// What is saved between two runs of the app.
+#[derive(Clone, Serialize, Deserialize)]
+struct Session {
+    item: Item,
+    history: Vec<Record>,
+}
+
+pub struct CraftScreen {
+    bench: Bench,
+    file: PathBuf,
+    divine: f64,
+    session: Session,
+    view: View,
+    editing: Option<Item>,
+    search: String,
+    error: Option<String>,
+}
+
+/// Everything that is computed from the item, once per change.
+struct View {
+    advice: Advice,
+    outcomes: Vec<Outcome>,
+    /// Which mods to put Forgemarks on, if the advice is a Reforge.
+    marks: Vec<String>,
+    /// Costs of all usable actions; only computed when the list is open.
+    alternatives: Option<Vec<(usize, f64)>>,
+    /// Action being recorded, the answers so far, and the current question.
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    action: usize,
+    answers: Answers,
+    step: Step,
+    /// Options of an Add question: (mod, chance, cost to finish afterwards if this is the last question).
+    options: Vec<AddOption>,
+}
+
+impl View {
+    fn new(b: &Bench, item: &Item) -> View {
+        let advice = b.advise(item);
+        let outcomes = advice.action.map_or(Vec::new(), |a| b.outcomes(item, a));
+        let mut marks = Vec::new();
+        if let Some(a) = advice
+            .action
+            .filter(|&a| matches!(b.recipes[a].action.op, Op::Reforge { .. }))
+        {
+            let mut answers = Answers::default();
+            while let Step::Pick { question, from } = b.step(item, a, &answers)
+                && question.contains("do you mark")
+                && let Some(&best) = from.first()
+            {
+                answers.picked.push(best);
+                marks.push(b.mod_text(item.mods[best].kind));
+            }
+        }
+        View {
+            advice,
+            outcomes,
+            marks,
+            alternatives: None,
+            pending: None,
+        }
+    }
+}
+
+impl CraftScreen {
+    pub fn new(data: &GameData, solution: Arc<Solution>, file: PathBuf) -> Result<Self, String> {
+        let p = &solution.header.problem;
+        let bench = Bench {
+            class: Arc::new(data.class(&p.class)?.clone()),
+            model: solution.model(data)?,
+            recipes: Arc::new(p.recipes(data)?),
+            solution: solution.clone(),
+        };
+        if solution.header.actions.len() != bench.recipes.len()
+            || solution
+                .header
+                .actions
+                .iter()
+                .zip(bench.recipes.iter())
+                .any(|(a, r)| *a != r.action.name)
+        {
+            return Err("the prices or the solver have changed since it was solved".into());
+        }
+        let saved = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Session>(&t).ok());
+        let session = saved.unwrap_or(Session {
+            item: Item::base(),
+            history: Vec::new(),
+        });
+        let view = View::new(&bench, &session.item);
+        Ok(CraftScreen {
+            bench,
+            file,
+            divine: solution.header.divine,
+            session,
+            view,
+            editing: None,
+            search: String::new(),
+            error: None,
+        })
+    }
+
+    fn changed(&mut self) {
+        self.view = View::new(&self.bench, &self.session.item);
+        self.search.clear();
+        let text = serde_json::to_string(&self.session).expect("a session can be written as text");
+        self.error = std::fs::write(&self.file, text)
+            .err()
+            .map(|e| format!("Progress is not saved: {e}"));
+    }
+
+    fn money(&self, ex: f64) -> String {
+        money(ex, self.divine)
+    }
+
+    /// Start recording an action, or go on after an answer.
+    fn record(&mut self, action: usize, answers: Answers) {
+        match self.bench.step(&self.session.item, action, &answers) {
+            Step::Done(next) => {
+                let r = &self.bench.recipes[action].action;
+                let before = std::mem::replace(&mut self.session.item, next);
+                self.session.history.push(Record {
+                    action: r.name.clone(),
+                    cost: r.cost,
+                    before,
+                    fresh_base: self.bench.is_restart(action),
+                });
+                self.changed();
+            }
+            step => {
+                let mut options = Vec::new();
+                if let Step::Add {
+                    options: list,
+                    reveal,
+                    ..
+                } = &step
+                {
+                    for c in list {
+                        let mut a = answers.clone();
+                        a.added.push(c.new);
+                        let cost = match self.bench.step(&self.session.item, action, &a) {
+                            Step::Done(x) => Some(self.bench.advise(&x).cost),
+                            _ => None,
+                        };
+                        options.push((c.new, c.chance, cost));
+                    }
+                    if reveal.is_some() {
+                        // Best option first; of equally good ones a desecration-only mod, because
+                        // that is what the solver assumes.
+                        let key = |o: &(ItemMod, Option<f64>, Option<f64>)| {
+                            o.2.unwrap_or(f64::INFINITY)
+                                * if matches!(o.0.kind, Kind::Special(_)) {
+                                    0.99
+                                } else {
+                                    1.0
+                                }
+                        };
+                        options.sort_by(|a, b| key(a).total_cmp(&key(b)));
+                    }
+                }
+                self.search.clear();
+                self.view.pending = Some(Pending {
+                    action,
+                    answers,
+                    step,
+                    options,
+                });
+            }
+        }
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui) {
+        if let Some(e) = &self.error {
+            ui.label(RichText::new(e).color(style::BAD));
+        }
+        egui::Panel::right("history")
+            .resizable(true)
+            .default_size(250.0)
+            .show(ui, |ui| self.history(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    if self.editing.is_some() {
+                        style::card(ui, |ui| self.edit(ui));
+                        return;
+                    }
+                    style::card(ui, |ui| self.item(ui));
+                    if self.view.pending.is_some() {
+                        style::card(ui, |ui| self.question(ui));
+                    } else {
+                        style::card(ui, |ui| self.advice(ui));
+                        style::card(ui, |ui| self.others(ui));
+                    }
+                });
+        });
+    }
+
+    // ----- item -----
+
+    fn item(&mut self, ui: &mut Ui) {
+        let item = self.session.item.clone();
+        let color = match item.rarity {
+            ItemRarity::Normal => Color32::WHITE,
+            ItemRarity::Magic => style::MAGIC,
+            ItemRarity::Rare => Color32::from_rgb(240, 226, 110),
+        };
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("{:?} {}", item.rarity, self.bench.class.name))
+                    .size(19.0)
+                    .strong()
+                    .color(color),
+            );
+            muted(
+                ui,
+                format!("item level {}", self.bench.solution.header.problem.ilvl),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.view.pending.is_none()
+                    && ui
+                        .button("Set item...")
+                        .on_hover_text("Enter an item you already have, or correct this one")
+                        .clicked()
+                {
+                    self.editing = Some(item.clone());
+                }
+            });
+        });
+        let pick = match &self.view.pending {
+            Some(Pending {
+                step: Step::Pick { from, .. },
+                ..
+            }) => Some(from.clone()),
+            _ => None,
+        };
+        let picked = self
+            .view
+            .pending
+            .as_ref()
+            .map_or(Vec::new(), |p| p.answers.picked.clone());
+        let mut clicked = None;
+        for side in [Side::Prefix, Side::Suffix] {
+            let cap = match item.rarity {
+                ItemRarity::Normal => 0,
+                ItemRarity::Magic => 1,
+                ItemRarity::Rare => 3,
+            };
+            let here: Vec<usize> = (0..item.mods.len())
+                .filter(|&i| self.bench.side(item.mods[i].kind) == side)
+                .collect();
+            for &i in &here {
+                ui.horizontal(|ui| {
+                    ui.add_sized([52.0, 20.0], egui::Label::new(RichText::new(side_name(side)).small().color(style::MUTED)));
+                    let mut text = mod_label(&self.bench, &item.mods[i]);
+                    if picked.contains(&i) {
+                        text = text.strikethrough();
+                    }
+                    match &pick {
+                        Some(from) if from.contains(&i) => {
+                            let first = from[0] == i;
+                            if ui.button(text).clicked() {
+                                clicked = Some(i);
+                            }
+                            if first && self.view.pending.as_ref().is_some_and(|p| self.bench.recipes[p.action].action.name.starts_with("Reforge") && matches!(&p.step, Step::Pick { question, .. } if question.contains("do you mark"))) {
+                                ui.label(RichText::new("mark this one").small().color(style::GOLD));
+                            }
+                        }
+                        _ => {
+                            ui.label(text);
+                        }
+                    }
+                });
+            }
+            for _ in here.len()..cap {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [52.0, 20.0],
+                        egui::Label::new(
+                            RichText::new(side_name(side)).small().color(style::MUTED),
+                        ),
+                    );
+                    ui.label(
+                        RichText::new("empty")
+                            .italics()
+                            .color(Color32::from_rgb(105, 100, 95)),
+                    );
+                });
+            }
+        }
+        if item.rune {
+            muted(ui, "Astrid's Creativity is socketed");
+        }
+        if let (Some(i), Some(p)) = (clicked, &self.view.pending) {
+            let (action, mut answers) = (p.action, p.answers.clone());
+            answers.picked.push(i);
+            self.record(action, answers);
+        }
+    }
+
+    // ----- advice -----
+
+    fn advice(&mut self, ui: &mut Ui) {
+        let Some(action) = self.view.advice.action else {
+            style::title(ui, "Finished!");
+            ui.label("The item has everything you asked for.");
+            if ui.button("Start a new item").clicked() {
+                let restart = (0..self.bench.recipes.len())
+                    .find(|&a| self.bench.is_restart(a))
+                    .expect("Restart is always offered");
+                self.record(restart, Answers::default());
+            }
+            return;
+        };
+        let bench = self.bench.clone();
+        let r = &bench.recipes[action];
+        let restart = bench.is_restart(action);
+        let buy = matches!(r.action.op, Op::Buy { .. });
+        muted(ui, "Best next step");
+        let name = if restart {
+            "Discard it and start over"
+        } else {
+            &r.action.name
+        };
+        ui.label(RichText::new(name).size(22.0).strong().color(style::GOLD));
+        // If the plan begins with a bought Magic item, starting over needs no Normal base.
+        let nothing = restart && bench.starts_with_buy();
+        ui.horizontal_wrapped(|ui| {
+            if nothing {
+                return;
+            }
+            let items: Vec<String> = r
+                .items
+                .iter()
+                .map(|i| {
+                    if i.count > 1 {
+                        format!("{} x {}", i.count, i.item)
+                    } else {
+                        i.item.clone()
+                    }
+                })
+                .collect();
+            ui.label(format!(
+                "Uses {} ({})",
+                items.join(" + "),
+                self.money(r.price())
+            ));
+        });
+        if !self.view.marks.is_empty() {
+            ui.label(format!("Mark: {}", self.view.marks.join("; ")));
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("Expected cost to finish: {}", self.money(self.view.advice.cost))).strong());
+            let fresh = bench.solution.header.overview.expected;
+            muted(ui, format!("(starting over: {})", self.money(fresh)));
+            if !self.view.advice.exact {
+                ui.label(RichText::new("estimate").color(style::LOW)).on_hover_text("This item is outside the paths the solver looked at, so the advice only looks a step ahead.");
+            }
+        });
+        ui.add_space(4.0);
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && ui.ctx().memory(|m| m.focused().is_none());
+        if style::main_button(
+            ui,
+            if restart {
+                "I discarded it"
+            } else if buy {
+                "I bought one"
+            } else {
+                "I did this"
+            },
+            true,
+        )
+        .clicked()
+            || enter
+        {
+            self.record(action, Answers::default());
+            return;
+        }
+        if !restart && !buy {
+            ui.add_space(4.0);
+            egui::Grid::new("odds")
+                .num_columns(4)
+                .striped(true)
+                .spacing([14.0, 5.0])
+                .show(ui, |ui| {
+                    for t in ["Chance", "What can happen", "Cost to finish then", ""] {
+                        muted(ui, t);
+                    }
+                    ui.end_row();
+                    for o in self.view.outcomes.iter().take(9) {
+                        ui.label(percent(o.chance));
+                        ui.label(&o.text);
+                        ui.label(self.money(o.cost));
+                        let text = if o.discard > 0.999 {
+                            "discard"
+                        } else if o.discard > 0.5 {
+                            "mostly discard"
+                        } else if o.discard > 0.001 {
+                            "sometimes discard"
+                        } else {
+                            ""
+                        };
+                        muted(ui, text);
+                        ui.end_row();
+                    }
+                });
+            if self.view.outcomes.len() > 9 {
+                let rest: f64 = self.view.outcomes[9..].iter().map(|o| o.chance).sum();
+                muted(
+                    ui,
+                    format!(
+                        "... and {} rarer results ({} together)",
+                        self.view.outcomes.len() - 9,
+                        percent(rest)
+                    ),
+                );
+            }
+        }
+        if self.session.item.mods.is_empty() && !buy {
+            muted(
+                ui,
+                "Making many bases at once? Skip the failures and enter the first one worth keeping with \"Set item...\".",
+            );
+        }
+    }
+
+    fn others(&mut self, ui: &mut Ui) {
+        let open = egui::CollapsingHeader::new("I did something else").show(ui, |ui| {
+            if self.view.alternatives.is_none() {
+                self.view.alternatives = Some(self.bench.alternatives(&self.session.item));
+            }
+            muted(
+                ui,
+                "Every action that can be used now, with the expected cost to finish after it.",
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Search, e.g. chaos")
+                    .desired_width(240.0),
+            );
+            let words = self.search.to_lowercase();
+            let best = self.view.advice.cost;
+            let mut chosen = None;
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("others")
+                        .num_columns(3)
+                        .striped(true)
+                        .spacing([14.0, 4.0])
+                        .show(ui, |ui| {
+                            let list = self.view.alternatives.iter().flatten();
+                            for &(a, cost) in list
+                                .filter(|x| {
+                                    words.split_whitespace().all(|w| {
+                                        self.bench.recipes[x.0]
+                                            .action
+                                            .name
+                                            .to_lowercase()
+                                            .contains(w)
+                                    })
+                                })
+                                .take(80)
+                            {
+                                if ui
+                                    .button(style::action_name(&self.bench.recipes[a].action.name))
+                                    .clicked()
+                                {
+                                    chosen = Some(a);
+                                }
+                                ui.label(self.money(cost));
+                                let more = cost - best;
+                                muted(
+                                    ui,
+                                    if more < 0.01 * best.max(1.0) {
+                                        "as good".into()
+                                    } else {
+                                        format!("+{}", self.money(more))
+                                    },
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+            chosen
+        });
+        if let Some(Some(a)) = open.body_returned {
+            self.record(a, Answers::default());
+        }
+    }
+
+    // ----- what happened? -----
+
+    fn question(&mut self, ui: &mut Ui) {
+        let Some(p) = &self.view.pending else { return };
+        let action = p.action;
+        ui.horizontal(|ui| {
+            muted(
+                ui,
+                format!("After {}", self.bench.recipes[action].action.name),
+            );
+        });
+        let mut chosen: Option<ItemMod> = None;
+        let mut cancel = false;
+        let mut no_more = false;
+        match &p.step {
+            Step::Pick { question, from } => {
+                style::title(ui, question);
+                muted(
+                    ui,
+                    if from.is_empty() {
+                        "No mod fits. Cancel and check the item."
+                    } else {
+                        "Click the mod on the item above."
+                    },
+                );
+            }
+            Step::Add {
+                question,
+                reveal,
+                optional,
+                ..
+            } => {
+                style::title(ui, question);
+                if *optional && ui.button(RichText::new("No other mod").strong()).clicked() {
+                    no_more = true;
+                }
+                let (b, divine) = (&self.bench, self.divine);
+                if let Some(r) = reveal {
+                    ui.label("Take the highest one in this list that the Well of Souls offers.");
+                    for (limit, side) in r.reroll_above.iter().zip(["prefixes", "suffixes"]) {
+                        if let Some(x) = limit {
+                            ui.label(format!("Abyssal Echoes, {side}: reroll if the best option costs more than {} to finish.", self.money(*x)));
+                        }
+                    }
+                }
+                let is_special = |m: &ItemMod| matches!(m.kind, Kind::Special(_) | Kind::Mark(_));
+                let (listed, rest): (Vec<&AddOption>, Vec<&AddOption>) = p
+                    .options
+                    .iter()
+                    .partition(|o| b.wanted(o.0.kind).is_some() || is_special(&o.0));
+                // Unwanted mods: which one hardly matters, so one click per side is enough.
+                let others = |ui: &mut Ui, chosen: &mut Option<ItemMod>| {
+                    ui.horizontal_wrapped(|ui| {
+                        for side in [Side::Prefix, Side::Suffix] {
+                            let list: Vec<_> =
+                                rest.iter().filter(|o| b.side(o.0.kind) == side).collect();
+                            let Some(first) = list.first() else { continue };
+                            let chance: f64 =
+                                list.iter().filter_map(|o| o.1).fold(0.0, |a, b| a + b);
+                            let odds = if chance > 0.0 {
+                                format!(" ({})", percent(chance))
+                            } else {
+                                String::new()
+                            };
+                            if ui
+                                .button(
+                                    RichText::new(format!("An unwanted {}{odds}", side_name(side)))
+                                        .strong(),
+                                )
+                                .clicked()
+                            {
+                                *chosen = Some(ItemMod {
+                                    kind: Kind::Other(SideRef::from(side)),
+                                    ..first.0
+                                });
+                            }
+                        }
+                    });
+                };
+                if reveal.is_none() {
+                    others(ui, &mut chosen);
+                }
+                mod_rows(ui, b, divine, "wanted", listed.into_iter(), &mut chosen);
+                if reveal.is_some() {
+                    others(ui, &mut chosen);
+                }
+                if !rest.is_empty() {
+                    egui::CollapsingHeader::new("Enter the exact unwanted mod").show(ui, |ui| {
+                        muted(ui, "Only needed if you want the item to look right, or for exact odds later.");
+                        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search, e.g. fire").desired_width(240.0));
+                        let words = self.search.to_lowercase();
+                        let found = rest.iter().copied().filter(|o| words.split_whitespace().all(|w| b.mod_text(o.0.kind).to_lowercase().contains(w)));
+                        mod_rows(ui, b, divine, "unwanted", found, &mut chosen);
+                    });
+                }
+            }
+            Step::Done(_) => {}
+        }
+        ui.add_space(4.0);
+        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if cancel {
+            self.view.pending = None;
+        } else if chosen.is_some() || no_more {
+            let mut answers = self
+                .view
+                .pending
+                .as_ref()
+                .map_or(Answers::default(), |p| p.answers.clone());
+            answers.added.extend(chosen);
+            answers.no_more = no_more;
+            self.record(action, answers);
+        }
+    }
+
+    // ----- history -----
+
+    fn history(&mut self, ui: &mut Ui) {
+        let h = &self.session.history;
+        style::title(ui, "This craft");
+        // Actions assume a Normal base at hand, so add the first one.
+        let first = if h.is_empty() {
+            0.0
+        } else {
+            self.bench.solution.header.problem.base_price
+        };
+        let spent: f64 = h.iter().map(|r| r.cost).fold(first, |a, b| a + b);
+        ui.label(format!("Spent: {}", self.money(spent)));
+        ui.label(format!(
+            "Average for this target: {}",
+            self.money(self.bench.solution.header.overview.expected)
+        ));
+        muted(
+            ui,
+            format!(
+                "{} actions, {} items discarded",
+                number_int(h.len()),
+                number_int(h.iter().filter(|r| r.fresh_base).count())
+            ),
+        );
+        let mut undo = false;
+        let mut reset = false;
+        ui.horizontal(|ui| {
+            undo = ui
+                .add_enabled(!h.is_empty(), egui::Button::new("Undo"))
+                .clicked();
+            ui.menu_button("Start over...", |ui| {
+                ui.label("Forget this craft and its costs?");
+                if ui.button("Yes, start over").clicked() {
+                    reset = true;
+                    ui.close();
+                }
+            });
+        });
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for (i, r) in h.iter().enumerate().rev().take(200) {
+                    ui.horizontal_wrapped(|ui| {
+                        muted(ui, format!("{}.", i + 1));
+                        ui.label(if r.fresh_base {
+                            "Start over"
+                        } else {
+                            &r.action
+                        });
+                    });
+                }
+            });
+        if undo && let Some(r) = self.session.history.pop() {
+            self.session.item = r.before;
+            self.editing = None;
+            self.changed();
+        }
+        if reset {
+            self.session = Session {
+                item: Item::base(),
+                history: Vec::new(),
+            };
+            self.editing = None;
+            self.changed();
+        }
+    }
+
+    // ----- set item -----
+
+    fn edit(&mut self, ui: &mut Ui) {
+        let Some(mut item) = self.editing.take() else {
+            return;
+        };
+        style::title(ui, "Set item");
+        ui.horizontal(|ui| {
+            for r in [ItemRarity::Normal, ItemRarity::Magic, ItemRarity::Rare] {
+                ui.selectable_value(&mut item.rarity, r, format!("{r:?}"));
+            }
+        });
+        let mut remove = None;
+        egui::Grid::new("edit")
+            .num_columns(5)
+            .spacing([14.0, 4.0])
+            .show(ui, |ui| {
+                for i in 0..item.mods.len() {
+                    let m = &mut item.mods[i];
+                    if ui.small_button("×").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.label(mod_label(&self.bench, m));
+                    let regular = matches!(m.kind, Kind::Regular { .. } | Kind::Other(_));
+                    if regular {
+                        ui.checkbox(&mut m.fractured, "fractured");
+                        ui.checkbox(&mut m.desecrated, "desecrated");
+                        ui.checkbox(&mut m.crafted, "crafted")
+                            .on_hover_text("It came from an essence");
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(i) = remove {
+            item.mods.remove(i);
+        }
+        let problem = self.item_problem(&item);
+        ui.horizontal(|ui| {
+            if style::main_button(ui, "Use this item", problem.is_none()).clicked() {
+                let before = std::mem::replace(&mut self.session.item, item.clone());
+                self.session.history.push(Record {
+                    action: "Item set by hand".into(),
+                    cost: 0.0,
+                    before,
+                    fresh_base: false,
+                });
+                self.changed();
+                return;
+            }
+            if ui.button("Cancel").clicked() {
+                return;
+            }
+            if let Some(p) = &problem {
+                ui.label(RichText::new(p).color(style::LOW));
+            }
+            self.editing = Some(item);
+        });
+        let Some(item) = &mut self.editing else {
+            return;
+        };
+        ui.separator();
+        ui.label("Add a mod:");
+        let b = &self.bench;
+        ui.horizontal_wrapped(|ui| {
+            for side in [Side::Prefix, Side::Suffix] {
+                if ui
+                    .button(format!("An unwanted {}", side_name(side)))
+                    .clicked()
+                {
+                    item.mods.push(ItemMod::new(Kind::Other(side.into())));
+                }
+                if ui
+                    .button(format!("Abyssal Mark ({})", side_name(side)))
+                    .clicked()
+                {
+                    item.mods.push(ItemMod {
+                        crafted: true,
+                        ..ItemMod::new(Kind::Mark(side.into()))
+                    });
+                }
+            }
+        });
+        ui.add(
+            egui::TextEdit::singleline(&mut self.search)
+                .hint_text("Search all mods, e.g. attack speed")
+                .desired_width(280.0),
+        );
+        let words = self.search.to_lowercase();
+        let mut kinds: Vec<Kind> = Vec::new();
+        // Desecration-only mods are listed as `Kind::Special` below.
+        for (group, _) in b
+            .class
+            .pool
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| !matches!(g.source, Source::Desecration(_)))
+        {
+            let ilvl = b.solution.header.problem.ilvl;
+            kinds.extend(
+                b.class
+                    .tiers(group, ilvl)
+                    .into_iter()
+                    .map(|(tier, _)| Kind::Regular { group, tier }),
+            );
+        }
+        kinds.extend((0..b.class.exclusives.len()).map(Kind::Special));
+        // Without a search, show the wanted mods.
+        kinds.retain(|&k| {
+            if words.trim().is_empty() {
+                b.wanted(k).is_some()
+            } else {
+                words
+                    .split_whitespace()
+                    .all(|w| b.mod_text(k).to_lowercase().contains(w))
+            }
+        });
+        let from_essence = |k: Kind| b.group_data(k).is_some_and(|g| g.source == Source::Essence);
+        let options: Vec<AddOption> = kinds
+            .into_iter()
+            .take(120)
+            .map(|k| {
+                (
+                    ItemMod {
+                        desecrated: matches!(k, Kind::Special(_)),
+                        crafted: from_essence(k),
+                        ..ItemMod::new(k)
+                    },
+                    None,
+                    None,
+                )
+            })
+            .collect();
+        let mut chosen = None;
+        mod_rows(ui, b, self.divine, "all mods", options.iter(), &mut chosen);
+        item.mods.extend(chosen);
+        // The rarity the mods need at least.
+        let most = b.count(item, Side::Prefix).max(b.count(item, Side::Suffix));
+        if most > 1 {
+            item.rarity = ItemRarity::Rare;
+        } else if most == 1 && item.rarity == ItemRarity::Normal {
+            item.rarity = ItemRarity::Magic;
+        }
+    }
+
+    /// Why an item can't exist, as far as the solver cares.
+    fn item_problem(&self, it: &Item) -> Option<String> {
+        let cap = match it.rarity {
+            ItemRarity::Normal => 0,
+            ItemRarity::Magic => 1,
+            ItemRarity::Rare => 3,
+        };
+        for side in [Side::Prefix, Side::Suffix] {
+            if self.bench.count(it, side) > cap {
+                return Some(format!(
+                    "A {:?} item has room for {cap} {}.",
+                    it.rarity,
+                    if side == Side::Prefix {
+                        "prefixes"
+                    } else {
+                        "suffixes"
+                    }
+                ));
+            }
+        }
+        for (i, a) in it.mods.iter().enumerate() {
+            let clash = |b: &ItemMod| {
+                self.bench
+                    .group_data(a.kind)
+                    .zip(self.bench.group_data(b.kind))
+                    .is_some_and(|(x, y)| x.shares_family(&y.families))
+            };
+            if it.mods[..i].iter().any(clash) {
+                return Some(format!(
+                    "Two mods of one family: {}",
+                    self.bench.mod_text(a.kind)
+                ));
+            }
+            if a.fractured && a.desecrated {
+                return Some("A desecrated mod can't be fractured.".into());
+            }
+        }
+        if it
+            .mods
+            .iter()
+            .filter(|m| m.desecrated || matches!(m.kind, Kind::Mark(_)))
+            .count()
+            > 1
+        {
+            return Some("Only one mod can be desecrated (the Abyssal Mark counts).".into());
+        }
+        if !it.rune && it.mods.iter().filter(|m| m.crafted).count() > 1 {
+            return Some("Only one mod can be crafted.".into());
+        }
+        None
+    }
+}
+
+fn number_int(n: usize) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else {
+        number(n as f64)
+    }
+}
+
+type AddOption = (ItemMod, Option<f64>, Option<f64>);
+
+/// Possible new mods, one row per family with a button for each tier. Wanted and too low tiers get
+/// their own rows. The order of the options is kept.
+fn mod_rows<'a>(
+    ui: &mut Ui,
+    b: &Bench,
+    divine: f64,
+    id: &str,
+    options: impl Iterator<Item = &'a AddOption>,
+    chosen: &mut Option<ItemMod>,
+) {
+    let mut rows: Vec<Vec<&AddOption>> = Vec::new();
+    for o in options {
+        let same = |r: &&mut Vec<&AddOption>| match (r[0].0.kind, o.0.kind) {
+            (Kind::Regular { group: x, .. }, Kind::Regular { group: y, .. }) => {
+                x == y && b.wanted(r[0].0.kind) == b.wanted(o.0.kind)
+            }
+            _ => false,
+        };
+        match rows.iter_mut().find(same) {
+            Some(r) => r.push(o),
+            None => rows.push(vec![o]),
+        }
+    }
+    egui::Grid::new(id)
+        .num_columns(5)
+        .striped(true)
+        .spacing([14.0, 4.0])
+        .show(ui, |ui| {
+            for row in &rows {
+                let first = row[0];
+                muted(ui, side_name(b.side(first.0.kind)));
+                if let Kind::Regular { group, .. } = first.0.kind {
+                    ui.scope(|ui| {
+                        ui.set_width(235.0);
+                        ui.add(
+                            egui::Label::new(mod_color(
+                                b,
+                                first.0.kind,
+                                group_label(&b.class.pool.groups[group]),
+                            ))
+                            .wrap(),
+                        );
+                    });
+                    ui.scope(|ui| {
+                        ui.spacing_mut().button_padding.x = 5.0;
+                        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                        ui.vertical(|ui| {
+                            for line in row.chunks(8) {
+                                ui.horizontal(|ui| {
+                                    for o in line {
+                                        let tier = b.tier_text(o.0.kind);
+                                        if ui
+                                            .button(mod_color(
+                                                b,
+                                                o.0.kind,
+                                                if tier.is_empty() {
+                                                    "This one".into()
+                                                } else {
+                                                    tier
+                                                },
+                                            ))
+                                            .on_hover_text(b.mod_text(o.0.kind))
+                                            .clicked()
+                                        {
+                                            *chosen = Some(o.0);
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    });
+                } else {
+                    ui.scope(|ui| {
+                        ui.set_width(235.0);
+                        ui.add(
+                            egui::Label::new(mod_color(b, first.0.kind, b.mod_text(first.0.kind)))
+                                .wrap(),
+                        );
+                    });
+                    if ui.button("This one").clicked() {
+                        *chosen = Some(first.0);
+                    }
+                }
+                let chance: f64 = row.iter().filter_map(|o| o.1).fold(0.0, |a, b| a + b);
+                ui.label(if chance > 0.0 {
+                    percent(chance)
+                } else {
+                    String::new()
+                });
+                let cost = row.iter().filter_map(|o| o.2).fold(f64::INFINITY, f64::min);
+                ui.label(if cost.is_finite() {
+                    format!("{} to finish", money(cost, divine))
+                } else {
+                    String::new()
+                });
+                ui.end_row();
+            }
+        });
+}
+
+/// Text of a mod: green if wanted, orange if its tier is too low.
+fn mod_label(b: &Bench, m: &ItemMod) -> RichText {
+    let tier = b.tier_text(m.kind);
+    let mut text = if tier.is_empty() {
+        b.mod_text(m.kind)
+    } else {
+        format!("{tier}  {}", b.mod_text(m.kind))
+    };
+    for (on, note) in [
+        (m.fractured, "fractured"),
+        (m.desecrated, "desecrated"),
+        (m.crafted, "crafted"),
+    ] {
+        if on {
+            text += &format!(" ({note})");
+        }
+    }
+    mod_color(b, m.kind, text)
+}
+
+fn mod_color(b: &Bench, kind: Kind, text: String) -> RichText {
+    match b.wanted(kind) {
+        Some(true) => RichText::new(text).color(style::GOOD),
+        Some(false) => RichText::new(text).color(style::LOW),
+        None => RichText::new(text),
+    }
+}

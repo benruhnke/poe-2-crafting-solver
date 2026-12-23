@@ -1,0 +1,668 @@
+//! Target screen: describe the item, choose the methods, start the solver.
+
+use crate::style::{self, money, muted, number};
+use eframe::egui::{self, RichText, Ui};
+use poe_calc::craft::side_name;
+use poe_calc::data::{Group, Side, Source};
+use poe_calc::model::Op;
+use poe_calc::problem::{
+    Detail, GameData, ItemClass, Line, Methods, Problem, Wanted, group_label, is_mixed_family,
+};
+use poe_calc::solution::Cache;
+use poe_calc::solve::Progress;
+
+pub struct TargetScreen {
+    pub problem: Problem,
+    pub memory_gb: f64,
+    /// For which problem the fields below were computed.
+    checked: Option<Problem>,
+    error: Option<String>,
+    solved: bool,
+    essences: Vec<String>,
+}
+
+pub enum Request {
+    Solve(Problem),
+    Open(Problem),
+    Cancel,
+}
+
+fn wanted(mods: &[(&str, u32)]) -> Vec<Wanted> {
+    mods.iter()
+        .map(|m| Wanted {
+            family: m.0.into(),
+            min_level: m.1,
+            buy: None,
+        })
+        .collect()
+}
+
+/// The items from `research/`, and a quiver.
+fn examples() -> Vec<(&'static str, Problem)> {
+    let methods = Methods {
+        essences: true,
+        desecration: true,
+        forgemarks: true,
+        fracturing: false,
+        rune: false,
+    };
+    let make = |class: &str, lines: Vec<(usize, Vec<Wanted>)>| Problem {
+        class: class.into(),
+        ilvl: 82,
+        base_price: 1.0,
+        lines: lines
+            .into_iter()
+            .map(|(count, mods)| Line { count, mods })
+            .collect(),
+        methods,
+        detail: Detail::Fast,
+    };
+    let crossbow = |flat, pct, hybrid| {
+        make(
+            "crossbow",
+            vec![
+                (1, wanted(&[("PhysicalDamage", flat)])),
+                (1, wanted(&[("LocalPhysicalDamagePercent", pct)])),
+                (
+                    1,
+                    wanted(&[(
+                        "LocalIncreasedPhysicalDamagePercentAndAccuracyRating",
+                        hybrid,
+                    )]),
+                ),
+                (1, wanted(&[("IncreasedAttackSpeed", 30)])),
+            ],
+        )
+    };
+    vec![
+        ("Physical crossbow, T3+", crossbow(60, 60, 65)),
+        ("Physical crossbow, T2+", crossbow(65, 75, 70)),
+        (
+            "Quiver",
+            make(
+                "quiver",
+                vec![
+                    (1, wanted(&[("PhysicalDamage", 65)])),
+                    (1, wanted(&[("DamageWithWeaponTypeSkill", 60)])),
+                    (1, wanted(&[("IncreasedAttackSpeed", 60)])),
+                    (
+                        1,
+                        wanted(&[
+                            ("CriticalStrikeMultiplier", 59),
+                            ("CriticalStrikeChanceIncrease", 58),
+                        ]),
+                    ),
+                ],
+            ),
+        ),
+        (
+            "Strength boots (slow)",
+            make(
+                "boots_str",
+                vec![
+                    (1, wanted(&[("MovementVelocity", 65)])),
+                    (
+                        2,
+                        wanted(&[
+                            ("DefencesPercent", 65),
+                            ("BaseLocalDefences", 54),
+                            ("IncreasedLife", 60),
+                        ]),
+                    ),
+                    (1, wanted(&[("ArmourAppliesToElementalDamage", 48)])),
+                    (
+                        2,
+                        wanted(&[
+                            ("FireResistance", 82),
+                            ("ColdResistance", 82),
+                            ("LightningResistance", 82),
+                            ("ChaosResistance", 81),
+                        ]),
+                    ),
+                ],
+            ),
+        ),
+    ]
+}
+
+impl TargetScreen {
+    pub fn new() -> Self {
+        TargetScreen {
+            problem: examples().swap_remove(0).1,
+            memory_gb: 8.0,
+            checked: None,
+            error: None,
+            solved: false,
+            essences: Vec::new(),
+        }
+    }
+
+    /// Look again whether the problem is in the cache.
+    pub fn recheck(&mut self) {
+        self.checked = None;
+    }
+
+    fn check(&mut self, data: &GameData, cache: &Cache) {
+        if self.checked.as_ref() == Some(&self.problem) {
+            return;
+        }
+        self.error = self.problem.check(data).err();
+        self.solved = self.error.is_none() && cache.find(&self.problem, data).is_some();
+        self.essences.clear();
+        if self.error.is_none() {
+            match self.problem.recipes(data) {
+                Ok(list) => {
+                    for r in list.iter().filter(|r| {
+                        matches!(r.action.op, Op::Essence { .. } | Op::PerfectEssence { .. })
+                    }) {
+                        let name = r.items[0].item.clone();
+                        if !self.essences.contains(&name) {
+                            self.essences.push(name);
+                        }
+                    }
+                }
+                Err(e) => self.error = Some(e),
+            }
+        }
+        self.checked = Some(self.problem.clone());
+    }
+
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        data: &GameData,
+        cache: &Cache,
+        running: Option<(&Problem, Progress, f64)>,
+    ) -> Option<Request> {
+        self.check(data, cache);
+        let mut request = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    muted(ui, "Examples:");
+                    for (name, p) in examples() {
+                        if ui.button(name).clicked() {
+                            self.problem = p;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                style::card(ui, |ui| self.base(ui, data));
+                let Ok(class) = data.class(&self.problem.class) else {
+                    return;
+                };
+                ui.columns(2, |cols| {
+                    for (ui, side) in cols.iter_mut().zip([Side::Prefix, Side::Suffix]) {
+                        style::card(ui, |ui| self.lines(ui, class, side));
+                    }
+                });
+                style::card(ui, |ui| self.methods(ui));
+                style::card(ui, |ui| request = self.start(ui, data, running));
+            });
+        request
+    }
+
+    fn base(&mut self, ui: &mut Ui, data: &GameData) {
+        style::title(ui, "Base item");
+        ui.horizontal(|ui| {
+            let name = data
+                .class(&self.problem.class)
+                .map_or(String::new(), |c| c.name.clone());
+            egui::ComboBox::from_id_salt("class")
+                .selected_text(name)
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    for c in &data.classes {
+                        if ui
+                            .selectable_label(c.id == self.problem.class, &c.name)
+                            .clicked()
+                            && c.id != self.problem.class
+                        {
+                            self.problem.class = c.id.clone();
+                            self.problem.lines.clear();
+                        }
+                    }
+                });
+            ui.add_space(12.0);
+            ui.label("Item level");
+            ui.add(egui::DragValue::new(&mut self.problem.ilvl).range(65..=100));
+            if let Ok(class) = data.class(&self.problem.class)
+                && !self.problem.lines.is_empty()
+            {
+                let min = self.problem.min_ilvl(class);
+                let enough = self.problem.ilvl >= min;
+                ui.label(
+                    RichText::new(format!("(these mods need {min})")).color(if enough {
+                        style::MUTED
+                    } else {
+                        style::BAD
+                    }),
+                );
+                if !enough && ui.button(format!("Use {min}")).clicked() {
+                    self.problem.ilvl = min;
+                }
+            }
+            ui.add_space(12.0);
+            ui.label("Price of a Normal base");
+            ui.add(
+                egui::DragValue::new(&mut self.problem.base_price)
+                    .range(0.0..=100_000.0)
+                    .speed(0.1)
+                    .max_decimals(2)
+                    .suffix(" Ex"),
+            );
+        });
+    }
+
+    fn lines(&mut self, ui: &mut Ui, class: &ItemClass, side: Side) {
+        let group_of = |w: &Wanted| class.pool.groups.iter().find(|g| g.name == w.family);
+        let on_side = |l: &Line| {
+            l.mods
+                .first()
+                .and_then(group_of)
+                .is_some_and(|g| g.side == side)
+        };
+        let used: Vec<String> = self
+            .problem
+            .lines
+            .iter()
+            .flat_map(|l| l.mods.iter().map(|w| w.family.clone()))
+            .collect();
+        let needed: usize = self
+            .problem
+            .lines
+            .iter()
+            .filter(|l| on_side(l))
+            .map(|l| l.count)
+            .sum();
+        ui.horizontal(|ui| {
+            style::title(
+                ui,
+                if side == Side::Prefix {
+                    "Prefixes"
+                } else {
+                    "Suffixes"
+                },
+            );
+            muted(ui, format!("{needed} of 3 slots needed"));
+        });
+        let ilvl = self.problem.ilvl;
+        let new_mod = |used: &[String]| -> Option<Wanted> {
+            let normal =
+                |g: &Group| g.side == side && g.source == Source::Normal && !used.contains(&g.name);
+            let (gi, g) = class
+                .pool
+                .groups
+                .iter()
+                .enumerate()
+                .find(|(i, g)| normal(g) && !class.tiers(*i, ilvl).is_empty())?;
+            Some(best_tier(class, gi, g, ilvl))
+        };
+        let mut remove = None;
+        for (li, line) in self
+            .problem
+            .lines
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, l)| on_side(l))
+        {
+            ui.push_id(li, |ui| {
+                ui.separator();
+                if line.mods.len() > 1 {
+                    ui.horizontal(|ui| {
+                        ui.label("At least");
+                        let most = line.mods.len().min(3);
+                        ui.add(
+                            egui::DragValue::new(&mut line.count)
+                                .range(1..=most)
+                                .speed(0.05),
+                        );
+                        ui.label("of these:");
+                    });
+                }
+                let mut drop = None;
+                for (wi, w) in line.mods.iter_mut().enumerate() {
+                    ui.push_id(wi, |ui| {
+                        ui.horizontal(|ui| {
+                            mod_picker(ui, class, side, ilvl, &used, w);
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Remove this mod")
+                                .clicked()
+                            {
+                                drop = Some(wi);
+                            }
+                        });
+                        tier_picker(ui, class, ilvl, w);
+                        buy_price(ui, class, w);
+                    });
+                }
+                if let Some(wi) = drop {
+                    line.mods.remove(wi);
+                    line.count = line.count.min(line.mods.len()).max(1);
+                    if line.mods.is_empty() {
+                        remove = Some(li);
+                    }
+                }
+                if ui
+                    .horizontal(|ui| ui.small_button("or another mod..."))
+                    .inner
+                    .on_hover_text("Any of several mods is fine for this slot")
+                    .clicked()
+                    && let Some(w) = new_mod(&used)
+                {
+                    line.mods.push(w);
+                }
+            });
+        }
+        if let Some(li) = remove {
+            self.problem.lines.remove(li);
+        }
+        ui.separator();
+        if needed < 3
+            && ui
+                .horizontal(|ui| ui.button(format!("+ Add a {}", side_name(side))))
+                .inner
+                .clicked()
+            && let Some(w) = new_mod(&used)
+        {
+            self.problem.lines.push(Line {
+                count: 1,
+                mods: vec![w],
+            });
+        }
+    }
+
+    fn methods(&mut self, ui: &mut Ui) {
+        style::title(ui, "Allowed methods");
+        muted(
+            ui,
+            "Orbs, Exaltation, Annulment and Erasure omens are always allowed.",
+        );
+        let m = &mut self.problem.methods;
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut m.forgemarks, "Forgemarks").on_hover_text("Mark mods and reforge. Usually the biggest saving, but slower to solve.");
+            ui.checkbox(&mut m.desecration, "Desecration").on_hover_text("Bones, their omens, and Essence of the Abyss.");
+            ui.checkbox(&mut m.essences, "Essences").on_hover_text("Essences that add one of the wanted mods.");
+            ui.checkbox(&mut m.fracturing, "Fracturing Orb").on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
+            ui.checkbox(&mut m.rune, "Astrid's Creativity").on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
+        });
+        if self.problem.methods.essences {
+            let text = if self.essences.is_empty() {
+                "No essence with a known price gives a wanted mod.".to_string()
+            } else {
+                format!("Offered: {}", self.essences.join(", "))
+            };
+            muted(ui, text);
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Accuracy:");
+            ui.selectable_value(&mut self.problem.detail, Detail::Fast, "Fast").on_hover_text("Counts unwanted mods per side. Usually 1-2% too high, up to 4% with a mod from Desecration.");
+            ui.selectable_value(&mut self.problem.detail, Detail::Fine, "Detailed").on_hover_text("Tells unwanted prefixes apart. Several times slower.");
+            ui.add_space(12.0);
+            ui.label("Memory limit");
+            ui.add(egui::DragValue::new(&mut self.memory_gb).range(1.0..=128.0).speed(0.1).max_decimals(0).suffix(" GB")).on_hover_text("The solver stops with a message instead of using more than this (estimated).");
+        });
+    }
+
+    fn start(
+        &mut self,
+        ui: &mut Ui,
+        data: &GameData,
+        running: Option<(&Problem, Progress, f64)>,
+    ) -> Option<Request> {
+        let mut request = None;
+        if let Some((_, p, seconds)) = running {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(if p.phase.is_empty() {
+                        "Starting"
+                    } else {
+                        &p.phase
+                    })
+                    .strong(),
+                );
+                muted(ui, format!("{seconds:.0} s"));
+                if ui.button("Cancel").clicked() {
+                    request = Some(Request::Cancel);
+                }
+            });
+            let queued = if p.queued > 0 {
+                format!(", {} still to look at", number(p.queued as f64))
+            } else {
+                String::new()
+            };
+            muted(
+                ui,
+                format!("{} item states{queued}", number(p.states as f64)),
+            );
+            if let (Some(cost), Ok(divine)) = (p.costs.last(), data.prices.get("Divine Orb")) {
+                let round = if p.round > 1 {
+                    format!("round {}, ", p.round)
+                } else {
+                    String::new()
+                };
+                ui.label(format!(
+                    "Best plan so far: {} ({round}improvement {})",
+                    money(*cost, divine),
+                    p.iteration
+                ));
+            }
+            return request;
+        }
+        ui.horizontal(|ui| {
+            if self.solved {
+                if style::main_button(ui, "Open solution", true).clicked() {
+                    request = Some(Request::Open(self.problem.clone()));
+                }
+                ui.label("This target is already solved.");
+            } else {
+                if style::main_button(ui, "Solve", self.error.is_none()).clicked() {
+                    request = Some(Request::Solve(self.problem.clone()));
+                }
+                if let Some(e) = &self.error {
+                    ui.label(RichText::new(e).color(style::LOW));
+                }
+            }
+        });
+        muted(ui, format!("Prices: {}", data.price_file));
+        request
+    }
+}
+
+/// The best tier of a family that this item level allows.
+fn best_tier(class: &ItemClass, gi: usize, g: &Group, ilvl: u32) -> Wanted {
+    let tier = class.tiers(gi, ilvl).first().map_or(0, |t| t.0);
+    Wanted {
+        family: g.name.clone(),
+        min_level: g.tiers[tier].level,
+        buy: None,
+    }
+}
+
+fn source_text(s: Source) -> String {
+    match s {
+        Source::Normal => "Base Item".into(),
+        Source::Desecration(lich) => {
+            format!("Desecrated ({})", ["Amanamu", "Ulaman", "Kurgal"][lich])
+        }
+        Source::Essence => "Essence".into(),
+    }
+}
+
+fn mod_picker(
+    ui: &mut Ui,
+    class: &ItemClass,
+    side: Side,
+    ilvl: u32,
+    used: &[String],
+    w: &mut Wanted,
+) {
+    let label = |family: &str| {
+        class
+            .pool
+            .groups
+            .iter()
+            .find(|g| g.name == family)
+            .map_or(family.to_string(), group_label)
+    };
+    egui::ComboBox::from_id_salt("mod")
+        .selected_text(label(&w.family))
+        .width(ui.available_width() - 50.0)
+        .height(460.0)
+        .truncate()
+        .show_ui(ui, |ui| {
+            let mut groups: Vec<(usize, &Group)> = class
+                .pool
+                .groups
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| g.side == side)
+                .collect();
+            groups.sort_by_key(|(_, g)| match g.source {
+                Source::Normal => 0,
+                Source::Essence => 1,
+                Source::Desecration(lich) => 2 + lich,
+            });
+            let mut section = None;
+            for (gi, g) in groups {
+                if used.contains(&g.name) && g.name != w.family {
+                    continue;
+                }
+                if section != Some(g.source) {
+                    section = Some(g.source);
+                    ui.label(
+                        RichText::new(source_text(g.source))
+                            .small()
+                            .strong()
+                            .color(style::GOLD),
+                    );
+                }
+                let r = ui.selectable_label(g.name == w.family, group_label(g));
+                let r = match class.only_essence(gi) {
+                    Some(e) => r.on_hover_text(&e.currency),
+                    None => r,
+                };
+                if r.clicked() && g.name != w.family {
+                    *w = best_tier(class, gi, g, ilvl);
+                }
+            }
+        });
+}
+
+fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
+    let Some((gi, g)) = class
+        .pool
+        .groups
+        .iter()
+        .enumerate()
+        .find(|(_, g)| g.name == w.family)
+    else {
+        return;
+    };
+    // All tiers, also those that need a higher item level.
+    let tiers = class.tiers(gi, u32::MAX);
+    let level_color = |level: u32| {
+        if level <= ilvl {
+            style::MUTED
+        } else {
+            style::BAD
+        }
+    };
+    // The worst tier that still counts.
+    let current = tiers
+        .iter()
+        .rev()
+        .find(|(i, _)| g.tiers[*i].level >= w.min_level)
+        .copied();
+    if g.source != Source::Normal {
+        ui.horizontal(|ui| {
+            let from = class
+                .only_essence(gi)
+                .map_or(source_text(g.source), |e| format!("{}", e.currency));
+            muted(ui, from).on_hover_text(&g.tiers[0].stat);
+            ui.label(
+                RichText::new(format!("ilvl: {}", g.tiers[0].level))
+                    .color(level_color(g.tiers[0].level)),
+            );
+        });
+        return;
+    }
+    let text = |i: usize, n: usize| {
+        format!(
+            "T{n}{}: {}",
+            if n > 1 { " or better" } else { "" },
+            g.tiers[i].stat
+        )
+    };
+    ui.horizontal(|ui| {
+        let shown = current.map_or("Choose a tier".to_string(), |(i, n)| text(i, n));
+        let width = ui.available_width() - 110.0;
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            egui::ComboBox::from_id_salt("tier")
+                .selected_text(shown)
+                .width(width)
+                .height(460.0)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    egui::Grid::new("tiers")
+                        .num_columns(2)
+                        .spacing([14.0, 3.0])
+                        .show(ui, |ui| {
+                            for &(i, n) in &tiers {
+                                if ui
+                                    .selectable_label(current.is_some_and(|c| c.0 == i), text(i, n))
+                                    .clicked()
+                                {
+                                    w.min_level = g.tiers[i].level;
+                                }
+                                let level = g.tiers[i].level;
+                                ui.label(
+                                    RichText::new(format!("ilvl: {level}"))
+                                        .color(level_color(level)),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+        if let Some((i, _)) = current {
+            let level = g.tiers[i].level;
+            ui.label(RichText::new(format!("ilvl: {level}")).color(level_color(level)));
+        }
+    });
+    if is_mixed_family(g) {
+        ui.label(
+            RichText::new("This family contains different mods. Any of them counts.")
+                .small()
+                .color(style::LOW),
+        );
+    }
+}
+
+/// The price of a Magic item that already has the mod, as another way to start.
+fn buy_price(ui: &mut Ui, class: &ItemClass, w: &mut Wanted) {
+    if !class
+        .pool
+        .groups
+        .iter()
+        .any(|g| g.name == w.family && g.source == Source::Normal)
+    {
+        return;
+    }
+    ui.horizontal(|ui| {
+        let mut on = w.buy.is_some();
+        let hint = "The solver may then start from a bought Magic item with this mod (this tier or better) instead of a Normal base, if that is cheaper.\n\
+                    It assumes that the item also has an unwanted mod on the other side.";
+        if ui.checkbox(&mut on, RichText::new("Buy a Magic base with it").color(style::MUTED)).on_hover_text(hint).changed() {
+            w.buy = on.then_some(20.0);
+        }
+        if let Some(price) = &mut w.buy {
+            muted(ui, "for");
+            ui.add(egui::DragValue::new(price).range(0.0..=1_000_000.0).speed(0.5).max_decimals(1).suffix(" Ex"));
+        }
+    });
+}

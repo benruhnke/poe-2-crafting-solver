@@ -1,0 +1,631 @@
+//! Craft along: concrete items against the modeler, and whole crafts that follow the advice.
+
+use poe_calc::craft::*;
+use poe_calc::data::Side;
+use poe_calc::model::{Op, State};
+use poe_calc::problem::*;
+use poe_calc::solution::{Cache, Solution};
+use poe_calc::solve::Control;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+const ALL: Methods = Methods {
+    essences: true,
+    desecration: true,
+    forgemarks: true,
+    fracturing: true,
+    rune: false,
+};
+
+fn data() -> &'static GameData {
+    static DATA: OnceLock<GameData> = OnceLock::new();
+    DATA.get_or_init(|| {
+        GameData::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources")).unwrap()
+    })
+}
+
+fn problem(class: &str, methods: Methods, lines: &[(usize, &[(&str, u32)])]) -> Problem {
+    let lines = lines
+        .iter()
+        .map(|(count, mods)| Line {
+            count: *count,
+            mods: mods
+                .iter()
+                .map(|m| Wanted {
+                    family: m.0.into(),
+                    min_level: m.1,
+                    buy: None,
+                })
+                .collect(),
+        })
+        .collect();
+    Problem {
+        class: class.into(),
+        ilvl: 82,
+        base_price: 1.0,
+        lines,
+        methods,
+        detail: Detail::Fast,
+    }
+}
+
+fn bench(p: &Problem) -> Bench {
+    let s = solve(data(), p, Arc::new(Control::default())).unwrap();
+    let solution = Arc::new(Solution::new(&s, data(), 0.0).unwrap());
+    Bench {
+        class: Arc::new(data().class(&p.class).unwrap().clone()),
+        model: solution.model(data()).unwrap(),
+        recipes: Arc::new(s.problem.recipes(data()).unwrap()),
+        solution,
+    }
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> f64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn below(&mut self, n: usize) -> usize {
+        ((self.next() * n as f64) as usize).min(n - 1)
+    }
+}
+
+/// Small targets, one per class, with every kind of requirement; then targets with special mods
+/// and Magic items to buy.
+fn problems() -> Vec<Problem> {
+    let chain = "Desecrated: Attacks Chain 1 additional times";
+    let mut buy = problem(
+        "crossbow",
+        ALL,
+        &[
+            (1, &[("PhysicalDamage", 65)]),
+            (1, &[(chain, 1)]),
+            (1, &[("IncreasedAttackSpeed", 22)]),
+        ],
+    );
+    buy.lines[0].mods[0].buy = Some(30.0);
+    buy.detail = Detail::Fine; // Fast says 3% too much here.
+    let onslaught = "Perfect Essence of Haste: (20—25)% chance to gain Onslaught on Killing Hits with this Weapon";
+    let flames = "Perfect Essence of Flames: Gain (25—33)% of Damage as Extra Fire Damage";
+    let close = "Desecrated: Projectiles have (27—38)% increased Critical Damage Bonus against Enemies within 2m";
+    let rune = Methods { rune: true, ..ALL };
+    vec![
+        problem(
+            "crossbow",
+            ALL,
+            &[
+                (1, &[("PhysicalDamage", 60)]),
+                (1, &[("IncreasedAttackSpeed", 30)]),
+            ],
+        ),
+        problem(
+            "quiver",
+            ALL,
+            &[
+                (1, &[("DamageWithWeaponTypeSkill", 60)]),
+                (
+                    1,
+                    &[
+                        ("CriticalStrikeMultiplier", 45),
+                        ("CriticalStrikeChanceIncrease", 44),
+                    ],
+                ),
+            ],
+        ),
+        problem(
+            "boots_str",
+            ALL,
+            &[
+                (1, &[("MovementVelocity", 65)]),
+                (
+                    2,
+                    &[
+                        ("FireResistance", 60),
+                        ("ColdResistance", 60),
+                        ("LightningResistance", 60),
+                    ],
+                ),
+            ],
+        ),
+        buy,
+        // A special mod that shares its family with a normal one.
+        problem(
+            "crossbow",
+            ALL,
+            &[
+                (1, &[(flames, 1)]),
+                (1, &[("CriticalStrikeMultiplier", 45), (close, 1)]),
+            ],
+        ),
+        problem(
+            "crossbow",
+            rune,
+            &[(1, &[(flames, 1)]), (1, &[(onslaught, 1)])],
+        ),
+        problem(
+            "boots_str",
+            ALL,
+            &[
+                (
+                    1,
+                    &[(
+                        "Essence of Horror: 60% increased effect of Socketed Augment Items",
+                        1,
+                    )],
+                ),
+                (
+                    1,
+                    &[("Desecrated: +(13—17)% to Fire and Chaos Resistances", 1)],
+                ),
+                (1, &[("IncreasedLife", 38)]),
+            ],
+        ),
+    ]
+}
+
+/// A bench whose model tells all mods apart, so that its odds can be compared exactly.
+fn exact_bench(p: &Problem) -> Bench {
+    let normal = if p.class == "boots_str" {
+        "MovementVelocity"
+    } else {
+        "IncreasedAttackSpeed"
+    };
+    let mut b = bench(&problem(
+        &p.class,
+        Methods {
+            essences: true,
+            desecration: false,
+            forgemarks: false,
+            fracturing: false,
+            rune: false,
+        },
+        &[(1, &[(normal, 1)])],
+    ));
+    let tuning = Tuning {
+        lump_prefix: false,
+        lump_suffix: false,
+        all_families: true,
+        refine_picks: false,
+        only_essences: None,
+    };
+    b.model = Arc::new(p.build_model(data(), &tuning).unwrap());
+    b.recipes = Arc::new(p.recipes(data()).unwrap());
+    b
+}
+
+/// Answer the questions at random, weighted by the stated odds.
+fn random_result(b: &Bench, it: &Item, action: usize, rng: &mut Rng) -> Item {
+    let mut ans = Answers::default();
+    let reforge = matches!(b.recipes[action].action.op, Op::Reforge { .. });
+    loop {
+        match b.step(it, action, &ans) {
+            Step::Done(x) => return x,
+            // Marks are the player's choice: follow the advice.
+            Step::Pick { from, .. } => ans
+                .picked
+                .push(from[if reforge { 0 } else { rng.below(from.len()) }]),
+            Step::Add { options, .. } => {
+                let mut u = rng.next();
+                let n = options.len();
+                let pick = options.iter().position(|o| {
+                    u -= o.chance.unwrap_or(1.0 / n as f64);
+                    u <= 0.0
+                });
+                ans.added.push(options[pick.unwrap_or(n - 1)].new);
+            }
+        }
+    }
+}
+
+/// All results with their odds. Only for actions that add at most two mods.
+fn all_results(b: &Bench, it: &Item, action: usize) -> HashMap<State, f64> {
+    let reforge = matches!(b.recipes[action].action.op, Op::Reforge { .. });
+    let mut out = HashMap::new();
+    let mut todo = vec![(Answers::default(), 1.0)];
+    while let Some((ans, p)) = todo.pop() {
+        match b.step(it, action, &ans) {
+            Step::Done(x) => *out.entry(b.state(&x)).or_default() += p,
+            Step::Pick { from, .. } => {
+                let n = if reforge { 1 } else { from.len() };
+                for &i in &from[..n] {
+                    let mut a = ans.clone();
+                    a.picked.push(i);
+                    todo.push((a, p / n as f64));
+                }
+            }
+            Step::Add { options, .. } => {
+                for o in options {
+                    let mut a = ans.clone();
+                    a.added.push(o.new);
+                    todo.push((a, p * o.chance.unwrap()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Random crafts through every action. The odds shown to the player have to add up to the
+/// modeler's kernel, and every result has to be one the modeler expects.
+#[test]
+fn concrete_results_match_the_modeler() {
+    std::thread::scope(|scope| {
+        for (k, p) in problems().into_iter().enumerate() {
+            scope.spawn(move || {
+                let b = exact_bench(&p);
+                let mut rng = Rng(99 + k as u64);
+                let (mut compared, mut sampled) = (HashMap::new(), HashMap::new());
+                for _ in 0..40 {
+                    let mut it = Item::base();
+                    for _ in 0..14 {
+                        let usable: Vec<usize> = (0..b.recipes.len())
+                            .filter(|&a| {
+                                b.usable(&it, a)
+                                    && !matches!(
+                                        b.recipes[a].action.op,
+                                        Op::Restart | Op::Buy { .. }
+                                    )
+                            })
+                            .collect();
+                        if usable.is_empty() {
+                            break;
+                        }
+                        // First a kind of action, then one of that kind: there are many Reforges.
+                        let kind = |a: usize| {
+                            format!("{:?}", std::mem::discriminant(&b.recipes[a].action.op))
+                        };
+                        let first = usable[rng.below(usable.len())];
+                        let mut kinds: Vec<String> = usable.iter().map(|&a| kind(a)).collect();
+                        kinds.sort();
+                        kinds.dedup();
+                        let chosen = &kinds[rng.below(kinds.len())];
+                        let same: Vec<usize> = usable
+                            .iter()
+                            .copied()
+                            .filter(|&a| kind(a) == *chosen)
+                            .collect();
+                        let a = if rng.next() < 0.2 {
+                            first
+                        } else {
+                            same[rng.below(same.len())]
+                        };
+                        let op = &b.recipes[a].action.op;
+                        let name = &b.recipes[a].action.name;
+                        let expected: HashMap<State, f64> =
+                            b.kernel(&it, a).unwrap().into_iter().collect();
+                        let adds = match op {
+                            Op::Alchemy | Op::Desecrate { .. } => 9,
+                            Op::Reforge { prefix, suffix } => prefix.count + suffix.count,
+                            _ => 1,
+                        };
+                        if adds <= 1 {
+                            let got = all_results(&b, &it, a);
+                            for (s, p) in expected.iter().chain(&got) {
+                                let (x, y) = (
+                                    expected.get(s).copied().unwrap_or(0.0),
+                                    got.get(s).copied().unwrap_or(0.0),
+                                );
+                                assert!(
+                                    (x - y).abs() < 1e-9,
+                                    "{name} on {it:?}: modeler {x}, craft along {y}, {p}\n{}",
+                                    b.model.describe(s)
+                                );
+                            }
+                            *compared.entry(kind(a)).or_insert(0) += 1;
+                        }
+                        let next = random_result(&b, &it, a, &mut rng);
+                        // At the Well of Souls a player may take something the modeler never would.
+                        if !matches!(op, Op::Desecrate { .. }) {
+                            assert!(
+                                expected.contains_key(&b.state(&next)),
+                                "{name}: {it:?} to {next:?}"
+                            );
+                            *sampled.entry(kind(a)).or_insert(0) += 1;
+                        }
+                        it = next;
+                    }
+                }
+                assert!(
+                    compared.len() >= 9,
+                    "{}: only {} kinds of actions compared",
+                    p.class,
+                    compared.len()
+                );
+                assert!(
+                    sampled.values().all(|&n| n >= 3),
+                    "{}: {sampled:?}",
+                    p.class
+                );
+            });
+        }
+    });
+}
+
+/// What the Well of Souls offers, and what a player who follows the advice takes.
+fn reveal(
+    b: &Bench,
+    it: &Item,
+    ans: &Answers,
+    action: usize,
+    options: &[Candidate],
+    reveal: &Reveal,
+    rng: &mut Rng,
+) -> ItemMod {
+    let Op::Desecrate { side, .. } = b.recipes[action].action.op else {
+        unreachable!()
+    };
+    // Side without an omen: weighted by the pool, as in 03_systems.md.
+    let weight = |o: &Candidate| {
+        if let Kind::Regular { group, tier } = o.new.kind {
+            b.model.pool.groups[group].tiers[tier].weight
+        } else {
+            0.0
+        }
+    };
+    let total = |s: Side| {
+        options
+            .iter()
+            .filter(|o| b.side(o.new.kind) == s)
+            .map(weight)
+            .sum::<f64>()
+    };
+    let side = side.filter(|&s| total(s) > 0.0).unwrap_or(
+        if rng.next() < total(Side::Prefix) / (total(Side::Prefix) + total(Side::Suffix)) {
+            Side::Prefix
+        } else {
+            Side::Suffix
+        },
+    );
+    let cost = |m: ItemMod| {
+        let mut a = ans.clone();
+        a.added.push(m);
+        let Step::Done(x) = b.step(it, action, &a) else {
+            unreachable!()
+        };
+        b.advise(&x).cost
+    };
+    let mut best = (f64::INFINITY, options[0].new);
+    for attempt in 0..2 {
+        let mut pool: Vec<(ItemMod, f64)> = options
+            .iter()
+            .filter(|o| b.side(o.new.kind) == side)
+            .map(|o| {
+                (
+                    o.new,
+                    if matches!(o.new.kind, Kind::Special(_)) {
+                        1000.0
+                    } else {
+                        weight(o)
+                    },
+                )
+            })
+            .collect();
+        best = (f64::INFINITY, options[0].new);
+        for k in 0..3 {
+            // The first option is a desecration-only mod, if there are any.
+            let forced = k == 0 && pool.iter().any(|x| matches!(x.0.kind, Kind::Special(_)));
+            let ok = |x: &(ItemMod, f64)| !forced || matches!(x.0.kind, Kind::Special(_));
+            let mut u = rng.next() * pool.iter().filter(|x| ok(x)).map(|x| x.1).sum::<f64>();
+            let i = pool
+                .iter()
+                .position(|x| {
+                    ok(x) && {
+                        u -= x.1;
+                        u <= 0.0
+                    }
+                })
+                .unwrap();
+            let (m, _) = pool[i];
+            // Of equally useless mods, take a desecration-only one.
+            let c = cost(m)
+                * if matches!(m.kind, Kind::Special(_)) {
+                    0.99
+                } else {
+                    1.0
+                };
+            if c < best.0 {
+                best = (c, m);
+            }
+            pool.retain(|x| match (x.0.kind, m.kind) {
+                (Kind::Regular { group: a, .. }, Kind::Regular { group: b, .. }) => a != b,
+                (a, b) => a != b,
+            });
+        }
+        match reveal.reroll_above[side as usize] {
+            Some(limit) if attempt == 0 && best.0 > limit => {}
+            _ => break,
+        }
+    }
+    best.1
+}
+
+const RUNS: usize = 4000;
+
+/// Whole crafts on concrete items, always taking the suggested action. The average cost has to be
+/// the solver's expected cost, and the solution has to know every item on the way.
+#[test]
+fn following_the_advice_costs_what_the_solver_says() {
+    std::thread::scope(|scope| {
+        for p in problems() {
+            scope.spawn(move || {
+                let b = bench(&p);
+                let t = std::time::Instant::now();
+                let workers: Vec<Vec<f64>> = std::thread::scope(|scope| {
+                    let run = |w: u64| {
+                        let b = &b;
+                        move || {
+                            let mut rng = Rng(1234 + w);
+                            (0..RUNS)
+                                .map(|_| {
+                                    let (mut it, mut cost) = (Item::base(), 0.0);
+                                    loop {
+                                        let advice = b.advise(&it);
+                                        assert!(advice.exact, "not in the solution: {it:?}");
+                                        let Some(a) = advice.action else { return cost };
+                                        cost += b.recipes[a].action.cost;
+                                        let mut ans = Answers::default();
+                                        it = loop {
+                                            match b.step(&it, a, &ans) {
+                                                Step::Done(x) => break x,
+                                                Step::Add {
+                                                    options,
+                                                    reveal: Some(r),
+                                                    ..
+                                                } => ans.added.push(reveal(
+                                                    b, &it, &ans, a, &options, &r, &mut rng,
+                                                )),
+                                                Step::Pick { from, .. }
+                                                    if matches!(
+                                                        b.recipes[a].action.op,
+                                                        Op::Reforge { .. }
+                                                    ) =>
+                                                {
+                                                    ans.picked.push(from[0])
+                                                }
+                                                Step::Pick { from, .. } => {
+                                                    ans.picked.push(from[rng.below(from.len())])
+                                                }
+                                                Step::Add { options, .. } => {
+                                                    // The bought item has an unwanted second mod.
+                                                    let buy = matches!(
+                                                        b.recipes[a].action.op,
+                                                        Op::Buy { .. }
+                                                    );
+                                                    let odds: Vec<f64> = options
+                                                        .iter()
+                                                        .map(|o| match o.new.kind {
+                                                            Kind::Regular { group, tier }
+                                                                if buy
+                                                                    && (ans.added.is_empty()
+                                                                        || b.wanted(
+                                                                            o.new.kind,
+                                                                        )
+                                                                        .is_none()) =>
+                                                            {
+                                                                b.model.pool.groups[group].tiers
+                                                                    [tier]
+                                                                    .weight
+                                                            }
+                                                            _ => o.chance.unwrap_or(0.0),
+                                                        })
+                                                        .collect();
+                                                    let mut u =
+                                                        rng.next() * odds.iter().sum::<f64>();
+                                                    let i = odds.iter().position(|w| {
+                                                        u -= w;
+                                                        u <= 0.0 && *w > 0.0
+                                                    });
+                                                    ans.added.push(
+                                                        options[i.unwrap_or(options.len() - 1)].new,
+                                                    );
+                                                }
+                                            }
+                                        };
+                                    }
+                                })
+                                .collect()
+                        }
+                    };
+                    let h: Vec<_> = (0..2).map(|w| scope.spawn(run(w))).collect();
+                    h.into_iter().map(|h| h.join().unwrap()).collect()
+                });
+                let costs: Vec<f64> = workers.concat();
+                let n = costs.len() as f64;
+                let mean = costs.iter().sum::<f64>() / n;
+                let error = (costs.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / n / n).sqrt();
+                let expected = b.solution.header.overview.expected - p.base_price; // the simulated crafts begin with a base
+                println!(
+                    "{:?} {}: {mean:.1} +- {error:.1} Ex, solver {expected:.1}",
+                    t.elapsed(),
+                    p.class
+                );
+                assert!(
+                    (mean - expected).abs() < 4.0 * error + 0.01 * expected,
+                    "{}: {mean} +- {error}, solver {expected}",
+                    p.class
+                );
+            });
+        }
+    });
+}
+
+#[test]
+fn a_solution_survives_the_cache() {
+    let p = &problems()[0];
+    let dir = std::env::temp_dir().join(format!("poe_calc_cache_test_{}", std::process::id()));
+    let cache = Cache { dir: dir.clone() };
+    assert!(cache.find(p, data()).is_none());
+    let b = bench(p);
+    let path = cache.store(&b.solution, data()).unwrap();
+    assert_eq!(cache.find(p, data()).as_ref(), Some(&path));
+    let loaded = Solution::load(&path).unwrap();
+    // Same advice after a round trip, for items on and off the plan.
+    let mut rng = Rng(5);
+    let mut it = Item::base();
+    for _ in 0..300 {
+        let s = b.state(&it);
+        assert_eq!(loaded.lookup(&b.model, &s), b.solution.lookup(&b.model, &s));
+        let usable: Vec<usize> = (0..b.recipes.len()).filter(|&a| b.usable(&it, a)).collect();
+        it = if usable.is_empty() {
+            Item::base()
+        } else {
+            random_result(&b, &it, usable[rng.below(usable.len())], &mut rng)
+        };
+    }
+    let list = cache.list(data());
+    assert!(list.len() == 1 && list[0].current);
+    // A damaged file is an error, not a crash.
+    let bytes = std::fs::read(&path).unwrap();
+    for n in [0, 10, 100, bytes.len() / 2, bytes.len() - 1] {
+        std::fs::write(&path, &bytes[..n]).unwrap();
+        assert!(Solution::load(&path).is_err(), "{n} bytes");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A player can leave the plan in any way the game allows and still gets advice.
+#[test]
+fn there_is_advice_off_the_plan() {
+    let b = bench(&problems()[2]);
+    let mut rng = Rng(77);
+    let (mut exact, mut estimated) = (0, 0);
+    let mut it = Item::base();
+    for _ in 0..3000 {
+        let a = b.advise(&it);
+        assert!(a.cost.is_finite() && a.cost >= 0.0);
+        if a.exact {
+            exact += 1
+        } else {
+            estimated += 1
+        }
+        if let Some(best) = a.action {
+            // Prices of the essences for interchangeable targets differ a little.
+            let list = b.alternatives(&it);
+            assert!(
+                !a.exact || a.cost <= list[0].1 + 0.5,
+                "{} better than {}",
+                list[0].1,
+                a.cost
+            );
+            assert!(
+                list.iter().any(|x| x.0 == best),
+                "{} on {it:?}",
+                b.recipes[best].action.name
+            );
+            let odds: f64 = b.outcomes(&it, best).iter().map(|o| o.chance).sum();
+            assert!((odds - 1.0).abs() < 1e-4);
+        }
+        let usable: Vec<usize> = (0..b.recipes.len()).filter(|&a| b.usable(&it, a)).collect();
+        it = if a.action.is_none() {
+            Item::base()
+        } else {
+            random_result(&b, &it, usable[rng.below(usable.len())], &mut rng)
+        };
+    }
+    println!("{exact} items in the solution, {estimated} estimated");
+    assert!(exact > 3 * estimated);
+}

@@ -1,0 +1,711 @@
+//! The general setup (`problem.rs`) has to repeat the costs of the hand-written samples.
+//! The larger ones take up to a few minutes each: `cargo test --release -- --ignored`.
+
+use poe_calc::data::{ModPool, Prices};
+use poe_calc::model::Op;
+use poe_calc::problem::*;
+use poe_calc::solve::Control;
+use std::path::Path;
+use std::sync::Arc;
+
+fn data(prices: &str) -> GameData {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources");
+    let mut d = GameData::load(&dir).unwrap();
+    if !prices.is_empty() {
+        d.prices = Prices::from_tsv(&std::fs::read_to_string(dir.join(prices)).unwrap()).unwrap();
+    }
+    d
+}
+
+fn line(count: usize, mods: &[(&str, u32)]) -> Line {
+    Line {
+        count,
+        mods: mods
+            .iter()
+            .map(|m| Wanted {
+                family: m.0.into(),
+                min_level: m.1,
+                buy: None,
+            })
+            .collect(),
+    }
+}
+
+const NONE: Methods = Methods {
+    essences: true,
+    desecration: false,
+    forgemarks: false,
+    fracturing: false,
+    rune: false,
+};
+
+fn crossbow(levels: [u32; 3], methods: Methods) -> Problem {
+    let families = [
+        "PhysicalDamage",
+        "LocalPhysicalDamagePercent",
+        "LocalIncreasedPhysicalDamagePercentAndAccuracyRating",
+    ];
+    let mut lines: Vec<Line> = families
+        .iter()
+        .zip(levels)
+        .map(|(f, l)| line(1, &[(f, l)]))
+        .collect();
+    lines.push(line(1, &[("IncreasedAttackSpeed", 30)]));
+    Problem {
+        class: "crossbow".into(),
+        ilvl: 82,
+        base_price: 1.0,
+        lines,
+        methods,
+        detail: Detail::Fast,
+    }
+}
+
+fn boots(methods: Methods) -> Problem {
+    let lines = vec![
+        line(1, &[("MovementVelocity", 65)]),
+        line(
+            2,
+            &[
+                ("DefencesPercent", 65),
+                ("BaseLocalDefences", 54),
+                ("IncreasedLife", 60),
+            ],
+        ),
+        line(1, &[("ArmourAppliesToElementalDamage", 48)]),
+        line(
+            2,
+            &[
+                ("ChaosResistance", 81),
+                ("FireResistance", 82),
+                ("ColdResistance", 82),
+                ("LightningResistance", 82),
+            ],
+        ),
+    ];
+    Problem {
+        class: "boots_str".into(),
+        ilvl: 82,
+        base_price: 1.0,
+        lines,
+        methods,
+        detail: Detail::Fast,
+    }
+}
+
+/// Solve the way the samples did and compare the expected cost.
+fn check(name: &str, prices: &str, p: Problem, sample: Tuning, expected: f64) {
+    let t = std::time::Instant::now();
+    let s = solve_with(&data(prices), &p, &sample, Arc::new(Control::default())).unwrap();
+    println!(
+        "{name}: {:.1} Ex, sample {expected}, {} states, {:.0?}",
+        s.cost(),
+        s.mdp.states.len(),
+        t.elapsed()
+    );
+    assert!(
+        (s.cost() / expected - 1.0).abs() < 1e-4,
+        "{name}: {} instead of {expected}",
+        s.cost()
+    );
+}
+
+const XBOW_PRICES: &str = "prices_poe_ninja_2026-12-21.tsv";
+const BOOTS_PRICES: &str = "prices_poe_ninja_2026-12-22.tsv";
+const T3: [u32; 3] = [60, 60, 65];
+const T2: [u32; 3] = [65, 75, 70];
+
+fn xbow_tuning(lump_prefix: bool) -> Tuning {
+    Tuning {
+        lump_prefix,
+        lump_suffix: true,
+        all_families: true,
+        refine_picks: false,
+        only_essences: Some(vec!["Greater Essence of Haste"]),
+    }
+}
+fn boots_tuning() -> Tuning {
+    Tuning {
+        lump_prefix: false,
+        lump_suffix: true,
+        all_families: false,
+        refine_picks: true,
+        only_essences: None,
+    }
+}
+
+#[test]
+fn repeats_the_small_samples() {
+    check(
+        "crossbow F",
+        XBOW_PRICES,
+        crossbow(T3, NONE),
+        xbow_tuning(false),
+        24688.0,
+    );
+    check(
+        "boots H",
+        BOOTS_PRICES,
+        boots(NONE),
+        boots_tuning(),
+        22865.9,
+    );
+}
+
+#[test]
+#[ignore = "slow"]
+fn repeats_crossbow_desecration() {
+    let m = Methods {
+        desecration: true,
+        fracturing: true,
+        ..NONE
+    };
+    check(
+        "crossbow H",
+        XBOW_PRICES,
+        crossbow(T3, m),
+        xbow_tuning(false),
+        19569.0,
+    );
+    check(
+        "crossbow I",
+        XBOW_PRICES,
+        crossbow(T2, m),
+        xbow_tuning(false),
+        85730.0,
+    );
+}
+
+#[test]
+#[ignore = "slow"]
+fn repeats_crossbow_forgemarks() {
+    let m = Methods {
+        desecration: true,
+        fracturing: true,
+        forgemarks: true,
+        ..NONE
+    };
+    check(
+        "crossbow P",
+        XBOW_PRICES,
+        crossbow(T3, m),
+        xbow_tuning(true),
+        14457.0,
+    );
+    check(
+        "crossbow Q",
+        XBOW_PRICES,
+        crossbow(T2, m),
+        xbow_tuning(true),
+        53209.0,
+    );
+}
+
+#[test]
+#[ignore = "slow"]
+fn repeats_boots() {
+    check(
+        "boots B",
+        BOOTS_PRICES,
+        boots(Methods {
+            desecration: true,
+            ..NONE
+        }),
+        boots_tuning(),
+        9912.5,
+    );
+}
+
+#[test]
+#[ignore = "slow"]
+fn repeats_boots_forgemarks() {
+    check(
+        "boots L",
+        BOOTS_PRICES,
+        boots(Methods {
+            desecration: true,
+            forgemarks: true,
+            ..NONE
+        }),
+        boots_tuning(),
+        5863.6,
+    );
+}
+
+/// Quivers were never solved by hand; this only checks that a full-size one works.
+fn quiver(methods: Methods) -> Problem {
+    let lines = vec![
+        line(1, &[("PhysicalDamage", 65)]),
+        line(1, &[("DamageWithWeaponTypeSkill", 60)]),
+        line(1, &[("IncreasedAttackSpeed", 60)]),
+        line(
+            1,
+            &[
+                ("CriticalStrikeMultiplier", 59),
+                ("CriticalStrikeChanceIncrease", 59),
+            ],
+        ),
+    ];
+    Problem {
+        class: "quiver".into(),
+        ilvl: 82,
+        base_price: 1.0,
+        lines,
+        methods,
+        detail: Detail::Fast,
+    }
+}
+
+#[test]
+#[ignore = "slow"]
+fn the_default_setup_solves_full_size_targets() {
+    let d = data("");
+    let m = Methods {
+        desecration: true,
+        forgemarks: true,
+        ..NONE
+    };
+    let fine = |p: Problem| Problem {
+        detail: Detail::Fine,
+        ..p
+    };
+    for (name, p) in [
+        ("quiver", quiver(m)),
+        ("quiver, fine", fine(quiver(m))),
+        (
+            "quiver without Forgemarks",
+            quiver(Methods {
+                forgemarks: false,
+                ..m
+            }),
+        ),
+        ("crossbow T3", crossbow(T3, m)),
+        ("crossbow T2", crossbow(T2, m)),
+        (
+            "crossbow T3 without Forgemarks",
+            crossbow(
+                T3,
+                Methods {
+                    forgemarks: false,
+                    ..m
+                },
+            ),
+        ),
+    ] {
+        let t = std::time::Instant::now();
+        let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
+        let solved = t.elapsed();
+        let o = poe_calc::solution::Solution::new(&s, &d, 0.0)
+            .unwrap()
+            .header
+            .overview;
+        println!(
+            "{name}: {:.1?} Ex = {:.1} Div, median {:.0}, {} states, {:.0?} + {:.0?}",
+            s.rounds,
+            s.cost() / 306.0,
+            o.median,
+            s.mdp.states.len(),
+            solved,
+            t.elapsed() - solved
+        );
+        if name == "quiver" {
+            println!("{}", serde_json::to_string_pretty(&o).unwrap());
+        }
+        assert!(
+            (o.shopping.iter().map(|p| p.count * p.price).sum::<f64>() / s.cost() - 1.0).abs()
+                < 0.05
+        );
+    }
+}
+
+#[test]
+fn essences_are_matched_to_tiers() {
+    let d = data("");
+    let names = |class: &str| -> Vec<String> {
+        let c = d.class(class).unwrap();
+        c.essences
+            .iter()
+            .map(|e| {
+                format!(
+                    "{} = {}",
+                    e.currency, c.pool.groups[e.group].tiers[e.tier].stat
+                )
+            })
+            .collect()
+    };
+    let has = |class: &str, text: &str| {
+        assert!(
+            names(class).iter().any(|n| n == text),
+            "{text}: {:#?}",
+            names(class)
+        )
+    };
+    has(
+        "crossbow",
+        "Greater Essence of Haste = (14—16)% increased Attack Speed",
+    );
+    has(
+        "crossbow",
+        "Greater Essence of Abrasion = Adds (21—32) to (36—54) Physical Damage",
+    );
+    has(
+        "boots_str",
+        "Essence of Hysteria = 30% increased Movement Speed",
+    );
+    has(
+        "boots_str",
+        "Greater Essence of Insulation = +(31—35)% to Fire Resistance",
+    );
+    has(
+        "quiver",
+        "Essence of Hysteria = (36—40)% increased Damage with Bow Skills",
+    );
+    // Mods that only an essence adds are targets of their own.
+    has(
+        "crossbow",
+        "Perfect Essence of Battle = +3 to Level of all Attack Skills",
+    );
+    // Random attribute, alloys.
+    for class in ["crossbow", "boots_str", "quiver"] {
+        assert!(
+            !names(class)
+                .iter()
+                .any(|n| n.contains("Infinite") || n.contains("Alloy")),
+            "{class}"
+        );
+    }
+}
+
+#[test]
+fn elemental_resistances_are_interchangeable() {
+    let d = data("");
+    let p = boots(NONE);
+    let class = d.class("boots_str").unwrap();
+    let m = p.build_model(&d, &p.tuning(class)).unwrap();
+    let mut a = m.start();
+    let mut b = m.start();
+    let i = |f: &str| {
+        m.targets
+            .iter()
+            .position(|t| m.pool.groups[t.group].name == f)
+            .unwrap()
+    };
+    a.tgt[i("FireResistance")] = 1;
+    b.tgt[i("ColdResistance")] = 1;
+    assert_eq!(m.project(a.clone()), m.project(b));
+    let mut c = m.start();
+    c.tgt[i("ChaosResistance")] = 1;
+    assert_ne!(m.project(a), m.project(c));
+}
+
+#[test]
+fn the_key_depends_on_what_matters() {
+    let d = data("");
+    let p = boots(NONE);
+    let key = p.key(&d).unwrap();
+    // The order of lines and mods does not matter.
+    let mut q = p.clone();
+    q.lines.reverse();
+    q.lines[0].mods.reverse();
+    assert_eq!(q.key(&d).unwrap(), key);
+    // Prices of things the solver can't use don't matter, others do.
+    let mut d2 = data("");
+    d2.prices.set("Ancient Jawbone", 5.0);
+    assert_eq!(p.key(&d2).unwrap(), key);
+    d2.prices.set("Chaos Orb", 5.0);
+    assert_ne!(p.key(&d2).unwrap(), key);
+    for change in [
+        Problem {
+            base_price: 2.0,
+            ..p.clone()
+        },
+        Problem {
+            ilvl: 83,
+            ..p.clone()
+        },
+        Problem {
+            detail: Detail::Fine,
+            ..p.clone()
+        },
+        Problem {
+            methods: Methods {
+                desecration: true,
+                ..NONE
+            },
+            ..p.clone()
+        },
+    ] {
+        assert_ne!(change.key(&d).unwrap(), key);
+    }
+}
+
+#[test]
+fn impossible_targets_are_refused() {
+    let d = data("");
+    let ok = boots(NONE);
+    ok.check(&d).unwrap();
+    let with = |lines| {
+        Problem {
+            lines,
+            ..ok.clone()
+        }
+        .check(&d)
+    };
+    assert!(with(vec![]).is_err());
+    assert!(with(vec![line(2, &[("IncreasedLife", 60)])]).is_err());
+    assert!(
+        with(vec![line(
+            1,
+            &[("IncreasedLife", 60), ("FireResistance", 60)]
+        )])
+        .is_err()
+    );
+    assert!(
+        with(vec![
+            line(1, &[("IncreasedLife", 60)]),
+            line(1, &[("IncreasedLife", 1)])
+        ])
+        .is_err()
+    );
+    assert!(
+        with(vec![line(
+            4,
+            &[
+                ("FireResistance", 1),
+                ("ColdResistance", 1),
+                ("LightningResistance", 1),
+                ("ChaosResistance", 1)
+            ]
+        )])
+        .is_err()
+    );
+    assert!(
+        Problem {
+            ilvl: 81,
+            ..ok.clone()
+        }
+        .check(&d)
+        .is_err(),
+        "T1 resistances need item level 82"
+    );
+}
+
+#[test]
+fn impossible_special_targets_are_explained() {
+    let d = data("");
+    let chain = "Desecrated: Attacks Chain 1 additional times";
+    let reload = "Desecrated: (17—25)% increased Reload speed";
+    let essence = |name: &str| {
+        d.class("crossbow")
+            .unwrap()
+            .pool
+            .groups
+            .iter()
+            .find(|g| g.name.starts_with(name))
+            .unwrap()
+            .name
+            .clone()
+    };
+    let (flames, ice, haste) = (
+        essence("Perfect Essence of Flames"),
+        essence("Perfect Essence of Ice"),
+        essence("Perfect Essence of Haste"),
+    );
+    let all = Methods {
+        essences: true,
+        desecration: true,
+        forgemarks: true,
+        fracturing: false,
+        rune: false,
+    };
+    let error = |methods, lines| {
+        Problem {
+            class: "crossbow".into(),
+            ilvl: 82,
+            base_price: 1.0,
+            lines,
+            methods,
+            detail: Detail::Fast,
+        }
+        .check(&d)
+        .err()
+        .unwrap_or_default()
+    };
+    let one = |f: &str| line(1, &[(f, 1)]);
+    assert_eq!(error(all, vec![one(chain), one(&flames)]), "");
+    assert_eq!(
+        error(all, vec![line(1, &[(chain, 1), (reload, 1)]), one(&flames)]),
+        ""
+    );
+    assert!(error(all, vec![one(chain), one(reload)]).contains("one desecrated"));
+    assert!(
+        error(
+            all,
+            vec![line(
+                2,
+                &[(chain, 1), (reload, 1), ("IncreasedAttackSpeed", 1)]
+            )]
+        )
+        .is_empty()
+    );
+    assert!(error(all, vec![one(&flames), one(&ice)]).contains("one family"));
+    assert!(error(all, vec![one(&flames), one(&haste)]).contains("Astrid"));
+    assert_eq!(
+        error(
+            Methods { rune: true, ..all },
+            vec![one(&flames), one(&haste), one("IncreasedAttackSpeed")]
+        ),
+        ""
+    );
+    assert!(
+        error(
+            Methods {
+                essences: false,
+                ..all
+            },
+            vec![one(&flames)]
+        )
+        .contains("Allow Essences")
+    );
+    assert!(
+        error(
+            Methods {
+                desecration: false,
+                ..all
+            },
+            vec![one(chain)]
+        )
+        .contains("Allow Desecration")
+    );
+}
+
+/// Two essence-only mods, but only one of them is needed: the solver has to find a plan at all.
+#[test]
+fn an_alternative_essence_does_not_block_the_needed_one() {
+    let d = data("");
+    let level = "Perfect Essence of Battle: +3 to Level of all Attack Skills";
+    let onslaught = "Perfect Essence of Haste: (20—25)% chance to gain Onslaught on Killing Hits with this Weapon";
+    let methods = Methods {
+        essences: true,
+        desecration: true,
+        forgemarks: true,
+        ..NONE
+    };
+    let p = Problem {
+        class: "crossbow".into(),
+        ilvl: 82,
+        base_price: 1.0,
+        lines: vec![
+            line(1, &[(level, 1)]),
+            line(1, &[(onslaught, 1), ("Dexterity", 1)]),
+        ],
+        methods,
+        detail: Detail::Fast,
+    };
+    let cost = |p: &Problem| solve(&d, p, Arc::new(Control::default())).unwrap().cost();
+    // The alternative can never be used, because the item has room for one crafted mod.
+    let simple = Problem {
+        lines: vec![line(1, &[(level, 1)]), line(1, &[("Dexterity", 1)])],
+        ..p.clone()
+    };
+    assert!((cost(&p) / cost(&simple) - 1.0).abs() < 0.01);
+}
+
+/// Buying a Magic item: never worse than without, and worthless at a high price.
+#[test]
+fn a_bought_item_is_used_if_it_is_cheap() {
+    let d = data("");
+    let cost = |buy: Option<f64>, base_price: f64| {
+        let mut p = Problem {
+            base_price,
+            ..crossbow(T3, NONE)
+        };
+        p.lines.truncate(2);
+        p.lines[1].mods[0].buy = buy;
+        let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
+        let o = poe_calc::solution::Solution::new(&s, &d, 0.0)
+            .unwrap()
+            .header
+            .overview;
+        assert!((o.expected - s.cost() - base_price).abs() < 1e-9);
+        let spent = o.shopping.iter().map(|p| p.count * p.price).sum::<f64>();
+        assert!(
+            (spent / o.expected - 1.0).abs() < 0.05
+                && (o.stages.iter().map(|s| s.spend).sum::<f64>() / spent - 1.0).abs() < 1e-6
+        );
+        (
+            o.expected,
+            o.shopping.iter().any(|p| p.item.starts_with("Magic base")),
+            o.shopping.iter().any(|p| p.item == BASE_ITEM),
+        )
+    };
+    let (plain, _, _) = cost(None, 1.0);
+    let (cheap, bought, normal) = cost(Some(5.0), 1.0);
+    assert!(
+        bought && !normal && cheap < 0.8 * plain,
+        "{cheap} instead of {plain}"
+    );
+    // The price of the Normal base no longer matters.
+    assert!((cost(Some(5.0), 20.0).0 - cheap).abs() < 1e-3 * cheap);
+    let (dear, bought, _) = cost(Some(1e6), 1.0);
+    assert!(!bought && (dear - plain).abs() < 1e-6 * plain);
+}
+
+#[test]
+fn cost_of_a_recipe_is_the_sum_of_its_items() {
+    let d = data("");
+    let all = Methods {
+        essences: true,
+        desecration: true,
+        forgemarks: true,
+        fracturing: true,
+        rune: true,
+    };
+    for p in [crossbow(T3, all), boots(all)] {
+        let list = p.recipes(&d).unwrap();
+        for r in &list {
+            if !matches!(r.action.op, Op::Restart) {
+                let sum: f64 = r
+                    .items
+                    .iter()
+                    .map(|i| d.prices.get(&i.item).unwrap() * f64::from(i.count))
+                    .sum();
+                assert!((sum - r.action.cost).abs() < 1e-9, "{}", r.action.name);
+            }
+        }
+        let mut names: Vec<&str> = list.iter().map(|r| r.action.name.as_str()).collect();
+        names.sort_unstable();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(names.len(), n, "two actions have the same name");
+    }
+}
+
+#[test]
+fn labels_are_readable() {
+    let pool = |t: &str| {
+        ModPool::from_tsv(
+            &std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../resources")
+                    .join(t),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let label = |p: &ModPool, f: &str| group_label(&p.groups[p.group_index(f).unwrap()]);
+    let b = pool("boots_str_mods_poe2db.tsv");
+    assert_eq!(label(&b, "FireResistance"), "Fire Resistance");
+    assert_eq!(label(&b, "MovementVelocity"), "increased Movement Speed");
+    for f in ["boots_str", "crossbow", "quiver"] {
+        for g in &pool(&format!("{f}_mods_poe2db.tsv")).groups {
+            println!(
+                "{f:10} {:50} {}{}",
+                g.name,
+                group_label(g),
+                if is_mixed_family(g) { "  (mixed)" } else { "" }
+            );
+        }
+    }
+}

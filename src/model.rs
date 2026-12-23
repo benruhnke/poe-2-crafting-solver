@@ -1,0 +1,2413 @@
+//! Projected (lumped) item states and the transition kernels of crafting actions.
+//!
+//! See `02_framework.md` §3–4. An item is projected onto:
+//! * rarity,
+//! * for each *target* modifier group: absent / present with a good tier / present with a bad tier,
+//! * for each *junk class*: how many of its groups are on the item,
+//! * which mods (if any) are fractured: one by a Fracturing Orb, any number by a reforge,
+//! * the "abyss slot": which mod (if any) is desecrated, or whether the item carries the
+//!   Mark of the Abyssal Lord (from Essence of the Abyss). An item has at most one of these.
+//!
+//! A junk class is a set of non-target groups with identical tier signatures (same side, same
+//! (level, weight) list). Groups in one class are interchangeable, so counting them instead of
+//! naming them is an exact lumping as long as removal is uniform and no action looks at the
+//! tier of a junk mod (true for every action implemented here; Whittling would break it).
+//! `ModelOptions::lump_suffix_junk` merges all suffix junk classes into one class with averaged
+//! weights: an *approximate* lumping that makes the state space much smaller.
+
+use crate::data::{Exclusive, ModPool, Side, Source};
+use rustc_hash::FxHashMap;
+use smallvec::{SmallVec, smallvec};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Minimum modifier level imposed by Greater/Perfect currency, bones and the Abyssal Mark.
+#[derive(Clone, Copy, Debug)]
+pub struct LevelFilter {
+    pub min_level: u32,
+    /// If true, a group's best tier (at this item level) is allowed even when it is below
+    /// `min_level`. True for desecration reveals (wiki), false for Greater/Perfect orbs (Ben).
+    pub top_tier_exempt: bool,
+}
+
+impl LevelFilter {
+    pub const NONE: LevelFilter = LevelFilter {
+        min_level: 0,
+        top_tier_exempt: false,
+    };
+    pub fn min(min_level: u32, top_tier_exempt: bool) -> Self {
+        LevelFilter {
+            min_level,
+            top_tier_exempt,
+        }
+    }
+}
+
+/// A target requirement: group must be present with a tier of level >= `min_level`.
+#[derive(Clone, Debug)]
+pub struct TargetMod {
+    pub group: usize,
+    pub min_level: u32,
+    /// Short name for reports, e.g. "flat".
+    pub label: String,
+}
+
+/// "At least `count` of these targets at a good tier". All members must be on the same side.
+#[derive(Clone, Debug)]
+pub struct Requirement {
+    /// Indices into `Model::targets`.
+    pub members: Vec<usize>,
+    pub count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Rarity {
+    Normal,
+    Magic,
+    Rare,
+}
+
+impl Rarity {
+    /// Affix slots per side.
+    pub fn capacity(self) -> usize {
+        match self {
+            Rarity::Normal => 0,
+            Rarity::Magic => 1,
+            Rarity::Rare => 3,
+        }
+    }
+}
+
+/// Short list of small numbers, stored inline: states are copied millions of times.
+pub type Counts = SmallVec<[u8; 24]>;
+
+pub const ABSENT: u8 = 0;
+pub const GOOD: u8 = 1;
+pub const BAD: u8 = 2;
+
+/// Projected item state.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct State {
+    pub rarity: Rarity,
+    /// Per target: ABSENT, GOOD or BAD.
+    pub tgt: Counts,
+    /// Per junk class: number of its groups present (including fractured/desecrated ones).
+    pub junk: Counts,
+    /// Fractured mod, encoded; use `Model::fractured`.
+    pub frac: u8,
+    /// Desecrated mod or Abyssal Mark, encoded; use `Model::abyss`.
+    pub abyss: u8,
+    /// Per target: level bucket of its tier (0 if absent). See `ModelOptions::level_cuts`.
+    pub tgt_lvl: Counts,
+    /// Level histogram of the *removable* junk mods (not fractured, not desecrated):
+    /// index `side * B + bucket`. Without level cuts (B = 1) it only repeats per-side counts.
+    pub hist: Counts,
+    /// Crafted (essence) mod: 0 = none, otherwise encoded like `frac` (1 + target, or 1 + number of
+    /// targets + junk class); `TWO_CRAFTED` = a rune allows a second one, nothing is tracked. Always 0
+    /// with `Model::without_crafted_limit`. The Mark counts as crafted too, but lives in `abyss`.
+    pub crafted: u8,
+    /// Two or more fractured mods (from reforging Forgemarks), indexed [targets.., junk
+    /// classes..]: number of fractured mods of that kind (0/1 for targets). Empty if the item has
+    /// at most one, which is in `frac`, whether it came from a Fracturing Orb or a reforge.
+    pub locked: Counts,
+}
+
+/// Forgemarks placed on one side of an item: how many, and their minimum modifier level
+/// (0 basic, 35 Greater, 50 Perfect).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Marks {
+    pub count: u8,
+    pub min_level: u32,
+}
+
+impl Marks {
+    pub const NONE: Marks = Marks {
+        count: 0,
+        min_level: 0,
+    };
+}
+
+pub const NO_FRACTURE: u8 = 0;
+/// Modifier level of the Mark of the Abyssal Lord (Ben).
+pub const MARK_LEVEL: u32 = 1;
+/// Modifier level of desecration-only mods (PoE2DB: 65 for all crossbow/quiver ones).
+pub const EXCLUSIVE_LEVEL: u32 = 65;
+pub const NO_ABYSS: u8 = 0;
+/// `State::crafted` of an item with Astrid's Creativity in a socket.
+pub const TWO_CRAFTED: u8 = u8::MAX;
+const EXPLORE: f64 = 1e-9;
+
+/// Decoded fractured mod.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fractured {
+    None,
+    Target(usize),
+    Class(usize),
+}
+
+/// Decoded abyss slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Abyss {
+    None,
+    /// A target mod that came from desecration.
+    Target(usize),
+    /// A regular junk mod (member of a class) that came from desecration.
+    Class(usize),
+    /// A desecration-only (Lich) modifier on that side. Never a target.
+    Exclusive(Side),
+    /// A desecration-only modifier that shares its family with a regular group, which can't be
+    /// added while it is on the item: index into `Model::clashes`.
+    ExclusiveFamily(Side, usize),
+    /// Mark of the Abyssal Lord on that side (not desecrated, but blocks desecration and is
+    /// replaced by the next desecration).
+    Mark(Side),
+}
+
+impl Abyss {
+    pub fn is_desecrated(self) -> bool {
+        matches!(
+            self,
+            Abyss::Target(_) | Abyss::Class(_) | Abyss::Exclusive(_) | Abyss::ExclusiveFamily(..)
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct JunkClass {
+    pub side: Side,
+    pub groups: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    Target(usize),
+    Class(usize),
+}
+
+/// Crafting operations (the primitive kernels of `02_framework.md` §3).
+#[derive(Clone, Debug)]
+pub enum Op {
+    /// Normal -> Magic, adds 1 mod.
+    Transmute(LevelFilter),
+    /// Magic: adds 1 mod.
+    Augment(LevelFilter),
+    /// Magic -> Rare, adds 1 mod.
+    Regal(LevelFilter),
+    /// Normal or Magic -> Rare: removes all mods, then 4 sequential weighted adds. Fractured mods
+    /// (from reforging a Magic item) stay and count toward the 4 (Ben).
+    Alchemy,
+    /// Lesser/Greater essence: Magic -> Rare, adds the given group at the given tier level. Refused if
+    /// the group is on the item. A non-target group must be passed to `Model::with_essences`.
+    Essence { group: usize, level: u32 },
+    /// Rare: add `count` mods (count 2 = Omen of Greater Exaltation), optionally side-restricted.
+    Exalt {
+        filter: LevelFilter,
+        side: Option<Side>,
+        count: u8,
+    },
+    /// Rare: remove 1 mod, uniformly among removable mods, optionally side-restricted.
+    /// `desecrated_only` = Omen of Light.
+    Annul {
+        side: Option<Side>,
+        desecrated_only: bool,
+    },
+    /// Rare: Annul then Exalt. Erasure omens restrict only the removal; the add goes to either side.
+    /// `whittle` = Omen of Whittling: the removal takes the lowest-level mod (needs level cuts).
+    Chaos {
+        filter: LevelFilter,
+        side: Option<Side>,
+        whittle: bool,
+    },
+    /// Rare with >= 4 fracturable mods and no fractured mod: fracture one mod, uniformly at random.
+    Fracture,
+    /// Rare without a desecrated mod: Abyssal bone + immediate reveal at the Well of Souls.
+    /// `min_level`: 0 Preserved, 40 Ancient. `side`: Necromancy omen. `echoes`: Abyssal Echoes.
+    /// `lich`: Omen of the Liege (0 = Amanamu), Sovereign (1 = Ulaman), Blackblooded (2 = Kurgal):
+    /// the forced desecration-only option is of that Lich, the other two Liches' mods are blocked.
+    Desecrate {
+        min_level: u32,
+        side: Option<Side>,
+        echoes: bool,
+        lich: Option<usize>,
+    },
+    /// Rare without desecrated mod/Mark: remove 1 random mod (side = Crystallisation omen), add
+    /// the Mark of the Abyssal Lord.
+    EssenceOfAbyss { side: Option<Side> },
+    /// Perfect or Corrupted Essence with a fixed target mod (e.g. Hysteria on boots). Rare without
+    /// that group: remove 1 random mod (side = Crystallisation omen), then add the mod. If the
+    /// mod's own side is full, the removal is restricted to that side.
+    PerfectEssence {
+        group: usize,
+        level: u32,
+        side: Option<Side>,
+    },
+    /// Magic or Rare without any fractured mod: put Forgemarks on `count` unwanted mods per side, then
+    /// reforge at once. Each marked mod becomes a random fractured mod of the same side.
+    /// See `Model::unmark_dist` for which mods get marked.
+    Reforge { prefix: Marks, suffix: Marks },
+    /// Rare at its limit of crafted mods: socket Astrid's Creativity, which allows one more. Only
+    /// offered once it is needed, because buying it later is never worse. Exact as long as the item
+    /// can't get three different crafted mods.
+    CraftedRune,
+    /// Abandon the item and start again from a fresh base.
+    Restart,
+    /// Instead of using the Normal base: buy a Magic item that has this target at a good tier. The
+    /// buyer rarely finds one without a second mod, so it has an unwanted one on the other side.
+    Buy { group: usize },
+}
+
+/// An action = operation + total price of everything consumed (currency + omens).
+#[derive(Clone, Debug)]
+pub struct Action {
+    pub name: String,
+    pub op: Op,
+    pub cost: f64,
+}
+
+pub type Dist = Vec<(State, f64)>;
+
+/// Modelling switches.
+#[derive(Clone, Debug)]
+pub struct ModelOptions {
+    /// Approximate: merge all suffix junk classes into one class with averaged weights.
+    pub lump_suffix_junk: bool,
+    /// Approximate: merge all prefix junk classes into one class (same method).
+    pub lump_prefix_junk: bool,
+    /// Number of desecration-only (exclusive) modifiers for prefixes / suffixes of this item
+    /// class at this item level, per Lich [Amanamu, Ulaman, Kurgal]. If any are available,
+    /// every reveal offers at least one of them (Ben).
+    pub exclusive_prefix: [usize; 3],
+    pub exclusive_suffix: [usize; 3],
+    /// Weight of each exclusive modifier in the reveal draw (unknown; Ben: 1000 is a safe default).
+    pub exclusive_weight: f64,
+    /// Level bucket boundaries for tracking modifier levels (needed for Omen of Whittling).
+    /// Empty = levels not tracked. Mods in the same bucket count as tied (approximation unless
+    /// every distinct tier level is a cut).
+    pub level_cuts: Vec<u32>,
+}
+
+/// Expected remaining cost of a state, if known.
+pub type PickValues = Arc<dyn Fn(&State) -> Option<f64> + Send + Sync>;
+
+pub struct Model {
+    pub pool: ModPool,
+    pub ilvl: u32,
+    pub targets: Vec<TargetMod>,
+    pub classes: Vec<JunkClass>,
+    pub options: ModelOptions,
+    /// Success = every requirement is met. Default: each target on its own.
+    pub requirements: Vec<Requirement>,
+    /// Sets of targets that are interchangeable (same tiers, same requirement): states that differ
+    /// only by swapping them are merged.
+    interchangeable: Vec<Vec<usize>>,
+    /// Groups that share a family with others, and those others, if a target from outside the
+    /// normal pool is involved. They can't be on one item.
+    conflicts: Vec<(usize, Vec<usize>)>,
+    /// Regular groups that share a family with desecration-only mods.
+    pub clashes: Vec<FamilyClash>,
+    /// Rule "an item can only have 1 crafted modifier" (on by default).
+    crafted_limit: bool,
+    /// Single state that stands for every dead item, if they are merged.
+    dead_state: Option<State>,
+    /// Give every reveal option worth considering a negligible probability, so that its state exists.
+    explore_picks: bool,
+    /// Expected remaining cost per state, used to pick the best reveal option.
+    pick_values: Option<PickValues>,
+    slot_of_group: Vec<Slot>,
+    /// `compute_free_weight` for the level filters in use: [class][filter][number present].
+    free_weights: Vec<Vec<[f64; 4]>>,
+}
+
+/// Minimum levels of all implemented currencies and bones; the Abyssal Mark adds one per item level.
+const FILTER_LEVELS: [u32; 6] = [0, 35, 40, 44, 50, 70];
+
+/// Desecration-only mods of one side that share a family with a regular group (of either side), so
+/// that the two exclude each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FamilyClash {
+    /// Regular group.
+    pub group: usize,
+    /// Side of the desecration-only mods.
+    pub side: Side,
+    /// Their number per Lich.
+    pub per_lich: [usize; 3],
+}
+
+/// What the player takes from a reveal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Pick {
+    Good(usize),
+    Bad(usize),
+    Class(usize),
+    Exclusive,
+    /// Index into `Model::clashes`.
+    ExclusiveFamily(usize),
+}
+
+impl Model {
+    pub fn new(pool: ModPool, ilvl: u32, targets: Vec<TargetMod>, options: ModelOptions) -> Self {
+        Self::with_essences(pool, ilvl, targets, options, &[])
+    }
+
+    /// Like `new`, for models that use essences for non-target mods. Each group in
+    /// `essence_groups` gets a junk class of its own (also with junk lumping), so that the state
+    /// shows whether the essence's mod is already on the item. Target groups may be listed too.
+    pub fn with_essences(
+        pool: ModPool,
+        ilvl: u32,
+        targets: Vec<TargetMod>,
+        options: ModelOptions,
+        essence_groups: &[usize],
+    ) -> Self {
+        let mut classes: Vec<JunkClass> = Vec::new();
+        // Key per class; None = class of a single essence group, never shared.
+        let mut sigs: Vec<Option<(Side, Vec<(u32, u64)>)>> = Vec::new();
+        let mut slot_of_group = Vec::with_capacity(pool.groups.len());
+        let is_target = |g: usize| targets.iter().any(|t| t.group == g);
+        let special_target = |g: usize| pool.groups[g].source != Source::Normal && is_target(g);
+        let can_exist = |g: usize| pool.groups[g].source == Source::Normal || is_target(g);
+        let conflicts: Vec<(usize, Vec<usize>)> = (0..pool.groups.len())
+            .map(|a| {
+                let clash = |b: usize| {
+                    a != b
+                        && (special_target(a) || special_target(b))
+                        && can_exist(a)
+                        && can_exist(b)
+                        && pool.groups[a].shares_family(&pool.groups[b].families)
+                };
+                (a, (0..pool.groups.len()).filter(|&b| clash(b)).collect())
+            })
+            .filter(|x: &(usize, Vec<usize>)| !x.1.is_empty())
+            .collect();
+        for (gi, g) in pool.groups.iter().enumerate() {
+            if let Some(ti) = targets.iter().position(|t| t.group == gi) {
+                slot_of_group.push(Slot::Target(ti));
+                continue;
+            }
+            let sig: Vec<(u32, u64)> = g
+                .tiers
+                .iter()
+                .filter(|t| t.level <= ilvl)
+                .map(|t| (t.level, t.weight.to_bits()))
+                .collect();
+            if sig.is_empty() || g.source != Source::Normal {
+                // Cannot roll at this item level, or an unwanted special mod; never appears.
+                slot_of_group.push(Slot::Class(usize::MAX));
+                continue;
+            }
+            // With suffix lumping, every suffix junk group gets the same key.
+            let lump = match g.side {
+                Side::Suffix => options.lump_suffix_junk,
+                Side::Prefix => options.lump_prefix_junk,
+            };
+            let key = if essence_groups.contains(&gi) || conflicts.iter().any(|c| c.0 == gi) {
+                None
+            } else if lump {
+                Some((g.side, Vec::new()))
+            } else {
+                Some((g.side, sig))
+            };
+            let ci = match sigs.iter().position(|s| key.is_some() && *s == key) {
+                Some(ci) => ci,
+                None => {
+                    sigs.push(key);
+                    classes.push(JunkClass {
+                        side: g.side,
+                        groups: Vec::new(),
+                    });
+                    classes.len() - 1
+                }
+            };
+            classes[ci].groups.push(gi);
+            slot_of_group.push(Slot::Class(ci));
+        }
+        let requirements = (0..targets.len())
+            .map(|i| Requirement {
+                members: vec![i],
+                count: 1,
+            })
+            .collect();
+        let mut m = Model {
+            pool,
+            ilvl,
+            targets,
+            classes,
+            options,
+            requirements,
+            interchangeable: Vec::new(),
+            conflicts,
+            clashes: Vec::new(),
+            crafted_limit: true,
+            dead_state: None,
+            explore_picks: false,
+            pick_values: None,
+            slot_of_group,
+            free_weights: Vec::new(),
+        };
+        let filters: Vec<LevelFilter> = (0..=2 * FILTER_LEVELS.len() + 1)
+            .map(|k| m.filter_at(k))
+            .collect();
+        m.free_weights = (0..m.classes.len())
+            .map(|ci| {
+                let most = m.classes[ci].groups.len();
+                filters
+                    .iter()
+                    .map(|&f| {
+                        [0, 1, 2, 3].map(|k| {
+                            if k <= most {
+                                m.compute_free_weight(ci, f, k)
+                            } else {
+                                0.0
+                            }
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
+        m
+    }
+
+    /// Minimum level of a reveal that replaces the Abyssal Mark: 40% of the item level.
+    pub fn mark_min_level(&self) -> u32 {
+        (self.ilvl * 2).div_ceil(5)
+    }
+
+    fn filter_at(&self, k: usize) -> LevelFilter {
+        LevelFilter::min(
+            FILTER_LEVELS
+                .get(k / 2)
+                .copied()
+                .unwrap_or_else(|| self.mark_min_level()),
+            k % 2 == 1,
+        )
+    }
+
+    fn filter_index(&self, f: LevelFilter) -> Option<usize> {
+        let k = FILTER_LEVELS
+            .iter()
+            .position(|&l| l == f.min_level)
+            .or((f.min_level == self.mark_min_level()).then_some(FILTER_LEVELS.len()))?;
+        Some(2 * k + usize::from(f.top_tier_exempt))
+    }
+
+    /// Replace the default "all targets" goal, e.g. by "any 2 of 3".
+    pub fn with_requirements(mut self, reqs: Vec<Requirement>) -> Result<Self, String> {
+        let mut seen = vec![false; self.targets.len()];
+        for r in &reqs {
+            if r.count == 0 || r.count > r.members.len() {
+                return Err(format!(
+                    "requirement needs {} of {} targets",
+                    r.count,
+                    r.members.len()
+                ));
+            }
+            for &i in &r.members {
+                if i >= seen.len() || std::mem::replace(&mut seen[i], true) {
+                    return Err(format!("target {i} is unknown or in two requirements"));
+                }
+                if self.target_side(i) != self.target_side(r.members[0]) {
+                    return Err("members of a requirement must be on the same side".into());
+                }
+            }
+        }
+        if seen.contains(&false) {
+            return Err("every target must be in a requirement".into());
+        }
+        self.requirements = reqs;
+        Ok(self)
+    }
+
+    /// Merge states that differ only by swapping these targets. They must have the same tiers
+    /// (levels and weights), the same minimum level and the same requirement.
+    pub fn with_interchangeable(mut self, set: Vec<usize>) -> Result<Self, String> {
+        let sig = |i: usize| {
+            let t = &self.targets[i];
+            let tiers: Vec<(usize, u64)> = self.pool.groups[t.group]
+                .tiers
+                .iter()
+                .map(|x| (self.bucket(x.level), x.weight.to_bits()))
+                .collect();
+            // Weight that survives each level filter in use (Mark, bone, orbs).
+            let w: Vec<u64> = [0, (self.ilvl * 2).div_ceil(5), 35, 40, 44, 50, 70]
+                .iter()
+                .map(|&m| {
+                    self.split_weight(t.group, LevelFilter::min(m, true), 0)
+                        .0
+                        .to_bits()
+                })
+                .collect();
+            let good = self
+                .split_weight(t.group, LevelFilter::NONE, t.min_level)
+                .0
+                .to_bits();
+            let req = self
+                .requirements
+                .iter()
+                .position(|r| r.members.contains(&i));
+            (self.target_side(i), tiers, w, good, req)
+        };
+        if set.windows(2).any(|w| sig(w[0]) != sig(w[1])) {
+            return Err("targets are not interchangeable".into());
+        }
+        if set.iter().any(|&i| {
+            self.is_special(i) || self.conflicts.iter().any(|c| c.0 == self.targets[i].group)
+        }) {
+            return Err("a target from outside the normal pool, or in a family with one, is not interchangeable".into());
+        }
+        if set.iter().any(|&i| {
+            self.clashes
+                .iter()
+                .any(|c| c.group == self.targets[i].group)
+        }) {
+            return Err(
+                "a target that shares a family with a desecration-only mod is not interchangeable"
+                    .into(),
+            );
+        }
+        self.interchangeable.push(set);
+        Ok(self)
+    }
+
+    /// Enforce "two mods of one family never exist together" between desecration-only and regular
+    /// mods. `exclusives` are all desecration-only mods of the item class. Every regular group that
+    /// shares a family with one gets a junk class of its own (also with junk lumping), so that the
+    /// state shows whether it is present. Call this right after `new` / `with_essences`.
+    pub fn with_exclusive_families(self, exclusives: &[Exclusive]) -> Result<Self, String> {
+        for (side, counts) in [
+            (Side::Prefix, self.options.exclusive_prefix),
+            (Side::Suffix, self.options.exclusive_suffix),
+        ] {
+            let given = [0, 1, 2].map(|l| {
+                exclusives
+                    .iter()
+                    .filter(|e| e.side == side && e.lich == l)
+                    .count()
+            });
+            if given != counts {
+                return Err(format!(
+                    "{side:?}: {given:?} desecration-only mods per Lich, but the options say {counts:?}"
+                ));
+            }
+        }
+        if !self.interchangeable.is_empty() {
+            return Err("call with_exclusive_families before with_interchangeable".into());
+        }
+        let mut clashes: Vec<FamilyClash> = Vec::new();
+        for e in exclusives {
+            // Two desecration-only mods never meet: an item has at most one.
+            let exists = |g: usize| match self.pool.groups[g].source {
+                Source::Normal => self.pool.groups[g]
+                    .tiers
+                    .iter()
+                    .any(|t| t.level <= self.ilvl),
+                Source::Essence => self.target_of_group(g).is_some(),
+                Source::Desecration(_) => false,
+            };
+            let hits: Vec<usize> = (0..self.pool.groups.len())
+                .filter(|&g| self.pool.groups[g].shares_family(&e.families) && exists(g))
+                .collect();
+            let group = match hits[..] {
+                [] => continue,
+                [g] => g,
+                _ => {
+                    return Err(format!(
+                        "{:?} clashes with several regular groups (not supported)",
+                        e.families
+                    ));
+                }
+            };
+            let k = clashes
+                .iter()
+                .position(|c| c.group == group && c.side == e.side)
+                .unwrap_or_else(|| {
+                    clashes.push(FamilyClash {
+                        group,
+                        side: e.side,
+                        per_lich: [0; 3],
+                    });
+                    clashes.len() - 1
+                });
+            clashes[k].per_lich[e.lich] += 1;
+        }
+        // Groups with a class of their own keep it (essence groups, or simply unique tiers).
+        let mut own: Vec<usize> = self
+            .classes
+            .iter()
+            .filter(|c| c.groups.len() == 1)
+            .map(|c| c.groups[0])
+            .collect();
+        own.extend(clashes.iter().map(|c| c.group));
+        let m = Self::with_essences(self.pool, self.ilvl, self.targets, self.options, &own);
+        Ok(Model {
+            classes: m.classes,
+            slot_of_group: m.slot_of_group,
+            free_weights: m.free_weights,
+            pool: m.pool,
+            ilvl: m.ilvl,
+            targets: m.targets,
+            options: m.options,
+            conflicts: m.conflicts,
+            clashes,
+            ..self
+        })
+    }
+
+    /// Is a group on the item? Only for targets and groups with a junk class of their own.
+    fn group_present(&self, s: &State, g: usize) -> bool {
+        match self.slot_of_group[g] {
+            Slot::Target(i) => s.tgt[i] != ABSENT,
+            Slot::Class(ci) => ci != usize::MAX && s.junk[ci] > 0,
+        }
+    }
+
+    /// Is the regular group of a clash on the item?
+    fn clash_present(&self, s: &State, c: &FamilyClash) -> bool {
+        self.group_present(s, c.group)
+    }
+
+    /// Groups that can't be added because the item has another mod of their family. Such a group
+    /// is a target or has a junk class of its own.
+    fn blocked_groups(&self, s: &State) -> SmallVec<[usize; 4]> {
+        let mut out = SmallVec::new();
+        if let Abyss::ExclusiveFamily(_, k) = self.abyss(s) {
+            out.push(self.clashes[k].group);
+        }
+        for (g, others) in &self.conflicts {
+            if others.iter().any(|&o| self.group_present(s, o)) {
+                out.push(*g);
+            }
+        }
+        out
+    }
+
+    /// Does this junk class consist of one blocked group?
+    fn class_blocked(&self, blocked: &[usize], ci: usize) -> bool {
+        matches!(self.classes[ci].groups[..], [g] if blocked.contains(&g))
+    }
+
+    /// Does the target come from outside the normal pool?
+    fn is_special(&self, i: usize) -> bool {
+        self.pool.groups[self.targets[i].group].source != Source::Normal
+    }
+
+    /// Desecration-only targets a reveal on `side` can offer.
+    fn available_special_targets(
+        &self,
+        s: &State,
+        side: Side,
+        lich: Option<usize>,
+    ) -> SmallVec<[usize; 4]> {
+        let blocked = self.blocked_groups(s);
+        let fits = |i: usize| match self.pool.groups[self.targets[i].group].source {
+            Source::Desecration(l) => {
+                lich.is_none_or(|x| x == l)
+                    && self.target_side(i) == side
+                    && s.tgt[i] == ABSENT
+                    && !blocked.contains(&self.targets[i].group)
+            }
+            _ => false,
+        };
+        (0..self.targets.len()).filter(|&i| fits(i)).collect()
+    }
+
+    /// Desecration-only mods a reveal on `side` can offer: number without a clash, and per clash.
+    /// Those whose family is on the item are out, and so are the other Liches' with a Lich omen.
+    fn available_exclusives(
+        &self,
+        s: &State,
+        side: Side,
+        lich: Option<usize>,
+    ) -> (usize, Vec<usize>) {
+        let count = |per: [usize; 3]| lich.map_or(per.iter().sum(), |l| per[l]);
+        let all = count(if side == Side::Prefix {
+            self.options.exclusive_prefix
+        } else {
+            self.options.exclusive_suffix
+        });
+        let clashing: Vec<usize> = self
+            .clashes
+            .iter()
+            .map(|c| if c.side == side { count(c.per_lich) } else { 0 })
+            .collect();
+        let plain = all - clashing.iter().sum::<usize>();
+        (
+            plain,
+            self.clashes
+                .iter()
+                .zip(clashing)
+                .map(|(c, n)| if self.clash_present(s, c) { 0 } else { n })
+                .collect(),
+        )
+    }
+
+    /// Turn off the rule "an item can only have 1 crafted modifier" (essence mods and the Mark
+    /// count), e.g. to see what it costs.
+    pub fn without_crafted_limit(mut self) -> Self {
+        self.crafted_limit = false;
+        self
+    }
+
+    /// Merge all dead items into one state. Costs stay exact (Restart is the only action there),
+    /// but miss categories no longer say what was on a dead item. Keeps Forgemark models small.
+    pub fn with_merged_dead_states(mut self) -> Result<Self, String> {
+        self.dead_state = Some(
+            self.dead_example()
+                .ok_or("a fractured junk mod is never fatal for this target")?,
+        );
+        Ok(self)
+    }
+
+    fn dead_example(&self) -> Option<State> {
+        (0..self.classes.len()).find_map(|ci| {
+            let mut s = self.start();
+            s.rarity = Rarity::Rare;
+            s.junk[ci] = 1;
+            s.frac = self.encode_fractured(Fractured::Class(ci));
+            self.is_dead(&s).then_some(s)
+        })
+    }
+
+    /// Can one fractured junk mod make the target impossible? Needed for `with_merged_dead_states`.
+    pub fn junk_can_be_fatal(&self) -> bool {
+        self.dead_example().is_some()
+    }
+
+    /// Prepare for `set_pick_values`: also build the states behind reveal options that the fixed
+    /// rule would not take, by giving each a probability of `EXPLORE` (no visible effect on costs).
+    pub fn with_explored_picks(mut self) -> Self {
+        self.explore_picks = true;
+        self
+    }
+
+    /// Let the player take the reveal option with the lowest expected remaining cost (and use the
+    /// Abyssal Echoes reroll only when it is better). Options whose state is missing from the map
+    /// are never taken; see `with_explored_picks`. Solve, set the values, rebuild, solve again.
+    pub fn set_pick_values(&mut self, values: HashMap<State, f64>) {
+        self.set_pick_lookup(Arc::new(move |s| values.get(s).copied()));
+    }
+
+    /// Like `set_pick_values`, with any lookup.
+    pub fn set_pick_lookup(&mut self, lookup: PickValues) {
+        self.pick_values = Some(lookup);
+    }
+
+    /// Built with `with_explored_picks`, so it needs `set_pick_values`?
+    pub fn uses_pick_values(&self) -> bool {
+        self.explore_picks
+    }
+
+    /// True if the item already has as many crafted mods (the Mark included) as it may have.
+    fn crafted_blocked(&self, s: &State) -> bool {
+        self.crafted_limit
+            && s.crafted != TWO_CRAFTED
+            && (s.crafted != 0 || matches!(self.abyss(s), Abyss::Mark(_)))
+    }
+
+    /// Record that the mod with this code (see `State::crafted`) was crafted.
+    fn set_crafted(&self, s: &mut State, code: usize) {
+        if self.crafted_limit && s.crafted != TWO_CRAFTED {
+            s.crafted = code as u8;
+        }
+    }
+
+    /// Take one mod of junk class `ci` off the item (not its level). A crafted junk mod is alone in
+    /// its class, so it is gone once the class is empty.
+    fn remove_junk(&self, s: &mut State, ci: usize) {
+        s.junk[ci] -= 1;
+        if s.junk[ci] == 0 && s.crafted as usize == 1 + self.targets.len() + ci {
+            s.crafted = 0;
+        }
+    }
+
+    /// Representative of the states that differ only by swapping interchangeable targets.
+    fn canonical(&self, mut s: State) -> State {
+        let nt = self.targets.len() as u8;
+        for set in &self.interchangeable {
+            let code = |x: u8| {
+                if (1..=nt).contains(&x) {
+                    x as usize - 1
+                } else {
+                    usize::MAX
+                }
+            };
+            let (f, a, c) = (code(s.frac), code(s.abyss), code(s.crafted));
+            let mut v: Vec<_> = set
+                .iter()
+                .map(|&i| {
+                    (
+                        s.tgt[i],
+                        s.tgt_lvl[i],
+                        i == f,
+                        i == a,
+                        i == c,
+                        s.locked.get(i).copied(),
+                    )
+                })
+                .collect();
+            v.sort_unstable_by(|x, y| y.cmp(x));
+            for (&i, x) in set.iter().zip(v) {
+                s.tgt[i] = x.0;
+                s.tgt_lvl[i] = x.1;
+                let id = i as u8 + 1;
+                if x.2 {
+                    s.frac = id;
+                }
+                if x.3 {
+                    s.abyss = id;
+                }
+                if x.4 {
+                    s.crafted = id;
+                }
+                if let Some(k) = x.5 {
+                    s.locked[i] = k;
+                }
+            }
+        }
+        s
+    }
+
+    fn remove_target(&self, n: &mut State, i: usize) {
+        n.tgt[i] = ABSENT;
+        n.tgt_lvl[i] = 0;
+        if n.crafted as usize == i + 1 {
+            n.crafted = 0;
+        }
+    }
+
+    pub fn start(&self) -> State {
+        State {
+            rarity: Rarity::Normal,
+            tgt: smallvec![ABSENT; self.targets.len()],
+            junk: smallvec![0; self.classes.len()],
+            frac: NO_FRACTURE,
+            abyss: NO_ABYSS,
+            tgt_lvl: smallvec![0; self.targets.len()],
+            hist: smallvec![0; 2 * self.n_buckets()],
+            crafted: 0,
+            locked: Counts::new(),
+        }
+    }
+
+    // ----- modifier levels (for Omen of Whittling) -----
+
+    /// Number of level buckets B.
+    pub fn n_buckets(&self) -> usize {
+        self.options.level_cuts.len() + 1
+    }
+
+    /// Level bucket of a modifier level: number of cuts <= level.
+    pub fn bucket(&self, level: u32) -> usize {
+        self.options
+            .level_cuts
+            .iter()
+            .filter(|&&c| level >= c)
+            .count()
+    }
+
+    fn hidx(&self, side: Side, b: usize) -> usize {
+        (if side == Side::Prefix { 0 } else { 1 }) * self.n_buckets() + b
+    }
+
+    /// Filtered tier weights of a target group, split by (good tier, level bucket).
+    fn target_tiers(
+        &self,
+        group: usize,
+        f: LevelFilter,
+        min_level: u32,
+    ) -> Vec<(bool, usize, f64)> {
+        let mut out: Vec<(bool, usize, f64)> = Vec::new();
+        for (ti, t) in self.pool.groups[group].tiers.iter().enumerate() {
+            if !self.tier_allowed(group, ti, f) {
+                continue;
+            }
+            let key = (t.level >= min_level, self.bucket(t.level));
+            match out.iter_mut().find(|x| (x.0, x.1) == key) {
+                Some(x) => x.2 += t.weight,
+                None => out.push((key.0, key.1, t.weight)),
+            }
+        }
+        out
+    }
+
+    /// Level-bucket distribution of a newly added mod of junk class `ci` (average over its groups).
+    fn class_bucket_props(&self, ci: usize, f: LevelFilter) -> Vec<f64> {
+        let mut v = vec![0.0; self.n_buckets()];
+        for &gi in &self.classes[ci].groups {
+            for (ti, t) in self.pool.groups[gi].tiers.iter().enumerate() {
+                if self.tier_allowed(gi, ti, f) {
+                    v[self.bucket(t.level)] += t.weight;
+                }
+            }
+        }
+        let tot: f64 = v.iter().sum();
+        if tot > 0.0 {
+            v.iter_mut().for_each(|x| *x /= tot);
+        }
+        v
+    }
+
+    /// Take one removable junk mod of class `ci` off the level histogram. Which bucket it was in
+    /// is drawn proportional to the side's histogram (approximation when a side has several
+    /// classes: class and level are treated as independent).
+    fn take_junk_level(&self, n: &State, ci: usize) -> Dist {
+        let side = self.classes[ci].side;
+        let b_n = self.n_buckets();
+        let tot: f64 = (0..b_n).map(|b| n.hist[self.hidx(side, b)] as f64).sum();
+        let mut out = Vec::new();
+        for b in 0..b_n {
+            let h = n.hist[self.hidx(side, b)];
+            if h > 0 {
+                let mut m = n.clone();
+                m.hist[self.hidx(side, b)] -= 1;
+                out.push((m, h as f64 / tot));
+            }
+        }
+        out
+    }
+
+    /// Omen of Whittling: remove the lowest-level removable mod (ties uniform), optionally on one
+    /// side only (Erasure omen) [GUESS: the omens combine]. Fractured mods are never removed.
+    pub fn whittle_dist(&self, s: &State, side: Option<Side>) -> Dist {
+        let ab = self.abyss(s);
+        // Candidates: (bucket, resulting states with weights).
+        let mut cands: Vec<(usize, Dist)> = Vec::new();
+        for i in 0..self.targets.len() {
+            if s.tgt[i] == ABSENT
+                || self.target_locked(s, i)
+                || !side.is_none_or(|x| x == self.target_side(i))
+            {
+                continue;
+            }
+            let mut n = s.clone();
+            self.remove_target(&mut n, i);
+            if ab == Abyss::Target(i) {
+                n.abyss = NO_ABYSS;
+            }
+            cands.push((s.tgt_lvl[i] as usize, vec![(n, 1.0)]));
+        }
+        for sd in [Side::Prefix, Side::Suffix] {
+            if !side.is_none_or(|x| x == sd) {
+                continue;
+            }
+            // Removable junk counts per class on this side.
+            let plain: Vec<(usize, f64)> = (0..self.classes.len())
+                .filter(|&ci| self.classes[ci].side == sd)
+                .map(|ci| {
+                    (
+                        ci,
+                        (s.junk[ci] - self.class_locked(s, ci) - u8::from(ab == Abyss::Class(ci)))
+                            as f64,
+                    )
+                })
+                .filter(|x| x.1 > 0.0)
+                .collect();
+            let ptot: f64 = plain.iter().map(|x| x.1).sum();
+            for b in 0..self.n_buckets() {
+                let h = s.hist[self.hidx(sd, b)];
+                if h == 0 {
+                    continue;
+                }
+                let d: Dist = plain
+                    .iter()
+                    .map(|&(ci, k)| {
+                        let mut n = s.clone();
+                        self.remove_junk(&mut n, ci);
+                        n.hist[self.hidx(sd, b)] -= 1;
+                        (n, h as f64 * k / ptot)
+                    })
+                    .collect();
+                cands.push((b, d));
+            }
+        }
+        match ab {
+            Abyss::Exclusive(x) | Abyss::ExclusiveFamily(x, _) if side.is_none_or(|y| y == x) => {
+                let mut n = s.clone();
+                n.abyss = NO_ABYSS;
+                cands.push((self.bucket(EXCLUSIVE_LEVEL), vec![(n, 1.0)]));
+            }
+            Abyss::Mark(x) if side.is_none_or(|y| y == x) => {
+                let mut n = s.clone();
+                n.abyss = NO_ABYSS;
+                cands.push((self.bucket(MARK_LEVEL), vec![(n, 1.0)]));
+            }
+            _ => {}
+        }
+        let Some(low) = cands.iter().map(|c| c.0).min() else {
+            return Vec::new();
+        };
+        normalize(
+            cands
+                .into_iter()
+                .filter(|c| c.0 == low)
+                .flat_map(|c| c.1)
+                .collect(),
+        )
+    }
+
+    // ----- encodings -----
+
+    pub fn fractured(&self, s: &State) -> Fractured {
+        let t = self.targets.len();
+        match s.frac as usize {
+            0 => Fractured::None,
+            x if x <= t => Fractured::Target(x - 1),
+            x => Fractured::Class(x - 1 - t),
+        }
+    }
+
+    pub fn encode_fractured(&self, f: Fractured) -> u8 {
+        let t = self.targets.len();
+        (match f {
+            Fractured::None => 0,
+            Fractured::Target(i) => 1 + i,
+            Fractured::Class(c) => 1 + t + c,
+        }) as u8
+    }
+
+    pub fn abyss(&self, s: &State) -> Abyss {
+        let t = self.targets.len();
+        let c = self.classes.len();
+        match s.abyss as usize {
+            0 => Abyss::None,
+            x if x <= t => Abyss::Target(x - 1),
+            x if x <= t + c => Abyss::Class(x - 1 - t),
+            x if x == t + c + 1 => Abyss::Exclusive(Side::Prefix),
+            x if x == t + c + 2 => Abyss::Exclusive(Side::Suffix),
+            x if x == t + c + 3 => Abyss::Mark(Side::Prefix),
+            x if x == t + c + 4 => Abyss::Mark(Side::Suffix),
+            x => Abyss::ExclusiveFamily(self.clashes[x - t - c - 5].side, x - t - c - 5),
+        }
+    }
+
+    pub fn encode_abyss(&self, a: Abyss) -> u8 {
+        let t = self.targets.len();
+        let c = self.classes.len();
+        (match a {
+            Abyss::None => 0,
+            Abyss::Target(i) => 1 + i,
+            Abyss::Class(k) => 1 + t + k,
+            Abyss::Exclusive(Side::Prefix) => t + c + 1,
+            Abyss::Exclusive(Side::Suffix) => t + c + 2,
+            Abyss::Mark(Side::Prefix) => t + c + 3,
+            Abyss::Mark(Side::Suffix) => t + c + 4,
+            Abyss::ExclusiveFamily(_, k) => t + c + 5 + k,
+        }) as u8
+    }
+
+    // ----- basic queries -----
+
+    /// Is this target mod fractured?
+    pub fn target_locked(&self, s: &State, i: usize) -> bool {
+        self.fractured(s) == Fractured::Target(i) || s.locked.get(i).is_some_and(|&k| k > 0)
+    }
+
+    /// Number of fractured mods in a junk class.
+    pub fn class_locked(&self, s: &State, ci: usize) -> u8 {
+        u8::from(self.fractured(s) == Fractured::Class(ci))
+            + s.locked.get(self.targets.len() + ci).copied().unwrap_or(0)
+    }
+
+    /// Does the item have any fractured mod? Then it can be neither fractured nor Forgemarked.
+    pub fn has_fracture(&self, s: &State) -> bool {
+        s.frac != NO_FRACTURE || !s.locked.is_empty()
+    }
+
+    /// True if the target can no longer be reached: fractured bad-tier targets leave a requirement
+    /// with too few members, or fractured mods that don't help take slots that are needed.
+    pub fn is_dead(&self, s: &State) -> bool {
+        if !self.has_fracture(s) {
+            return false;
+        }
+        let locked = |i: usize, tier: u8| s.tgt[i] == tier && self.target_locked(s, i);
+        // Per side: slots needed by the requirements, slots wasted on useless fractured mods.
+        let (mut needed, mut wasted) = ([0; 2], [0; 2]);
+        for r in &self.requirements {
+            let side = self.target_side(r.members[0]) as usize;
+            let bad = r.members.iter().filter(|&&i| locked(i, BAD)).count();
+            let good = r.members.iter().filter(|&&i| locked(i, GOOD)).count();
+            if r.members.len() - bad < r.count {
+                return true;
+            }
+            needed[side] += r.count;
+            wasted[side] += bad + good.saturating_sub(r.count);
+        }
+        for (ci, c) in self.classes.iter().enumerate() {
+            wasted[c.side as usize] += self.class_locked(s, ci) as usize;
+        }
+        (0..2).any(|side| needed[side] + wasted[side] > Rarity::Rare.capacity())
+    }
+
+    /// Junk class of a group; `None` for targets and for groups that can't roll at this item level.
+    pub fn class_of_group(&self, group: usize) -> Option<usize> {
+        match self.slot_of_group[group] {
+            Slot::Class(ci) if ci != usize::MAX => Some(ci),
+            _ => None,
+        }
+    }
+
+    /// The interchangeable targets that `i` belongs to.
+    pub fn twins(&self, i: usize) -> Option<&[usize]> {
+        self.interchangeable
+            .iter()
+            .find(|set| set.contains(&i))
+            .map(|set| &set[..])
+    }
+
+    pub fn target_of_group(&self, group: usize) -> Option<usize> {
+        self.targets.iter().position(|t| t.group == group)
+    }
+
+    /// Order in which `Op::Reforge` marks junk mods: lowest first.
+    pub fn class_mark_weight(&self, ci: usize) -> f64 {
+        self.class_free_weight(ci, LevelFilter::NONE, 0) / self.classes[ci].groups.len() as f64
+    }
+
+    pub fn is_success(&self, s: &State) -> bool {
+        self.requirements
+            .iter()
+            .all(|r| self.good_count(s, r) >= r.count)
+    }
+
+    pub fn good_count(&self, s: &State, r: &Requirement) -> usize {
+        r.members.iter().filter(|&&i| s.tgt[i] == GOOD).count()
+    }
+
+    pub fn target_side(&self, i: usize) -> Side {
+        self.pool.groups[self.targets[i].group].side
+    }
+
+    /// Number of mods on one side (including exclusive desecrated mods and the Mark).
+    pub fn count(&self, s: &State, side: Side) -> usize {
+        let t = (0..self.targets.len())
+            .filter(|&i| s.tgt[i] != ABSENT && self.target_side(i) == side)
+            .count();
+        let j: usize = self
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.side == side)
+            .map(|(ci, _)| s.junk[ci] as usize)
+            .sum();
+        let extra = match self.abyss(s) {
+            Abyss::Exclusive(x) | Abyss::ExclusiveFamily(x, _) | Abyss::Mark(x) if x == side => 1,
+            _ => 0,
+        };
+        t + j + extra
+    }
+
+    pub fn total_mods(&self, s: &State) -> usize {
+        self.count(s, Side::Prefix) + self.count(s, Side::Suffix)
+    }
+
+    pub fn tier_allowed(&self, group: usize, tier: usize, f: LevelFilter) -> bool {
+        let tiers = &self.pool.groups[group].tiers;
+        let t = &tiers[tier];
+        if t.level > self.ilvl {
+            return false;
+        }
+        if t.level >= f.min_level {
+            return true;
+        }
+        if f.top_tier_exempt {
+            let top = tiers.iter().rposition(|x| x.level <= self.ilvl);
+            return top == Some(tier);
+        }
+        false
+    }
+
+    /// Filtered weight of a group, split by tier level threshold: (>= threshold, < threshold).
+    fn split_weight(&self, group: usize, f: LevelFilter, threshold: u32) -> (f64, f64) {
+        let mut hi = 0.0;
+        let mut lo = 0.0;
+        for (ti, t) in self.pool.groups[group].tiers.iter().enumerate() {
+            if !self.tier_allowed(group, ti, f) {
+                continue;
+            }
+            if t.level >= threshold {
+                hi += t.weight;
+            } else {
+                lo += t.weight;
+            }
+        }
+        (hi, lo)
+    }
+
+    /// `compute_free_weight`, looked up if possible.
+    fn class_free_weight(&self, ci: usize, f: LevelFilter, present: usize) -> f64 {
+        match self.filter_index(f) {
+            Some(k) if present < 4 => self.free_weights[ci][k][present],
+            _ => self.compute_free_weight(ci, f, present),
+        }
+    }
+
+    /// Total filtered weight of the groups of junk class `ci` that are not on the item, when
+    /// `present` of its groups are on it.
+    ///
+    /// Exact for a symmetric class (all groups have the same tiers). For a lumped class (groups
+    /// differ) we do not know *which* groups are present; we use the expected remaining weight
+    /// assuming the present ones were drawn by weighted sampling without replacement, with the
+    /// standard approximation of inclusion probabilities pi_i = 1 - exp(-lambda w_i),
+    /// sum pi_i = present (successive-sampling approximation).
+    fn compute_free_weight(&self, ci: usize, f: LevelFilter, present: usize) -> f64 {
+        let g = &self.classes[ci].groups;
+        let fw: Vec<f64> = g.iter().map(|&gi| self.split_weight(gi, f, 0).0).collect();
+        let bw: Vec<f64> = g
+            .iter()
+            .map(|&gi| self.split_weight(gi, LevelFilter::NONE, 0).0)
+            .collect();
+        let free = g.len() - present;
+        let symmetric = bw.iter().all(|&w| w == bw[0]) && fw.iter().all(|&w| w == fw[0]);
+        if symmetric || present == 0 {
+            return fw.iter().sum::<f64>() * free as f64 / g.len() as f64;
+        }
+        if free == 0 {
+            return 0.0;
+        }
+        let incl = |lam: f64| bw.iter().map(|&w| 1.0 - (-lam * w).exp()).sum::<f64>();
+        let (mut lo, mut hi) = (0.0, 1.0);
+        while incl(hi) < present as f64 {
+            hi *= 2.0;
+        }
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if incl(mid) < present as f64 {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        let lam = 0.5 * (lo + hi);
+        bw.iter()
+            .zip(&fw)
+            .map(|(&b, &w)| (-lam * b).exp() * w)
+            .sum()
+    }
+
+    /// Total weight of the mods that could be added on `side` (as for an Exalt), ignoring room.
+    fn side_pool_weight(&self, s: &State, f: LevelFilter, side: Side) -> f64 {
+        let blocked = self.blocked_groups(s);
+        let t: f64 = (0..self.targets.len())
+            .filter(|&i| {
+                s.tgt[i] == ABSENT
+                    && self.target_side(i) == side
+                    && !blocked.contains(&self.targets[i].group)
+            })
+            .map(|i| self.split_weight(self.targets[i].group, f, 0).0)
+            .sum();
+        let j: f64 = (0..self.classes.len())
+            .filter(|&ci| self.classes[ci].side == side && !self.class_blocked(&blocked, ci))
+            .map(|ci| self.class_free_weight(ci, f, s.junk[ci] as usize))
+            .sum();
+        t + j
+    }
+
+    // ----- primitive kernels -----
+
+    /// ADD one random mod (weighted draw over the filtered pool). Empty if nothing can be added.
+    pub fn add_dist(&self, s: &State, f: LevelFilter, side: Option<Side>) -> Dist {
+        let cap = s.rarity.capacity();
+        let mut out: Dist = Vec::new();
+        let blocked = self.blocked_groups(s);
+        for (i, t) in self.targets.iter().enumerate() {
+            let gside = self.target_side(i);
+            if s.tgt[i] != ABSENT
+                || self.is_special(i)
+                || blocked.contains(&t.group)
+                || side.is_some_and(|x| x != gside)
+                || self.count(s, gside) >= cap
+            {
+                continue;
+            }
+            for (good, b, w) in self.target_tiers(t.group, f, t.min_level) {
+                let mut n = s.clone();
+                n.tgt[i] = if good { GOOD } else { BAD };
+                n.tgt_lvl[i] = b as u8;
+                out.push((n, w));
+            }
+        }
+        for (ci, c) in self.classes.iter().enumerate() {
+            let free = c.groups.len() - s.junk[ci] as usize;
+            if free == 0
+                || self.class_blocked(&blocked, ci)
+                || side.is_some_and(|x| x != c.side)
+                || self.count(s, c.side) >= cap
+            {
+                continue;
+            }
+            let w = self.class_free_weight(ci, f, s.junk[ci] as usize);
+            if w > 0.0 {
+                for (b, q) in self.class_bucket_props(ci, f).into_iter().enumerate() {
+                    if q > 0.0 {
+                        let mut n = s.clone();
+                        n.junk[ci] += 1;
+                        n.hist[self.hidx(c.side, b)] += 1;
+                        out.push((n, w * q));
+                    }
+                }
+            }
+        }
+        normalize(out)
+    }
+
+    /// REMOVE one mod uniformly among the removable mods on the allowed side(s). Fractured mods
+    /// are never removed. With `desecrated_only` (Omen of Light) only the desecrated mod can go.
+    pub fn remove_dist(&self, s: &State, side: Option<Side>, desecrated_only: bool) -> Dist {
+        let mut out: Dist = Vec::new();
+        let ab = self.abyss(s);
+        let clear_abyss = |mut n: State| {
+            n.abyss = NO_ABYSS;
+            n
+        };
+        for i in 0..self.targets.len() {
+            if self.target_locked(s, i)
+                || s.tgt[i] == ABSENT
+                || !side.is_none_or(|x| x == self.target_side(i))
+            {
+                continue;
+            }
+            let is_desec = ab == Abyss::Target(i);
+            if desecrated_only && !is_desec {
+                continue;
+            }
+            let mut n = s.clone();
+            self.remove_target(&mut n, i);
+            out.push((if is_desec { clear_abyss(n) } else { n }, 1.0));
+        }
+        for (ci, c) in self.classes.iter().enumerate() {
+            if !side.is_none_or(|x| x == c.side) {
+                continue;
+            }
+            let desec_here = u8::from(ab == Abyss::Class(ci));
+            let plain = s.junk[ci] - self.class_locked(s, ci) - desec_here;
+            if plain > 0 && !desecrated_only {
+                let mut n = s.clone();
+                self.remove_junk(&mut n, ci);
+                for (m, q) in self.take_junk_level(&n, ci) {
+                    out.push((m, plain as f64 * q));
+                }
+            }
+            if desec_here > 0 {
+                let mut n = s.clone();
+                self.remove_junk(&mut n, ci);
+                out.push((clear_abyss(n), 1.0));
+            }
+        }
+        match ab {
+            Abyss::Exclusive(x) | Abyss::ExclusiveFamily(x, _) if side.is_none_or(|y| y == x) => {
+                out.push((clear_abyss(s.clone()), 1.0))
+            }
+            Abyss::Mark(x) if !desecrated_only && side.is_none_or(|y| y == x) => {
+                out.push((clear_abyss(s.clone()), 1.0))
+            }
+            _ => {}
+        }
+        normalize(out)
+    }
+
+    /// Well of Souls reveal of a desecrated mod on `side` (with the exclusive-option rule).
+    /// Returns (chosen good target or None = take a non-target option, probability).
+    ///
+    /// [ASSUMPTION, see research notes] 3 options; if exclusive mods exist for this side one
+    /// option is exclusive and the other two are drawn without replacement (by group) from the
+    /// regular pool with regular weights. The player takes a good target that is still needed if
+    /// one is offered (the rarer one if two are), otherwise a non-target option. Echoes: reroll
+    /// once if no needed target is offered. With `set_pick_values` the best option is taken.
+    pub fn reveal(
+        &self,
+        s: &State,
+        side: Side,
+        f: LevelFilter,
+        echoes: bool,
+        lich: Option<usize>,
+    ) -> Vec<(Option<usize>, f64)> {
+        let mut out: Vec<(Option<usize>, f64)> = Vec::new();
+        for (pick, p) in self.reveal_picks(s, side, f, echoes, lich) {
+            let key = if let Pick::Good(i) = pick {
+                Some(i)
+            } else {
+                None
+            };
+            match out.iter_mut().find(|x| x.0 == key) {
+                Some(x) => x.1 += p,
+                None => out.push((key, p)),
+            }
+        }
+        out.sort_by_key(|(k, _)| k.map_or(usize::MAX, |i| i));
+        out
+    }
+
+    /// Like `reveal`, but says which non-target option is taken.
+    fn reveal_picks(
+        &self,
+        s: &State,
+        side: Side,
+        f: LevelFilter,
+        echoes: bool,
+        lich: Option<usize>,
+    ) -> Vec<(Pick, f64)> {
+        let (plain, clashing) = self.available_exclusives(s, side, lich);
+        let special = self.available_special_targets(s, side, lich);
+        let blocked = self.blocked_groups(s);
+        let exclusive = plain + clashing.iter().sum::<usize>() + special.len();
+        // One option is a forced exclusive; the other slots draw from regular + remaining exclusives.
+        let slots = if exclusive > 0 { 2 } else { 3 };
+        // Everything that can be offered: (outcome, group id, weight, multiplicity). A group
+        // is offered at most once per copy.
+        struct Entity {
+            weight: f64,
+            left: usize,
+            /// (index into `outcomes`, probability given that this group is offered)
+            outcomes: Vec<(usize, f64)>,
+        }
+        let mut outcomes: Vec<Pick> = Vec::new();
+        let mut ents: Vec<Entity> = Vec::new();
+        for (i, t) in self.targets.iter().enumerate() {
+            if s.tgt[i] != ABSENT || self.target_side(i) != side || blocked.contains(&t.group) {
+                continue;
+            }
+            let (g, b) = self.split_weight(t.group, f, t.min_level);
+            if g + b > 0.0 {
+                let mut o = Vec::new();
+                for (w, pick) in [(g, Pick::Good(i)), (b, Pick::Bad(i))] {
+                    if w > 0.0 {
+                        o.push((outcomes.len(), w / (g + b)));
+                        outcomes.push(pick);
+                    }
+                }
+                ents.push(Entity {
+                    weight: g + b,
+                    left: 1,
+                    outcomes: o,
+                });
+            }
+        }
+        for (ci, c) in self.classes.iter().enumerate() {
+            let free = c.groups.len() - s.junk[ci] as usize;
+            if c.side != side || free == 0 || self.class_blocked(&blocked, ci) {
+                continue;
+            }
+            let w = self.class_free_weight(ci, f, s.junk[ci] as usize);
+            if w > 0.0 {
+                ents.push(Entity {
+                    weight: w / free as f64,
+                    left: free,
+                    outcomes: vec![(outcomes.len(), 1.0)],
+                });
+                outcomes.push(Pick::Class(ci));
+            }
+        }
+        // Kinds of desecration-only mods: (index into `ents`, outcome, number).
+        let mut kinds: Vec<(usize, usize, usize)> = Vec::new();
+        let clash_kinds = clashing
+            .iter()
+            .enumerate()
+            .map(|(k, &n)| (Pick::ExclusiveFamily(k), n));
+        let wanted_kinds = special.iter().map(|&i| (Pick::Good(i), 1));
+        for (pick, left) in std::iter::once((Pick::Exclusive, plain))
+            .chain(clash_kinds)
+            .chain(wanted_kinds)
+            .filter(|x| x.1 > 0)
+        {
+            kinds.push((ents.len(), outcomes.len(), left));
+            ents.push(Entity {
+                weight: self.options.exclusive_weight,
+                left,
+                outcomes: vec![(outcomes.len(), 1.0)],
+            });
+            outcomes.push(pick);
+        }
+        // Rank the outcomes, best first.
+        let good_weight = |i: usize| {
+            self.split_weight(self.targets[i].group, f, self.targets[i].min_level)
+                .0
+        };
+        let needed = |i: usize| {
+            self.requirements
+                .iter()
+                .any(|r| r.members.contains(&i) && self.good_count(s, r) < r.count)
+        };
+        // Fixed rule: needed good target (rarest first), desecration-only mod, junk, anything else.
+        let rule_key = |p: Pick| match p {
+            Pick::Good(i) if needed(i) => (0, good_weight(i)),
+            // Rather not one that blocks a needed target.
+            Pick::ExclusiveFamily(k)
+                if self
+                    .targets
+                    .iter()
+                    .enumerate()
+                    .any(|(i, t)| t.group == self.clashes[k].group && needed(i)) =>
+            {
+                (1, 1.0)
+            }
+            Pick::Exclusive | Pick::ExclusiveFamily(_) => (1, 0.0),
+            Pick::Class(_) => (2, 0.0),
+            Pick::Good(_) => (3, 0.0),
+            Pick::Bad(i) => (4, good_weight(i)),
+        };
+        let values: Option<Vec<f64>> = self.pick_values.as_ref().map(|map| {
+            let value = |p: Pick| -> Option<f64> {
+                self.after_reveal(s, side, p, f)
+                    .into_iter()
+                    .map(|(x, q)| map(&self.canonical(x)).map(|v| v * q))
+                    .sum()
+            };
+            outcomes
+                .iter()
+                .map(|&p| value(p).unwrap_or(f64::INFINITY))
+                .collect()
+        });
+        // Without any known value (possible only without `with_explored_picks`), use the fixed rule.
+        let values = values.filter(|v| v.iter().any(|x| x.is_finite()));
+        let mut order: Vec<usize> = (0..outcomes.len()).collect();
+        let cmp = |a: usize, b: usize| match &values {
+            Some(v) => v[a].total_cmp(&v[b]),
+            None => rule_key(outcomes[a])
+                .partial_cmp(&rule_key(outcomes[b]))
+                .unwrap(),
+        };
+        order.sort_by(|&a, &b| cmp(a, b));
+        // Equally good outcomes share a rank; of those, the one offered first is taken.
+        let mut rank = vec![0; outcomes.len()];
+        for r in 1..order.len() {
+            let tie = cmp(order[r - 1], order[r]).is_eq();
+            rank[order[r]] = if tie { rank[order[r - 1]] } else { r };
+        }
+        // Recursive draw without replacement; `best` = best outcome offered so far.
+        fn draw(
+            ents: &mut [Entity],
+            rank: &[usize],
+            left: usize,
+            prob: f64,
+            best: Option<usize>,
+            out: &mut [f64],
+        ) {
+            let total: f64 = ents.iter().map(|e| e.weight * e.left as f64).sum();
+            if left == 0 || total <= 0.0 {
+                if let Some(o) = best {
+                    out[o] += prob;
+                }
+                return;
+            }
+            for k in 0..ents.len() {
+                if ents[k].left == 0 {
+                    continue;
+                }
+                let pk = prob * ents[k].weight * ents[k].left as f64 / total;
+                ents[k].left -= 1;
+                for j in 0..ents[k].outcomes.len() {
+                    let (o, q) = ents[k].outcomes[j];
+                    let best = best.filter(|&b| rank[b] <= rank[o]).unwrap_or(o);
+                    draw(ents, rank, left - 1, pk * q, Some(best), out);
+                }
+                ents[k].left += 1;
+            }
+        }
+        let mut p_pick = vec![0.0; outcomes.len()];
+        if kinds.is_empty() {
+            draw(&mut ents, &rank, slots, 1.0, None, &mut p_pick);
+        }
+        // The forced option is any of the available desecration-only mods, with equal odds.
+        for (e, o, n) in kinds {
+            ents[e].left -= 1;
+            draw(
+                &mut ents,
+                &rank,
+                slots,
+                n as f64 / exclusive as f64,
+                Some(o),
+                &mut p_pick,
+            );
+            ents[e].left += 1;
+        }
+        if echoes {
+            // Outcomes that are kept; anything worse is rerolled.
+            let keep: Vec<bool> = match &values {
+                Some(v) => {
+                    let mean: f64 = v
+                        .iter()
+                        .zip(&p_pick)
+                        .filter(|(_, p)| **p > 0.0)
+                        .map(|(v, p)| v * p)
+                        .sum();
+                    v.iter().map(|&x| x <= mean).collect()
+                }
+                None => outcomes
+                    .iter()
+                    .map(|&o| matches!(o, Pick::Good(i) if needed(i)))
+                    .collect(),
+            };
+            let reroll: f64 = p_pick
+                .iter()
+                .zip(&keep)
+                .filter(|(_, k)| !**k)
+                .map(|(p, _)| p)
+                .sum();
+            p_pick = p_pick
+                .iter()
+                .zip(&keep)
+                .map(|(p, k)| if *k { p * (1.0 + reroll) } else { p * reroll })
+                .collect();
+        }
+        if self.explore_picks {
+            // With a forced desecration-only option, junk and bad tiers are never worth taking.
+            for (o, p) in outcomes.iter().zip(&mut p_pick) {
+                if exclusive == 0 || matches!(o, Pick::Good(_)) {
+                    *p += EXPLORE;
+                }
+            }
+        }
+        outcomes
+            .into_iter()
+            .zip(p_pick)
+            .filter(|(_, p)| *p > 0.0)
+            .collect()
+    }
+
+    /// Item state after taking `pick` from a reveal on `side`. The level of a target is drawn
+    /// from its good or bad tiers under the reveal's filter.
+    fn after_reveal(&self, s: &State, side: Side, pick: Pick, f: LevelFilter) -> Dist {
+        let mut n = s.clone();
+        match pick {
+            Pick::Good(i) if self.is_special(i) => {
+                n.tgt[i] = GOOD;
+                n.tgt_lvl[i] = self.bucket(EXCLUSIVE_LEVEL) as u8;
+                n.abyss = self.encode_abyss(Abyss::Target(i));
+                vec![(n, 1.0)]
+            }
+            Pick::Good(i) | Pick::Bad(i) => {
+                let good = matches!(pick, Pick::Good(_));
+                n.tgt[i] = if good { GOOD } else { BAD };
+                n.abyss = self.encode_abyss(Abyss::Target(i));
+                let t = &self.targets[i];
+                normalize(
+                    self.target_tiers(t.group, f, t.min_level)
+                        .into_iter()
+                        .filter(|x| x.0 == good)
+                        .map(|(_, b, w)| {
+                            let mut m = n.clone();
+                            m.tgt_lvl[i] = b as u8;
+                            (m, w)
+                        })
+                        .collect(),
+                )
+            }
+            Pick::Class(ci) => {
+                n.junk[ci] += 1;
+                n.abyss = self.encode_abyss(Abyss::Class(ci));
+                vec![(n, 1.0)]
+            }
+            Pick::Exclusive | Pick::ExclusiveFamily(_) => {
+                n.abyss = self.encode_abyss(match pick {
+                    Pick::ExclusiveFamily(k) => Abyss::ExclusiveFamily(side, k),
+                    _ => Abyss::Exclusive(side),
+                });
+                vec![(n, 1.0)]
+            }
+        }
+    }
+
+    /// Take `count` unwanted mods off `side`, as a player placing Forgemarks would choose them:
+    /// bad-tier targets first (they block a target group), then a desecration-only mod or the
+    /// Mark, then junk, lightest class first (heavy junk groups that stay on the item are
+    /// excluded from the draw, which helps the targets). Good targets are never marked. Empty if
+    /// the side has fewer unwanted mods. Desecrated mods and the Mark can be marked [GUESS].
+    fn unmark_dist(&self, s: &State, side: Side, count: usize) -> Dist {
+        let mut n = s.clone();
+        let mut left = count;
+        for i in 0..self.targets.len() {
+            if left > 0 && s.tgt[i] == BAD && self.target_side(i) == side {
+                if self.abyss(&n) == Abyss::Target(i) {
+                    n.abyss = NO_ABYSS;
+                }
+                self.remove_target(&mut n, i);
+                left -= 1;
+            }
+        }
+        if left > 0
+            && matches!(self.abyss(&n), Abyss::Exclusive(x) | Abyss::ExclusiveFamily(x, _) | Abyss::Mark(x) if x == side)
+        {
+            n.abyss = NO_ABYSS;
+            left -= 1;
+        }
+        let mut order: Vec<usize> = (0..self.classes.len())
+            .filter(|&ci| self.classes[ci].side == side)
+            .collect();
+        order.sort_by(|&a, &b| {
+            self.class_mark_weight(a)
+                .total_cmp(&self.class_mark_weight(b))
+        });
+        let mut d = vec![(n, 1.0)];
+        for ci in order {
+            while left > 0 && d[0].0.junk[ci] > 0 {
+                // All branches share the same junk counts; they differ only in `hist`.
+                let mut next = Vec::new();
+                for (mut x, p) in d {
+                    self.remove_junk(&mut x, ci);
+                    if self.abyss(&x) == Abyss::Class(ci) {
+                        x.abyss = NO_ABYSS; // the desecrated junk mod is not in the histogram
+                        next.push((x, p));
+                    } else {
+                        next.extend(
+                            self.take_junk_level(&x, ci)
+                                .into_iter()
+                                .map(|(y, q)| (y, p * q)),
+                        );
+                    }
+                }
+                d = merge(next);
+                left -= 1;
+            }
+        }
+        if left > 0 { Vec::new() } else { d }
+    }
+
+    /// ADD one random mod on `side` that is fractured right away (a revealed Forgemark).
+    fn add_locked_dist(&self, s: &State, f: LevelFilter, side: Side) -> Dist {
+        let mut d = self.add_dist(s, f, Some(side));
+        for (n, _) in &mut d {
+            let k = match (0..s.tgt.len()).find(|&i| n.tgt[i] != s.tgt[i]) {
+                Some(i) => i,
+                None => {
+                    s.tgt.len()
+                        + (0..s.junk.len())
+                            .find(|&ci| n.junk[ci] != s.junk[ci])
+                            .expect("a mod was added")
+                }
+            };
+            n.locked[k] += 1;
+            n.hist.clone_from(&s.hist); // fractured junk is not removable
+        }
+        merge(d)
+    }
+
+    /// A single fractured mod is stored in `frac`, however it was fractured.
+    fn normalize_locked(&self, s: &mut State) {
+        if s.locked.iter().sum::<u8>() == 1 {
+            s.frac = 1 + s.locked.iter().position(|&k| k == 1).unwrap() as u8;
+            s.locked = Counts::new();
+        }
+    }
+
+    /// Can a Lich omen be used for a reveal on `side`? Only if that Lich has a mod to offer (Ben).
+    fn lich_available(&self, s: &State, side: Side, lich: Option<usize>) -> bool {
+        let (plain, clashing) = self.available_exclusives(s, side, lich);
+        lich.is_none()
+            || plain + clashing.iter().sum::<usize>() > 0
+            || !self.available_special_targets(s, side, lich).is_empty()
+    }
+
+    /// Apply an operation. `None` if the operation cannot be used on this state.
+    pub fn apply(&self, s: &State, op: &Op) -> Option<Dist> {
+        if self.is_dead(s) && !matches!(op, Op::Restart) {
+            return None;
+        }
+        let cap = Rarity::Rare.capacity();
+        let dist = match op {
+            Op::Transmute(f) => {
+                if s.rarity != Rarity::Normal {
+                    return None;
+                }
+                let mut m = s.clone();
+                m.rarity = Rarity::Magic;
+                self.add_dist(&m, *f, None)
+            }
+            Op::Augment(f) => {
+                if s.rarity != Rarity::Magic {
+                    return None;
+                }
+                self.add_dist(s, *f, None)
+            }
+            Op::Regal(f) => {
+                if s.rarity != Rarity::Magic {
+                    return None;
+                }
+                let mut r = s.clone();
+                r.rarity = Rarity::Rare;
+                self.add_dist(&r, *f, None)
+            }
+            Op::Alchemy => {
+                if s.rarity == Rarity::Rare {
+                    return None;
+                }
+                let mut r = self.start();
+                r.rarity = Rarity::Rare;
+                if self.has_fracture(s) {
+                    for i in (0..self.targets.len()).filter(|&i| self.target_locked(s, i)) {
+                        r.tgt[i] = s.tgt[i];
+                        r.tgt_lvl[i] = s.tgt_lvl[i];
+                    }
+                    for ci in 0..self.classes.len() {
+                        r.junk[ci] = self.class_locked(s, ci);
+                    }
+                    r.frac = s.frac;
+                    r.locked.clone_from(&s.locked);
+                }
+                let kept = self.total_mods(&r);
+                let mut d = vec![(r, 1.0)];
+                for _ in kept..4 {
+                    d = self.then(d, |x| self.add_dist(x, LevelFilter::NONE, None));
+                }
+                d
+            }
+            Op::Essence { group, level } => {
+                if s.rarity != Rarity::Magic {
+                    return None;
+                }
+                let mut r = s.clone();
+                r.rarity = Rarity::Rare;
+                let side = self.pool.groups[*group].side;
+                if self.count(&r, side) >= r.rarity.capacity()
+                    || self.blocked_groups(s).contains(group)
+                {
+                    return None;
+                }
+                match self.slot_of_group[*group] {
+                    Slot::Target(i) => {
+                        if r.tgt[i] != ABSENT {
+                            return None;
+                        }
+                        r.tgt[i] = if *level >= self.targets[i].min_level {
+                            GOOD
+                        } else {
+                            BAD
+                        };
+                        r.tgt_lvl[i] = self.bucket(*level) as u8;
+                        self.set_crafted(&mut r, 1 + i);
+                    }
+                    Slot::Class(ci) => {
+                        // In a shared class the state cannot tell whether this very group is present.
+                        assert!(
+                            ci == usize::MAX || self.classes[ci].groups.len() == 1,
+                            "essence for '{}': pass this group to Model::with_essences",
+                            self.pool.groups[*group].name
+                        );
+                        if ci == usize::MAX || r.junk[ci] > 0 {
+                            return None;
+                        }
+                        r.junk[ci] += 1;
+                        let h = self.hidx(side, self.bucket(*level));
+                        r.hist[h] += 1;
+                        self.set_crafted(&mut r, 1 + self.targets.len() + ci);
+                    }
+                }
+                vec![(r, 1.0)]
+            }
+            Op::Exalt {
+                filter,
+                side,
+                count,
+            } => {
+                if s.rarity != Rarity::Rare {
+                    return None;
+                }
+                // The game refuses the orb unless there is room for all adds: two with Greater
+                // Exaltation, on the omen's side if there is a side omen (Ben).
+                let room = match side {
+                    Some(sd) => cap - self.count(s, *sd),
+                    None => 2 * cap - self.total_mods(s),
+                };
+                if room < *count as usize {
+                    return None;
+                }
+                let first = self.add_dist(s, *filter, *side);
+                if first.is_empty() {
+                    return None;
+                }
+                let mut d = first;
+                for _ in 1..*count {
+                    d = self.then(d, |x| self.add_dist(x, *filter, *side));
+                }
+                d
+            }
+            Op::Annul {
+                side,
+                desecrated_only,
+            } => {
+                if s.rarity != Rarity::Rare {
+                    return None;
+                }
+                self.remove_dist(s, *side, *desecrated_only)
+            }
+            Op::Chaos {
+                filter,
+                side,
+                whittle,
+            } => {
+                if s.rarity != Rarity::Rare || (*whittle && self.options.level_cuts.is_empty()) {
+                    return None;
+                }
+                let removed = if *whittle {
+                    self.whittle_dist(s, *side)
+                } else {
+                    self.remove_dist(s, *side, false)
+                };
+                if removed.is_empty() {
+                    return None;
+                }
+                self.then(removed, |x| self.add_dist(x, *filter, None))
+            }
+            Op::Fracture => {
+                if s.rarity != Rarity::Rare || self.has_fracture(s) {
+                    return None;
+                }
+                let ab = self.abyss(s);
+                let mut d = Vec::new();
+                let mut fracturable = 0;
+                for i in 0..self.targets.len() {
+                    if s.tgt[i] != ABSENT && ab != Abyss::Target(i) {
+                        let mut n = s.clone();
+                        n.frac = self.encode_fractured(Fractured::Target(i));
+                        d.push((n, 1.0));
+                        fracturable += 1;
+                    }
+                }
+                for ci in 0..self.classes.len() {
+                    let k = s.junk[ci] - u8::from(ab == Abyss::Class(ci));
+                    if k > 0 {
+                        let mut n = s.clone();
+                        n.frac = self.encode_fractured(Fractured::Class(ci));
+                        // The fractured junk mod leaves the removable-level histogram.
+                        for (m, q) in self.take_junk_level(&n, ci) {
+                            d.push((m, k as f64 * q));
+                        }
+                        fracturable += k as usize;
+                    }
+                }
+                if fracturable < 4 {
+                    return None; // fewer than 4 fracturable mods
+                }
+                normalize(d)
+            }
+            Op::Desecrate {
+                min_level,
+                side,
+                echoes,
+                lich,
+            } => {
+                if s.rarity != Rarity::Rare {
+                    return None;
+                }
+                match self.abyss(s) {
+                    Abyss::Mark(ms) => {
+                        // The Mark is replaced; reveal options are culled below 40% of ilvl.
+                        let mark_min = self.mark_min_level();
+                        let f = LevelFilter::min((*min_level).max(mark_min), true);
+                        let mut base = s.clone();
+                        base.abyss = NO_ABYSS;
+                        if !self.lich_available(&base, ms, *lich) {
+                            return None;
+                        }
+                        let mut d = Vec::new();
+                        for (pick, p) in self.reveal_picks(&base, ms, f, *echoes, *lich) {
+                            d.extend(
+                                self.after_reveal(&base, ms, pick, f)
+                                    .into_iter()
+                                    .map(|(x, q)| (x, p * q)),
+                            );
+                        }
+                        d
+                    }
+                    Abyss::None => {
+                        let f = LevelFilter::min(*min_level, true);
+                        // Where does the unrevealed mod go? (state before reveal, side)
+                        let mut slots: Vec<(State, Side, f64)> = Vec::new();
+                        if self.total_mods(s) >= 2 * cap {
+                            for (n, p) in self.remove_dist(s, *side, false) {
+                                let sd = if self.count(&n, Side::Prefix) < cap {
+                                    Side::Prefix
+                                } else {
+                                    Side::Suffix
+                                };
+                                slots.push((n, sd, p));
+                            }
+                        } else {
+                            let open: Vec<Side> = [Side::Prefix, Side::Suffix]
+                                .into_iter()
+                                .filter(|&x| self.count(s, x) < cap)
+                                .collect();
+                            let open: Vec<Side> = match side {
+                                Some(x) if open.contains(x) => vec![*x],
+                                Some(_) => vec![],
+                                None => open,
+                            };
+                            // Ben: the side is chosen like an Exalt's, i.e. weighted by the
+                            // total (filtered) weight of each side's addable pool [GUESS].
+                            let ws: Vec<f64> = open
+                                .iter()
+                                .map(|&sd| self.side_pool_weight(s, f, sd))
+                                .collect();
+                            let tot: f64 = ws.iter().sum();
+                            for (sd, w) in open.into_iter().zip(ws) {
+                                if tot > 0.0 {
+                                    slots.push((s.clone(), sd, w / tot));
+                                }
+                            }
+                        }
+                        // A Lich omen can only be used if that Lich has a mod for the side (Ben);
+                        // with a random side we require it for every possible side [GUESS].
+                        if slots.iter().any(|x| !self.lich_available(&x.0, x.1, *lich)) {
+                            return None;
+                        }
+                        let mut d = Vec::new();
+                        for (base, sd, p) in slots {
+                            for (pick, q) in self.reveal_picks(&base, sd, f, *echoes, *lich) {
+                                d.extend(
+                                    self.after_reveal(&base, sd, pick, f)
+                                        .into_iter()
+                                        .map(|(x, r)| (x, p * q * r)),
+                                );
+                            }
+                        }
+                        d
+                    }
+                    _ => return None, // already desecrated
+                }
+            }
+            Op::EssenceOfAbyss { side } => {
+                if s.rarity != Rarity::Rare
+                    || self.abyss(s) != Abyss::None
+                    || self.crafted_blocked(s)
+                {
+                    return None;
+                }
+                let removed = self.remove_dist(s, *side, false);
+                let mut d = Vec::new();
+                for (n, p) in removed {
+                    let open: Vec<Side> = [Side::Prefix, Side::Suffix]
+                        .into_iter()
+                        .filter(|&x| self.count(&n, x) < cap)
+                        .collect();
+                    let k = open.len() as f64;
+                    for sd in open {
+                        let mut m = n.clone();
+                        m.abyss = self.encode_abyss(Abyss::Mark(sd));
+                        d.push((m, p / k));
+                    }
+                }
+                d
+            }
+            Op::PerfectEssence { group, level, side } => {
+                let Slot::Target(i) = self.slot_of_group[*group] else {
+                    return None;
+                };
+                if s.rarity != Rarity::Rare
+                    || s.tgt[i] != ABSENT
+                    || self.blocked_groups(s).contains(group)
+                    || self.crafted_blocked(s)
+                {
+                    return None;
+                }
+                let own = self.target_side(i);
+                let full = self.count(s, own) >= cap;
+                if full && side.is_some_and(|x| x != own) {
+                    return None;
+                }
+                let mut d = self.remove_dist(s, if full { Some(own) } else { *side }, false);
+                for (n, _) in &mut d {
+                    n.tgt[i] = if *level >= self.targets[i].min_level {
+                        GOOD
+                    } else {
+                        BAD
+                    };
+                    n.tgt_lvl[i] = self.bucket(*level) as u8;
+                    self.set_crafted(n, 1 + i);
+                }
+                d
+            }
+            Op::CraftedRune => {
+                if s.rarity != Rarity::Rare || !self.crafted_blocked(s) {
+                    return None;
+                }
+                let mut n = s.clone();
+                n.crafted = TWO_CRAFTED;
+                vec![(n, 1.0)]
+            }
+            Op::Reforge { prefix, suffix } => {
+                if s.rarity == Rarity::Normal
+                    || self.has_fracture(s)
+                    || prefix.count + suffix.count == 0
+                {
+                    return None;
+                }
+                let sides = [(Side::Prefix, prefix), (Side::Suffix, suffix)];
+                // All marked mods leave the item first, then the Forgemarks are revealed.
+                let mut d = vec![(s.clone(), 1.0)];
+                for (sd, m) in sides {
+                    let mut next = Vec::new();
+                    for (x, p) in d {
+                        next.extend(
+                            self.unmark_dist(&x, sd, m.count as usize)
+                                .into_iter()
+                                .map(|(y, q)| (y, p * q)),
+                        );
+                    }
+                    d = next;
+                }
+                for (x, _) in &mut d {
+                    x.locked = smallvec![0; self.targets.len() + self.classes.len()];
+                }
+                let mut p_dead = 0.0;
+                for (sd, m) in sides {
+                    let f = LevelFilter::min(m.min_level, false);
+                    for _ in 0..m.count {
+                        let mut next = Vec::new();
+                        for (x, p) in d {
+                            let add = self.add_locked_dist(&x, f, sd);
+                            if add.is_empty() {
+                                return None; // no mod could replace this mark
+                            }
+                            next.extend(add.into_iter().map(|(y, q)| (y, p * q)));
+                        }
+                        d = merge(next);
+                        // Dead items stay dead, so there is no need to follow them further.
+                        if self.dead_state.is_some() {
+                            d.retain(|(x, p)| {
+                                let dead = self.is_dead(x);
+                                if dead {
+                                    p_dead += p;
+                                }
+                                !dead
+                            });
+                        }
+                    }
+                }
+                for (x, _) in &mut d {
+                    self.normalize_locked(x);
+                }
+                if let Some(rep) = self.dead_state.as_ref().filter(|_| p_dead > 0.0) {
+                    d.push((rep.clone(), p_dead));
+                }
+                d
+            }
+            Op::Restart => vec![(self.start(), 1.0)],
+            Op::Buy { group } => {
+                let Slot::Target(i) = self.slot_of_group[*group] else {
+                    return None;
+                };
+                if s.rarity != Rarity::Normal {
+                    return None;
+                }
+                let mut m = self.start();
+                m.rarity = Rarity::Magic;
+                m.tgt[i] = GOOD;
+                let t = &self.targets[i];
+                let good = self.pool.groups[*group]
+                    .tiers
+                    .iter()
+                    .find(|x| x.level >= t.min_level)?;
+                m.tgt_lvl[i] = self.bucket(good.level) as u8;
+                let other = if self.target_side(i) == Side::Prefix {
+                    Side::Suffix
+                } else {
+                    Side::Prefix
+                };
+                let mut d = self.add_dist(&m, LevelFilter::NONE, Some(other));
+                d.retain(|(x, _)| x.tgt == m.tgt);
+                if d.is_empty() {
+                    vec![(m, 1.0)]
+                } else {
+                    normalize(d)
+                }
+            }
+        };
+        if dist.is_empty() {
+            return None;
+        }
+        Some(merge(
+            dist.into_iter()
+                .map(|(x, p)| (self.project(x), p))
+                .collect(),
+        ))
+    }
+
+    /// The state that stands for `s` among those that are merged with it.
+    pub fn project(&self, s: State) -> State {
+        match &self.dead_state {
+            Some(rep) if self.is_dead(&s) => rep.clone(),
+            _ => self.canonical(s),
+        }
+    }
+
+    /// Compose a distribution with a follow-up kernel. If the kernel is empty for some state,
+    /// that state is kept unchanged (e.g. no room left for a second mod).
+    fn then(&self, d: Dist, k: impl Fn(&State) -> Dist) -> Dist {
+        let mut out = Vec::new();
+        for (s, p) in d {
+            let next = k(&s);
+            if next.is_empty() {
+                out.push((s, p));
+            } else {
+                out.extend(next.into_iter().map(|(n, q)| (n, p * q)));
+            }
+        }
+        merge(out)
+    }
+
+    fn side_name(side: Side) -> &'static str {
+        if side == Side::Prefix {
+            "prefix"
+        } else {
+            "suffix"
+        }
+    }
+
+    /// Report text for two or more fractured mods, e.g. "fractured % phys", "2 fractured junk suffix".
+    fn locked_parts(&self, s: &State) -> Vec<String> {
+        if s.locked.is_empty() {
+            return Vec::new();
+        }
+        let mut parts: Vec<String> = (0..self.targets.len())
+            .filter(|&i| s.locked[i] > 0)
+            .map(|i| {
+                format!(
+                    "fractured {}{}",
+                    if s.tgt[i] == GOOD { "" } else { "bad-tier " },
+                    self.targets[i].label
+                )
+            })
+            .collect();
+        for side in [Side::Prefix, Side::Suffix] {
+            let k: u8 = (0..self.classes.len())
+                .filter(|&ci| self.classes[ci].side == side)
+                .map(|ci| s.locked[self.targets.len() + ci])
+                .sum();
+            if k > 0 {
+                parts.push(format!("{k} fractured junk {}", Self::side_name(side)));
+            }
+        }
+        parts
+    }
+
+    /// Human-readable description of a projected state.
+    pub fn describe(&self, s: &State) -> String {
+        let mut parts = vec![format!("{:?}", s.rarity)];
+        for (i, t) in self.targets.iter().enumerate() {
+            let g = &t.label;
+            match s.tgt[i] {
+                GOOD => parts.push(format!("{g} good")),
+                BAD => parts.push(format!("{g} bad tier")),
+                _ => {}
+            }
+        }
+        let jp: usize = self
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.side == Side::Prefix)
+            .map(|(ci, _)| s.junk[ci] as usize)
+            .sum();
+        let js: usize = self
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.side == Side::Suffix)
+            .map(|(ci, _)| s.junk[ci] as usize)
+            .sum();
+        if jp > 0 {
+            parts.push(format!("{jp} junk prefix"));
+        }
+        if js > 0 {
+            parts.push(format!("{js} junk suffix"));
+        }
+        match s.crafted as usize {
+            0 => {}
+            _ if s.crafted == TWO_CRAFTED => parts.push("rune for a second crafted mod".into()),
+            c if c <= self.targets.len() => {
+                parts.push(format!("crafted {}", self.targets[c - 1].label))
+            }
+            c => parts.push(format!(
+                "crafted {}",
+                self.pool.groups[self.classes[c - 1 - self.targets.len()].groups[0]].name
+            )),
+        }
+        match self.fractured(s) {
+            Fractured::None => {}
+            Fractured::Target(i) => parts.push(format!("fractured {}", self.targets[i].label)),
+            Fractured::Class(c) => parts.push(format!(
+                "fractured junk {}",
+                Self::side_name(self.classes[c].side)
+            )),
+        }
+        parts.extend(self.locked_parts(s));
+        match self.abyss(s) {
+            Abyss::None => {}
+            Abyss::Target(i) => parts.push(format!("desecrated {}", self.targets[i].label)),
+            Abyss::Class(c) => parts.push(format!(
+                "desecrated junk {}",
+                Self::side_name(self.classes[c].side)
+            )),
+            Abyss::Exclusive(x) => parts.push(format!("desecration-only {}", Self::side_name(x))),
+            Abyss::ExclusiveFamily(x, k) => parts.push(format!(
+                "desecration-only {} ({})",
+                Self::side_name(x),
+                self.pool.groups[self.clashes[k].group].name
+            )),
+            Abyss::Mark(x) => parts.push(format!("Abyssal Mark {}", Self::side_name(x))),
+        }
+        parts.join(", ")
+    }
+
+    /// Category of a discarded ("missed") item: rarity, which target mods are present at a good
+    /// tier, and what is fractured.
+    pub fn miss_category(&self, s: &State) -> String {
+        let good: Vec<&str> = (0..self.targets.len())
+            .filter(|&i| s.tgt[i] == GOOD)
+            .map(|i| self.targets[i].label.as_str())
+            .collect();
+        let good = if good.is_empty() {
+            "no good target mods".to_string()
+        } else {
+            format!("good: {}", good.join(" + "))
+        };
+        let frac = match self.fractured(s) {
+            Fractured::None => String::new(),
+            Fractured::Target(i) if s.tgt[i] == GOOD => {
+                format!(", fractured {}", self.targets[i].label)
+            }
+            Fractured::Target(i) => format!(", fractured bad-tier {}", self.targets[i].label),
+            Fractured::Class(c) => {
+                format!(", fractured junk {}", Self::side_name(self.classes[c].side))
+            }
+        };
+        let locked: String = self
+            .locked_parts(s)
+            .iter()
+            .map(|p| format!(", {p}"))
+            .collect();
+        format!("{:?}, {}{}{}", s.rarity, good, frac, locked)
+    }
+}
+
+fn normalize(mut d: Dist) -> Dist {
+    let total: f64 = d.iter().map(|(_, p)| p).sum();
+    if total > 0.0 {
+        for (_, p) in &mut d {
+            *p /= total;
+        }
+    }
+    d
+}
+
+fn merge(d: Dist) -> Dist {
+    let mut out: Dist = Vec::with_capacity(d.len());
+    // Looking through a short list is faster than hashing.
+    let small = d.len() <= 12;
+    let mut index: FxHashMap<State, usize> = FxHashMap::default();
+    for (s, p) in d {
+        let known = if small {
+            out.iter().position(|x| x.0 == s)
+        } else {
+            index.get(&s).copied()
+        };
+        match known {
+            Some(i) => out[i].1 += p,
+            None => {
+                if !small {
+                    index.insert(s.clone(), out.len());
+                }
+                out.push((s, p));
+            }
+        }
+    }
+    out
+}

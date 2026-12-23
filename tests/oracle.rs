@@ -1,0 +1,336 @@
+//! Modeler vs. the independent rules in `common/oracle.rs`: every operation on every possible item
+//! of a few small mod pools, comparing full outcome distributions.
+//!
+//! This covers §1 (state, lumping, dead states), §2 (shared rules) and §3 (all currencies) of
+//! `03_systems.md`. The pools are small, but contain every situation the rules talk about.
+
+mod common;
+
+use common::oracle::{Item, Oracle};
+use common::*;
+use poe_calc::model::{Model, Op, Rarity, State};
+use std::collections::HashMap;
+
+/// Compare on every `stride`-th item. Returns the number of (item, operation) pairs compared.
+fn compare(m: &Model, whittle: bool, stride: usize) -> usize {
+    let items: Vec<Item> = Oracle::new(m)
+        .all_items()
+        .into_iter()
+        .step_by(stride)
+        .collect();
+    compare_items(m, &items, &all_ops(m, whittle))
+}
+
+fn compare_items(m: &Model, items: &[Item], ops: &[Op]) -> usize {
+    let o = Oracle::new(m);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|sc| {
+        for part in items.chunks(items.len().div_ceil(threads)) {
+            let o = &o;
+            sc.spawn(move || {
+                for it in part {
+                    let s = o.project(m, it);
+                    for op in ops {
+                        let sum = |d: Vec<(State, f64)>| {
+                            let mut h: HashMap<State, f64> = HashMap::new();
+                            d.into_iter()
+                                .for_each(|(x, p)| *h.entry(x).or_default() += p);
+                            h
+                        };
+                        let rules = o.apply(it, op).map(|d| {
+                            sum(d.into_iter().map(|(x, p)| (o.project(m, &x), p)).collect())
+                        });
+                        let modeler = m.apply(&s, op).map(sum);
+                        match (&rules, &modeler) {
+                            (None, None) => {}
+                            (Some(a), Some(b)) => {
+                                if let Some(d) = diff(a, b) {
+                                    panic!("{op:?}\n on {it:?}\n {d}");
+                                }
+                            }
+                            _ => panic!(
+                                "{op:?}\n on {it:?}\n allowed by the rules: {}, by the modeler: {}",
+                                rules.is_some(),
+                                modeler.is_some()
+                            ),
+                        }
+                    }
+                }
+            });
+        }
+    });
+    items.len() * ops.len()
+}
+
+/// Targets on both sides, two of them on one side; symmetric and distinct junk; a tier and a group
+/// above the item level; Liches without a mod on one side.
+#[test]
+fn mixed_pool() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60), (83, 500)]),
+        ("prefix", "B", &[(1, 200), (45, 70)]),
+        ("prefix", "C", &[(1, 200), (45, 70)]),
+        ("prefix", "D", &[(1, 300), (38, 50)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "T", &[(20, 150), (72, 30)]),
+        ("suffix", "U", &[(1, 250), (60, 90)]),
+        ("suffix", "V", &[(55, 120)]),
+        ("suffix", "TooHigh", &[(84, 9999)]),
+    ]);
+    let m = model(
+        p,
+        &[("A", 50), ("S", 46), ("T", 72)],
+        options([1, 0, 2], [2, 1, 0], &[]),
+    );
+    assert_eq!(m.classes.len(), 4); // B + C, D, U, V
+    println!("{} comparisons", compare(&m, false, 19));
+}
+
+/// Essences for every mod of the pool, including junk mods with the same tiers.
+#[test]
+fn essences_for_junk_mods() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200), (45, 70)]),
+        ("prefix", "C", &[(1, 200), (45, 70)]),
+        ("prefix", "D", &[(1, 200), (45, 70)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(1, 250)]),
+    ]);
+    let m = model(
+        p,
+        &[("A", 50), ("S", 46)],
+        options([1, 1, 1], [1, 1, 1], &[]),
+    );
+    let m = Model::with_essences(m.pool, m.ilvl, m.targets, m.options, &[1, 5, 6]);
+    assert_eq!(m.classes.len(), 4); // B, C + D, U, V
+    println!("{} comparisons", compare(&m, false, 5));
+}
+
+/// Three prefix targets (like the crossbow), so any fractured junk prefix is dead. No
+/// desecration-only suffixes, so suffix reveals draw all three options from the normal pool.
+#[test]
+fn three_targets_on_one_side() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (60, 40)]),
+        ("prefix", "B", &[(1, 100), (65, 30)]),
+        ("prefix", "C", &[(10, 80), (70, 20)]),
+        ("prefix", "D", &[(1, 300)]),
+        ("prefix", "E", &[(36, 100)]),
+        ("suffix", "S", &[(1, 300), (30, 80)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(1, 250)]),
+        ("suffix", "W", &[(71, 100)]),
+    ]);
+    let m = model(
+        p,
+        &[("A", 60), ("B", 65), ("C", 70), ("S", 30)],
+        options([3, 2, 2], [0, 0, 0], &[]),
+    );
+    println!("{} comparisons", compare(&m, false, 11));
+}
+
+/// Levels tracked, one bucket per distinct level and one junk class per side: here the modeler's
+/// level bookkeeping is exact, so Whittling (alone and with Erasure) must match exactly. Level 1
+/// ties with the Mark and level 65 with desecration-only mods.
+#[test]
+fn whittling_pool() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200), (60, 70)]),
+        ("prefix", "C", &[(1, 200), (60, 70)]),
+        ("prefix", "D", &[(1, 200), (60, 70)]),
+        ("suffix", "S", &[(20, 300), (50, 80)]),
+        ("suffix", "U", &[(1, 250), (65, 90)]),
+        ("suffix", "V", &[(1, 250), (65, 90)]),
+        ("suffix", "W", &[(1, 250), (65, 90)]),
+    ]);
+    let m = model(
+        p,
+        &[("A", 50), ("S", 50)],
+        options([1, 1, 1], [1, 2, 1], &[20, 50, 60, 65]),
+    );
+    println!("{} comparisons", compare(&m, true, 19));
+}
+
+/// Items met on random crafting walks (all operations, all outcomes equally likely, so that rare
+/// situations show up too) with the real PoE2DB pools. Alchemy is left out: four draws from about
+/// 100 tiers are too many outcomes to enumerate.
+fn real_pool(m: &Model, items: usize) {
+    let o = Oracle::new(m);
+    let ops: Vec<Op> = all_ops(m, false)
+        .into_iter()
+        .filter(|op| !matches!(op, Op::Alchemy))
+        .collect();
+    let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+    let mut pick = |n: usize| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng >> 11) as usize % n
+    };
+    let mut seen = Vec::new();
+    let start = Item {
+        rarity: Rarity::Normal,
+        mods: vec![],
+        rune: false,
+    };
+    let mut it = start.clone();
+    while seen.len() < items {
+        let op = &ops[pick(ops.len())];
+        // Restart only now and then, so that walks reach full, fractured and desecrated items.
+        if matches!(op, Op::Restart) && pick(4) > 0 {
+            continue;
+        }
+        if let Some(d) = o.apply(&it, op) {
+            it = d[pick(d.len())].0.clone();
+            if !seen.contains(&it) {
+                seen.push(it.clone());
+            }
+            if o.dead(&it) {
+                it = start.clone();
+            }
+        }
+    }
+    let full = seen.iter().filter(|x| x.mods.len() == 6).count();
+    println!(
+        "{} comparisons, {full} of {items} items full",
+        compare_items(m, &seen, &ops)
+    );
+}
+
+#[test]
+fn real_crossbow_pool() {
+    let t = [
+        ("PhysicalDamage", 65),
+        ("LocalPhysicalDamagePercent", 75),
+        ("LocalIncreasedPhysicalDamagePercentAndAccuracyRating", 70),
+        ("IncreasedAttackSpeed", 30),
+    ];
+    real_pool(&real_model(CROSSBOW, CROSSBOW_SPECIAL, &t), 40);
+}
+
+#[test]
+fn real_quiver_pool() {
+    // Critical damage is a target that shares its family with a desecration-only mod.
+    real_pool(
+        &real_model(
+            QUIVER,
+            QUIVER_SPECIAL,
+            &[
+                ("IncreasedAttackSpeed", 30),
+                ("CriticalStrikeMultiplier", 44),
+            ],
+        ),
+        40,
+    );
+}
+
+#[test]
+fn real_boots_pool() {
+    real_pool(
+        &real_model(
+            BOOTS,
+            BOOTS_SPECIAL,
+            &[
+                ("MovementVelocity", 65),
+                ("IncreasedLife", 60),
+                ("FireResistance", 82),
+            ],
+        ),
+        40,
+    );
+}
+
+/// Desecration-only mods that share a family with a regular mod: a target (S), junk with the same
+/// tiers as another group (U), and junk of the other side (B, from a suffix).
+fn family_model(cuts: &[u32]) -> Model {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200), (45, 70)]),
+        ("prefix", "C", &[(1, 200), (45, 70)]),
+        ("prefix", "D", &[(1, 300)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(1, 250)]),
+        ("suffix", "W", &[(66, 120)]),
+    ]);
+    use poe_calc::data::Side::{Prefix, Suffix};
+    // Kurgal's only suffix is of S's family: his omen stops working once S is on the item.
+    let e = exclusives(&[
+        (Prefix, 0, "X"),
+        (Prefix, 1, "S"),
+        (Suffix, 0, "U"),
+        (Suffix, 0, "X"),
+        (Suffix, 1, "B"),
+        (Suffix, 1, "U"),
+        (Suffix, 2, "S"),
+    ]);
+    model(
+        p,
+        &[("A", 50), ("S", 46)],
+        options([1, 1, 0], [2, 2, 1], cuts),
+    )
+    .with_exclusive_families(&e)
+    .unwrap()
+}
+
+#[test]
+fn shared_families() {
+    let m = family_model(&[]);
+    assert_eq!(m.clashes.len(), 4); // S (prefix), U, B, S (suffix)
+    println!("{} comparisons", compare(&m, false, 41));
+    let items: Vec<Item> = Oracle::new(&m)
+        .all_items()
+        .into_iter()
+        .step_by(61)
+        .collect();
+    compare_items(&m, &items, &reforge_ops());
+}
+
+/// Forgemarks: every reforge on every item, then every other operation on a sample of the reforged
+/// items (which can have up to six fractured mods).
+fn reforge_pool(targets: &[(&str, u32)], cuts: &[u32], stride: usize) {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200), (45, 70)]),
+        ("prefix", "C", &[(1, 200), (45, 70)]),
+        ("prefix", "D", &[(38, 300), (55, 50)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "T", &[(20, 150), (72, 30)]),
+        ("suffix", "U", &[(1, 250), (60, 90)]),
+        ("suffix", "V", &[(55, 120)]),
+    ]);
+    let m = model(p, targets, options([1, 0, 2], [2, 1, 0], cuts));
+    let o = Oracle::new(&m);
+    let items: Vec<Item> = o.all_items().into_iter().step_by(stride).collect();
+    compare_items(&m, &items, &reforge_ops());
+    let ops = reforge_ops();
+    let mut reforged: Vec<Item> = Vec::new();
+    for (i, it) in items.iter().enumerate() {
+        let d = o.apply(it, &ops[i % ops.len()]).unwrap_or_default();
+        reforged.extend(d.into_iter().map(|x| x.0).skip(i % 7).step_by(23));
+    }
+    let several = reforged
+        .iter()
+        .filter(|x| x.mods.iter().filter(|m| m.fractured).count() > 1)
+        .count();
+    assert!(
+        several > 100,
+        "only {several} items with several fractured mods"
+    );
+    let step = reforged.len().div_ceil(3000);
+    let sample: Vec<Item> = reforged.into_iter().step_by(step).collect();
+    compare_items(&m, &sample, &[all_ops(&m, false), reforge_ops()].concat());
+}
+
+#[test]
+fn reforging() {
+    reforge_pool(&[("A", 50), ("S", 46), ("T", 72)], &[], 31);
+}
+
+#[test]
+fn reforging_with_one_target_per_side() {
+    reforge_pool(&[("D", 55), ("V", 55)], &[], 37);
+}
