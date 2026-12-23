@@ -1,6 +1,6 @@
-//! Command line tool for the modifier database (`resources/mods.sqlite`).
+//! Command line tool for the modifier database (`data/mods.sqlite`).
 //!
-//! Run from the `poe_calc` folder, e.g. `cargo run --release --bin moddb -- families crossbow`.
+//! Run from the repository, e.g. `cargo run --release --bin moddb -- families crossbow`.
 
 mod build;
 mod table;
@@ -11,17 +11,15 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use table::Table;
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
-const RESOURCES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../resources");
-
 #[derive(Parser)]
 #[command(name = "moddb", about = "Inspect the PoE 2 modifier database")]
 struct Cli {
-    /// Database file [default: resources/mods.sqlite]
+    /// Database file [default: data/mods.sqlite in the repository]
     #[arg(long, global = true)]
     db: Option<PathBuf>,
     /// Print tab-separated values instead of an aligned table
@@ -33,11 +31,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Rebuild the database from the *_mods_poe2db.tsv files
+    /// Rebuild the database from the *_mods_poe2db.tsv files and item_classes.tsv
     Build {
-        /// Folder with the TSV files [default: resources]
-        #[arg(long)]
-        resources: Option<PathBuf>,
+        /// Folder with the TSV files. It can be anywhere
+        source: PathBuf,
     },
     /// List item classes with modifier counts per section
     Classes,
@@ -134,12 +131,9 @@ fn main() {
 }
 
 fn run(cli: &Cli) -> Res<()> {
-    let db = cli
-        .db
-        .clone()
-        .unwrap_or_else(|| Path::new(RESOURCES).join("mods.sqlite"));
-    if let Command::Build { resources } = &cli.command {
-        let report = build::build(resources.as_deref().unwrap_or(Path::new(RESOURCES)), &db)?;
+    let db = cli.db.clone().unwrap_or_else(poe_calc::moddata::repo_db);
+    if let Command::Build { source } = &cli.command {
+        let report = build::build(source, &db)?;
         for w in &report.warnings {
             eprintln!("note: {w}");
         }
@@ -147,7 +141,11 @@ fn run(cli: &Cli) -> Res<()> {
         return Ok(());
     }
     if !db.exists() {
-        return Err(format!("{} not found, run `moddb build` first", db.display()).into());
+        return Err(format!(
+            "{} not found, run `moddb build <folder>` first",
+            db.display()
+        )
+        .into());
     }
     let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let (table, footer) = match &cli.command {
@@ -506,6 +504,7 @@ fn check(conn: &Connection) -> Res<Table> {
 mod tests {
     use super::*;
     use poe_calc::data::ModPool;
+    use poe_calc::moddata::{ModData, repo_db};
 
     fn import_text(class: &str, text: &str) -> Res<(Connection, build::Report)> {
         let mut conn = Connection::open_in_memory()?;
@@ -527,42 +526,81 @@ mod tests {
         unknown_weight: 1000.0,
     };
 
-    /// The database must hold exactly the pool that the solver reads from the TSV file
-    /// (unknown weights count as 1000 on both sides of the comparison).
+    /// The chances shown here must be those of the pool that the solver uses, unknown weights
+    /// included.
     #[test]
     fn matches_solver_pool() {
-        for file in ["crossbow", "quiver"] {
-            let text =
-                std::fs::read_to_string(format!("{RESOURCES}/{file}_mods_poe2db.tsv")).unwrap();
-            let solver = ModPool::from_tsv(&text).unwrap();
-            let (conn, report) = import_text(file, &text).unwrap();
-            assert!(report.warnings.is_empty());
-            let mods = load_pool(&conn, file, &POOL).unwrap();
+        let path = repo_db();
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let db = ModData::open(&path).unwrap();
+        for class in ["crossbow", "quiver", "boots_str"] {
+            let solver = ModPool::from_rows(&db.rows(class).unwrap()).unwrap();
+            let mods = load_pool(&conn, class, &PoolArgs { ilvl: 100, ..POOL }).unwrap();
+            let mods: Vec<_> = mods.iter().filter(|m| m.section == "normal").collect();
             assert_eq!(
                 mods.len(),
                 solver.groups.iter().map(|g| g.tiers.len()).sum::<usize>()
             );
             for g in &solver.groups {
-                let db: Vec<_> = mods
-                    .iter()
-                    .filter(|m| m.family == g.name)
-                    .map(|m| (m.level, m.weight, &m.name, &m.stat))
-                    .collect();
-                let tsv: Vec<_> = g
-                    .tiers
-                    .iter()
-                    .map(|t| {
-                        (
-                            t.level,
-                            if t.weight > 1.0 { t.weight } else { 1000.0 },
-                            &t.name,
-                            &t.stat,
-                        )
-                    })
-                    .collect();
-                assert_eq!(db, tsv, "{}", g.name);
+                for t in &g.tiers {
+                    let same = |m: &&&Mod| {
+                        (&m.family, m.level, m.weight, &m.name, &m.stat)
+                            == (&g.name, t.level, t.weight, &t.name, &t.stat)
+                    };
+                    assert_eq!(
+                        mods.iter().filter(same).count(),
+                        1,
+                        "{} {}",
+                        g.name,
+                        t.level
+                    );
+                }
             }
         }
+    }
+
+    /// From a folder outside the repository to what the solver reads.
+    #[test]
+    fn build_keeps_order_and_materials() {
+        let dir = std::env::temp_dir().join(format!("moddb_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
+        // Both classes share A, but in another order.
+        let a = "prefix\tA\t1\t100\ta\ts\t\n";
+        let b = "prefix\tB\t1\t1\tb\ts\t\n";
+        write("x_mods_poe2db.tsv", &format!("{HEAD}{a}{b}"));
+        write("y_mods_poe2db.tsv", &format!("{HEAD}{b}{a}"));
+        write(
+            "y_special_mods_poe2db.tsv",
+            "section\tside\tfamily\tlevel\tweight\tname\tstat\ttags\nessence\tprefix\tA\t1\t0\tE\ts\t\n",
+        );
+        let classes = "# c\nclass\tname\t...\ny\tY\tb0\tb1\tf0\tf1\tf2\nx\tX\tb0\tb1\tf0\tf1\tf2\n";
+        write("item_classes.tsv", classes);
+        let path = dir.join("out.sqlite");
+        build::build(&dir, &path).unwrap();
+        {
+            let db = ModData::open(&path).unwrap();
+            let info = db.solver_classes().unwrap();
+            assert_eq!([&info[0].id, &info[1].id], ["y", "x"]);
+            assert_eq!(info[0].forgemarks, ["f0", "f1", "f2"]);
+            assert_ne!(info[0].fingerprint, info[1].fingerprint);
+            let families =
+                |c| -> Vec<String> { db.rows(c).unwrap().into_iter().map(|r| r.family).collect() };
+            assert_eq!(families("x"), ["A", "B"]);
+            assert_eq!(families("y"), ["B", "A", "A"]);
+        }
+        // A class without mods is a mistake in the folder; the old database stays.
+        write("item_classes.tsv", &classes.replace("x\tX", "z\tZ"));
+        assert!(build::build(&dir, &path).is_err());
+        assert_eq!(
+            ModData::open(&path)
+                .unwrap()
+                .solver_classes()
+                .unwrap()
+                .len(),
+            2
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

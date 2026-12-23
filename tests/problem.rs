@@ -2,19 +2,25 @@
 //! The larger ones take up to a few minutes each: `cargo test --release -- --ignored`.
 
 use poe_calc::data::{ModPool, Prices};
+use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::Op;
+use poe_calc::prices::PriceSet;
 use poe_calc::problem::*;
 use poe_calc::solve::Control;
 use std::path::Path;
 use std::sync::Arc;
 
+/// Game data with fixed prices: a file in `data/prices/`, or the built-in ones.
 fn data(prices: &str) -> GameData {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources");
-    let mut d = GameData::load(&dir).unwrap();
-    if !prices.is_empty() {
-        d.prices = Prices::from_tsv(&std::fs::read_to_string(dir.join(prices)).unwrap()).unwrap();
+    let d = GameData::load(&repo_db(), &PriceSet::built_in()).unwrap();
+    if prices.is_empty() {
+        return d;
     }
-    d
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("data/prices")
+        .join(prices);
+    let text = std::fs::read_to_string(file).unwrap();
+    d.with_prices(Prices::from_tsv(&text).unwrap(), prices.into())
 }
 
 fn line(count: usize, mods: &[(&str, u32)]) -> Line {
@@ -683,23 +689,14 @@ fn cost_of_a_recipe_is_the_sum_of_its_items() {
 
 #[test]
 fn labels_are_readable() {
-    let pool = |t: &str| {
-        ModPool::from_tsv(
-            &std::fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../resources")
-                    .join(t),
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    };
+    let db = ModData::open(&repo_db()).unwrap();
+    let pool = |class: &str| ModPool::from_rows(&db.rows(class).unwrap()).unwrap();
     let label = |p: &ModPool, f: &str| group_label(&p.groups[p.group_index(f).unwrap()]);
-    let b = pool("boots_str_mods_poe2db.tsv");
+    let b = pool("boots_str");
     assert_eq!(label(&b, "FireResistance"), "Fire Resistance");
     assert_eq!(label(&b, "MovementVelocity"), "increased Movement Speed");
     for f in ["boots_str", "crossbow", "quiver"] {
-        for g in &pool(&format!("{f}_mods_poe2db.tsv")).groups {
+        for g in &pool(f).groups {
             println!(
                 "{f:10} {:50} {}{}",
                 g.name,

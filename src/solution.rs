@@ -4,7 +4,9 @@
 //! only of those the best plan visits, so that a crafter can leave the plan and still get advice.
 //! Transitions are not stored: `Model::apply` recomputes them for one item at a time.
 
+use crate::data::Prices;
 use crate::model::{Fractured, GOOD, Model, Op, State};
+use crate::prices::PriceSet;
 use crate::problem::{BASE_ITEM, GameData, Problem, Solved};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use serde::{Deserialize, Serialize};
@@ -80,7 +82,12 @@ pub struct Header {
     /// See `Problem::key`.
     pub key: String,
     pub problem: Problem,
-    pub price_file: String,
+    #[serde(alias = "price_file")]
+    pub price_label: String,
+    /// The prices it was solved with, to craft along after they have changed. Without them, it was
+    /// solved with the built-in ones: files from before 2026-12-24 don't say.
+    #[serde(default)]
+    pub prices: Option<Prices>,
     pub divine: f64,
     pub states: usize,
     pub solve_seconds: f64,
@@ -112,6 +119,17 @@ fn pack(model: &Model, s: &State, out: &mut Vec<u8>) {
     (0..n).for_each(|i| out.push(s.locked.get(i).copied().unwrap_or(0)));
 }
 
+impl Header {
+    /// The game data with the prices this was solved with.
+    pub fn data(&self, data: &GameData) -> GameData {
+        let prices = self.prices.clone();
+        data.with_prices(
+            prices.unwrap_or_else(|| PriceSet::built_in().prices),
+            self.price_label.clone(),
+        )
+    }
+}
+
 impl Solution {
     pub fn new(solved: &Solved, data: &GameData, solve_seconds: f64) -> Result<Solution, String> {
         let (m, mdp) = (&solved.model, &solved.mdp);
@@ -132,7 +150,8 @@ impl Solution {
             header: Header {
                 key: solved.problem.key(data)?,
                 problem: solved.problem.clone(),
-                price_file: data.price_file.clone(),
+                price_label: data.price_label.clone(),
+                prices: Some(data.prices.clone()),
                 divine: data.prices.get("Divine Orb")?,
                 states: mdp.states.len(),
                 solve_seconds,
@@ -170,7 +189,8 @@ impl Solution {
         None
     }
 
-    /// The model this solution belongs to, with the same choices at the Well of Souls.
+    /// The model this solution belongs to, with the same choices at the Well of Souls. `data` needs
+    /// the prices of the solution, see `Header::data`.
     pub fn model(self: &Arc<Self>, data: &GameData) -> Result<Arc<Model>, String> {
         let p = &self.header.problem;
         let tuning = p.tuning(data.class(&p.class)?);
@@ -274,8 +294,16 @@ pub struct Cache {
 pub struct Entry {
     pub path: PathBuf,
     pub header: Header,
-    /// False if the mod data, prices or solver have changed since: solving again gives new numbers.
-    pub current: bool,
+    pub status: Status,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Current,
+    /// Only the prices have changed since: still a good plan, but the costs differ.
+    OtherPrices,
+    /// The mod data or the solver have changed since.
+    Outdated,
 }
 
 impl Cache {
@@ -312,13 +340,20 @@ impl Cache {
                     return None;
                 }
                 let header = load_header(&path)?;
-                let current = header.problem.key(data).is_ok_and(|k| k == header.key);
+                let same = |d: &GameData| header.problem.key(d).is_ok_and(|k| k == header.key);
+                let status = if same(data) {
+                    Status::Current
+                } else if same(&header.data(data)) {
+                    Status::OtherPrices
+                } else {
+                    Status::Outdated
+                };
                 Some((
                     f.metadata().ok()?.modified().ok()?,
                     Entry {
                         path,
                         header,
-                        current,
+                        status,
                     },
                 ))
             })

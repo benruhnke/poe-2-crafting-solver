@@ -1,6 +1,10 @@
-//! Game data: modifier pools and market prices, loaded from the TSV files in `resources/`.
+//! Game data: modifier pools and market prices.
+//!
+//! The solver reads mods from the database (`moddata.rs`). The TSV format is what `moddb build`
+//! imports; here it is only used for small pools in tests.
 
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
@@ -58,71 +62,105 @@ pub struct ModPool {
     pub groups: Vec<Group>,
 }
 
+/// One modifier as listed on PoE2DB, with its raw weight.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModRow {
+    /// normal, desecrated, essence, perfect_essence or corrupted.
+    pub section: String,
+    /// prefix, suffix or implicit.
+    pub side: String,
+    /// Several families are joined with '+'.
+    pub family: String,
+    pub level: u32,
+    pub weight: f64,
+    /// For essences the currency.
+    pub name: String,
+    pub stat: String,
+}
+
+impl ModRow {
+    pub fn side(&self) -> Result<Side, String> {
+        match self.side.as_str() {
+            "prefix" => Ok(Side::Prefix),
+            "suffix" => Ok(Side::Suffix),
+            s => Err(format!(
+                "{} '{}': unknown side '{s}'",
+                self.family, self.name
+            )),
+        }
+    }
+
+    pub fn families(&self) -> Vec<String> {
+        self.family.split('+').map(String::from).collect()
+    }
+}
+
 impl ModPool {
-    /// Parse the TSV format of `resources/*_mods_poe2db.tsv`:
-    /// `side  family  level  weight  name  stat  [tags]`, `#` lines are comments, first other line is the header.
-    pub fn from_tsv(text: &str) -> Result<Self, String> {
+    /// The normal pool: all rows of the section `normal`, in the given order.
+    pub fn from_rows(rows: &[ModRow]) -> Result<Self, String> {
         let mut pool = ModPool::default();
-        let mut index: HashMap<String, usize> = HashMap::new();
-        let mut header_seen = false;
-        for (n, raw) in text.lines().enumerate() {
-            let line = raw.trim_end_matches('\r');
-            if line.trim().is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if !header_seen {
-                header_seen = true;
-                continue;
-            }
-            let cols: Vec<&str> = line.split('\t').collect();
-            if cols.len() < 6 {
-                return Err(format!("line {}: expected at least 6 columns", n + 1));
-            }
-            let side = match cols[0] {
-                "prefix" => Side::Prefix,
-                "suffix" => Side::Suffix,
-                s => return Err(format!("line {}: unknown side '{s}'", n + 1)),
-            };
-            let level: u32 = cols[2]
-                .parse()
-                .map_err(|e| format!("line {}: level: {e}", n + 1))?;
-            let weight: f64 = cols[3]
-                .parse()
-                .map_err(|e| format!("line {}: weight: {e}", n + 1))?;
-            // PoE2DB uses 1 as a placeholder for unknown weights; (2026-12-22):Set to use 1000.
-            let weight = if weight <= 1.0 {
-                UNKNOWN_WEIGHT
-            } else {
-                weight
-            };
-            let gi = match index.get(cols[1]) {
-                Some(&i) => i,
-                None => {
-                    pool.groups.push(Group {
-                        name: cols[1].to_string(),
-                        families: vec![cols[1].to_string()],
-                        source: Source::Normal,
-                        side,
-                        tiers: Vec::new(),
-                    });
-                    index.insert(cols[1].to_string(), pool.groups.len() - 1);
-                    pool.groups.len() - 1
-                }
-            };
+        let mut index: HashMap<&str, usize> = HashMap::new();
+        for r in rows.iter().filter(|r| r.section == "normal") {
+            let side = r.side()?;
+            let gi = *index.entry(&r.family).or_insert_with(|| {
+                pool.groups.push(Group {
+                    name: r.family.clone(),
+                    families: vec![r.family.clone()],
+                    source: Source::Normal,
+                    side,
+                    tiers: Vec::new(),
+                });
+                pool.groups.len() - 1
+            });
             if pool.groups[gi].side != side {
-                return Err(format!("line {}: group {} has mixed sides", n + 1, cols[1]));
+                return Err(format!("group {} has mixed sides", r.family));
             }
             pool.groups[gi].tiers.push(Tier {
-                level,
-                weight,
-                name: cols[4].to_string(),
-                stat: cols[5].to_string(),
+                level: r.level,
+                // PoE2DB uses 1 as a placeholder for unknown weights.
+                weight: if r.weight <= 1.0 {
+                    UNKNOWN_WEIGHT
+                } else {
+                    r.weight
+                },
+                name: r.name.clone(),
+                stat: r.stat.clone(),
             });
         }
         for g in &mut pool.groups {
             g.tiers.sort_by_key(|t| t.level);
         }
         Ok(pool)
+    }
+
+    /// Parse a normal pool from text:
+    /// `side  family  level  weight  name  stat  [tags]`, `#` lines are comments, first other line is the header.
+    pub fn from_tsv(text: &str) -> Result<Self, String> {
+        let mut rows = Vec::new();
+        let lines = text
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().is_empty() && !l.starts_with('#'));
+        for (n, line) in lines.skip(1) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() < 6 {
+                return Err(format!("line {}: expected at least 6 columns", n + 1));
+            }
+            rows.push(ModRow {
+                section: "normal".into(),
+                side: cols[0].into(),
+                family: cols[1].into(),
+                level: cols[2]
+                    .parse()
+                    .map_err(|e| format!("line {}: level: {e}", n + 1))?,
+                weight: cols[3]
+                    .parse()
+                    .map_err(|e| format!("line {}: weight: {e}", n + 1))?,
+                name: cols[4].into(),
+                stat: cols[5].into(),
+            });
+        }
+        Self::from_rows(&rows)
     }
 
     pub fn group_index(&self, name: &str) -> Result<usize, String> {
@@ -144,47 +182,36 @@ pub struct Exclusive {
     pub stat: String,
 }
 
-/// Desecration-only mods from `resources/*_special_mods_poe2db.tsv`.
-pub fn exclusives_from_tsv(text: &str) -> Result<Vec<Exclusive>, String> {
-    let mut out = Vec::new();
-    for (n, line) in text
-        .lines()
-        .enumerate()
-        .filter(|(_, l)| l.starts_with("desecrated\t"))
-    {
-        let cols: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
-        if cols.len() < 6 {
-            return Err(format!("line {}: expected at least 6 columns", n + 1));
-        }
-        let side = match cols[1] {
-            "prefix" => Side::Prefix,
-            "suffix" => Side::Suffix,
-            s => return Err(format!("line {}: unknown side '{s}'", n + 1)),
-        };
-        let lich = ["Amanamu", "Ulaman", "Kurgal"]
-            .iter()
-            .position(|l| cols[5].contains(l));
-        let lich = lich.ok_or_else(|| format!("line {}: no Lich in '{}'", n + 1, cols[5]))?;
-        out.push(Exclusive {
-            side,
-            lich,
-            families: cols[2].split('+').map(String::from).collect(),
-            stat: cols.get(6).unwrap_or(&"").to_string(),
-        });
-    }
-    Ok(out)
+/// The desecration-only mods: all rows of the section `desecrated`.
+pub fn exclusives_from_rows(rows: &[ModRow]) -> Result<Vec<Exclusive>, String> {
+    rows.iter()
+        .filter(|r| r.section == "desecrated")
+        .map(|r| {
+            let lich = ["Amanamu", "Ulaman", "Kurgal"]
+                .iter()
+                .position(|l| r.name.contains(l))
+                .ok_or_else(|| format!("no Lich in '{}'", r.name))?;
+            Ok(Exclusive {
+                side: r.side()?,
+                lich,
+                families: r.families(),
+                stat: r.stat.clone(),
+            })
+        })
+        .collect()
 }
 
 /// Market prices in Exalted Orbs.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct Prices {
-    map: HashMap<String, f64>,
+    map: BTreeMap<String, f64>,
 }
 
 impl Prices {
     /// Parse `name  price_ex  [note]`, `#` comments, first other line is the header.
     pub fn from_tsv(text: &str) -> Result<Self, String> {
-        let mut map = HashMap::new();
+        let mut map = BTreeMap::new();
         let mut header_seen = false;
         for (n, raw) in text.lines().enumerate() {
             let line = raw.trim_end_matches('\r');
@@ -216,5 +243,9 @@ impl Prices {
 
     pub fn set(&mut self, name: &str, price: f64) {
         self.map.insert(name.to_string(), price);
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.map.iter().map(|(n, p)| (n.as_str(), *p))
     }
 }

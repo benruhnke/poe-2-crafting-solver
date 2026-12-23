@@ -2,12 +2,13 @@
 
 use poe_calc::craft::*;
 use poe_calc::data::Side;
+use poe_calc::moddata::repo_db;
 use poe_calc::model::{Op, State};
+use poe_calc::prices::PriceSet;
 use poe_calc::problem::*;
-use poe_calc::solution::{Cache, Solution};
+use poe_calc::solution::{Cache, Solution, Status};
 use poe_calc::solve::Control;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 const ALL: Methods = Methods {
@@ -20,9 +21,7 @@ const ALL: Methods = Methods {
 
 fn data() -> &'static GameData {
     static DATA: OnceLock<GameData> = OnceLock::new();
-    DATA.get_or_init(|| {
-        GameData::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../resources")).unwrap()
-    })
+    DATA.get_or_init(|| GameData::load(&repo_db(), &PriceSet::built_in()).unwrap())
 }
 
 fn problem(class: &str, methods: Methods, lines: &[(usize, &[(&str, u32)])]) -> Problem {
@@ -577,7 +576,7 @@ fn a_solution_survives_the_cache() {
         };
     }
     let list = cache.list(data());
-    assert!(list.len() == 1 && list[0].current);
+    assert!(list.len() == 1 && list[0].status == Status::Current);
     // A damaged file is an error, not a crash.
     let bytes = std::fs::read(&path).unwrap();
     for n in [0, 10, 100, bytes.len() / 2, bytes.len() - 1] {
@@ -628,4 +627,29 @@ fn there_is_advice_off_the_plan() {
     }
     println!("{exact} items in the solution, {estimated} estimated");
     assert!(exact > 3 * estimated);
+}
+
+/// New prices may make the solver offer other essences and omens. The old plan must stay usable.
+#[test]
+fn a_solution_outlives_its_prices() {
+    let p = &problems()[0];
+    let b = bench(p);
+    let dir = std::env::temp_dir().join(format!("poe_calc_price_test_{}", std::process::id()));
+    let cache = Cache { dir: dir.clone() };
+    cache.store(&b.solution, data()).unwrap();
+    let mut prices = data().prices.clone();
+    let all: Vec<(String, f64)> = prices.iter().map(|(n, x)| (n.to_string(), x)).collect();
+    // Turn the order of all prices around.
+    all.iter().for_each(|(n, x)| prices.set(n, 1000.0 / x));
+    let new = data().with_prices(prices, "new".into());
+    assert!(cache.find(p, &new).is_none());
+    let list = cache.list(&new);
+    assert!(list.len() == 1 && list[0].status == Status::OtherPrices);
+    let header = &list[0].header;
+    let names = |d: &GameData| -> Vec<String> {
+        let list = header.problem.recipes(d).unwrap();
+        list.into_iter().map(|r| r.action.name).collect()
+    };
+    assert_eq!(names(&header.data(&new)), header.actions);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

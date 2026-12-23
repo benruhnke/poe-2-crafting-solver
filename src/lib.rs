@@ -1,6 +1,8 @@
 //! poe_calc: expected-cost models of Path of Exile 2 crafting.
 //!
-//! * `data`  – modifier pools and prices (from `resources/`).
+//! * `data`  – modifier pools and price lists.
+//! * `moddata` – reads mods from the modifier database.
+//! * `prices` – current prices from poe.ninja, with a local cache.
 //! * `model` – projected item states and crafting action kernels.
 //! * `solve` – Markov decision process: policy evaluation, optimization, simulation.
 //! * `problem` – general setup: from a target item and allowed methods to a solved model.
@@ -9,7 +11,9 @@
 
 pub mod craft;
 pub mod data;
+pub mod moddata;
 pub mod model;
+pub mod prices;
 pub mod problem;
 pub mod solution;
 pub mod solve;

@@ -1,6 +1,6 @@
 //! Crafting solver with a window: choose a target item, solve it, look at the plan, craft along.
 //!
-//! Run from `poe_calc/`:  cargo run --release -p poe_gui
+//! Run from the repository:  cargo run --release -p poe_gui
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
@@ -12,8 +12,9 @@ mod target;
 use craft::CraftScreen;
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::data::Source;
+use poe_calc::prices::{MAX_AGE, PriceSet};
 use poe_calc::problem::{GameData, Problem, group_label, solve};
-use poe_calc::solution::{Cache, Entry, Solution};
+use poe_calc::solution::{Cache, Entry, Solution, Status};
 use poe_calc::solve::{CANCELLED, Control};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -37,15 +38,17 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             style::setup(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
+            Ok(Box::new(App::new(&cc.egui_ctx)))
         }),
     )
 }
 
-/// The project folder (with `resources/`): where this was built, or above the program or the
-/// current folder if it was moved.
+const DATABASE: &str = "data/mods.sqlite";
+
+/// The repository: where this was built, or above the program or the current folder if it was
+/// moved.
 fn project_dir() -> Option<PathBuf> {
-    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let from = [std::env::current_dir().ok(), std::env::current_exe().ok()];
     let above = from
         .iter()
@@ -53,7 +56,7 @@ fn project_dir() -> Option<PathBuf> {
         .flat_map(|p| p.ancestors().map(Path::to_path_buf));
     std::iter::once(built)
         .chain(above)
-        .find(|p| p.join("resources/item_classes.tsv").is_file())
+        .find(|p| p.join(DATABASE).is_file())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -70,6 +73,70 @@ struct Job {
     result: mpsc::Receiver<Result<PathBuf, String>>,
 }
 
+/// Prices in use, and the download of newer ones.
+struct Market {
+    file: PathBuf,
+    set: PriceSet,
+    /// Nothing was downloaded within `MAX_AGE` before the start.
+    stale: bool,
+    download: Option<mpsc::Receiver<Result<PriceSet, String>>>,
+    /// Why the last download or its saving failed.
+    error: Option<String>,
+}
+
+impl Market {
+    fn new(file: PathBuf) -> Market {
+        let saved = PriceSet::load(&file).ok();
+        let stale = saved.as_ref().is_none_or(|s| s.age() > MAX_AGE);
+        let set = saved.unwrap_or_else(PriceSet::built_in);
+        Market {
+            file,
+            set,
+            stale,
+            download: None,
+            error: None,
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        if self.download.is_some() {
+            return;
+        }
+        let (send, receive) = mpsc::channel();
+        let (last, ctx) = (self.set.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = send.send(PriceSet::download(&last));
+            ctx.request_repaint();
+        });
+        self.download = Some(receive);
+        self.error = None;
+    }
+
+    /// True if new prices have arrived.
+    fn poll(&mut self) -> bool {
+        let Some(d) = &self.download else {
+            return false;
+        };
+        let result = match d.try_recv() {
+            Ok(r) => r,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Err("The download stopped.".into()),
+        };
+        self.download = None;
+        match result {
+            Ok(set) => {
+                self.error = set.save(&self.file).err();
+                self.set = set;
+                true
+            }
+            Err(e) => {
+                self.error = Some(e);
+                false
+            }
+        }
+    }
+}
+
 struct Open {
     path: PathBuf,
     solution: Arc<Solution>,
@@ -80,6 +147,7 @@ struct Open {
 struct App {
     /// Error text if the game data can't be read.
     data: Result<Arc<GameData>, String>,
+    market: Market,
     cache: Arc<Cache>,
     tab: Tab,
     target: TargetScreen,
@@ -134,18 +202,22 @@ fn label(data: &GameData, class: &str, family: &str) -> String {
 }
 
 impl App {
-    fn new() -> App {
+    fn new(ctx: &egui::Context) -> App {
         let dir = project_dir();
+        let cache_dir = dir.clone().unwrap_or_default().join("cache");
+        let mut market = Market::new(cache_dir.join("prices.json"));
         let data = dir
             .as_ref()
-            .ok_or("The folder resources/ with item_classes.tsv was not found.".to_string())
-            .and_then(|d| GameData::load(&d.join("resources")))
+            .ok_or(format!("{DATABASE} was not found."))
+            .and_then(|d| GameData::load(&d.join(DATABASE), &market.set))
             .map(Arc::new);
-        let cache = Arc::new(Cache {
-            dir: dir.unwrap_or_default().join("poe_calc/cache"),
-        });
+        if data.is_ok() && market.stale {
+            market.start(ctx);
+        }
+        let cache = Arc::new(Cache { dir: cache_dir });
         let mut app = App {
             data,
+            market,
             cache,
             tab: Tab::Target,
             target: TargetScreen::new(),
@@ -299,7 +371,7 @@ impl App {
                         h.problem.ilvl,
                         h.problem.base_price,
                         methods.join(", "),
-                        h.price_file
+                        h.price_label
                     ));
                     if r.clicked() {
                         load = Some(e.path.clone());
@@ -310,12 +382,18 @@ impl App {
                             ui.close();
                         }
                     });
-                    if !e.current {
-                        ui.label(
-                            RichText::new("Data or prices changed since. Solve again to update.")
-                                .small()
-                                .color(style::LOW),
-                        );
+                    let note = match e.status {
+                        Status::Current => None,
+                        Status::OtherPrices => {
+                            Some(("Solved with other prices. Still usable.", style::MUTED))
+                        }
+                        Status::Outdated => Some((
+                            "Mod data or solver changed since. Solve again to update.",
+                            style::LOW,
+                        )),
+                    };
+                    if let Some((text, color)) = note {
+                        ui.label(RichText::new(text).small().color(color));
                     }
                 }
             });
@@ -342,6 +420,13 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if self.market.poll()
+            && let Ok(d) = &self.data
+        {
+            let set = &self.market.set;
+            self.data = Ok(Arc::new(d.with_prices(set.prices.clone(), set.label())));
+            self.refresh_list();
+        }
         let data = match &self.data {
             Ok(d) => d.clone(),
             Err(e) => {
@@ -410,7 +495,10 @@ impl eframe::App for App {
                         j.started.elapsed().as_secs_f64(),
                     )
                 });
-                match self.target.ui(ui, &data, &self.cache, running) {
+                match self
+                    .target
+                    .ui(ui, &data, &self.cache, &self.market, running)
+                {
                     Some(Request::Solve(p)) => self.start(&data, p, &ctx),
                     Some(Request::Cancel) => self.job.iter().for_each(|j| j.control.cancel()),
                     Some(Request::Open(p)) => {
@@ -418,6 +506,7 @@ impl eframe::App for App {
                             self.load(&data, path, Tab::Overview);
                         }
                     }
+                    Some(Request::Prices) => self.market.start(&ctx),
                     None => {}
                 }
             }

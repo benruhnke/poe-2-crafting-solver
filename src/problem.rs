@@ -2,13 +2,17 @@
 //!
 //! This replaces the hand-written setups of the samples (`src/bin/crossbow.rs`, `boots_str.rs`):
 //! essences, bones, Forgemarks and the shortcuts that keep the model small are chosen from the
-//! item class data in `resources/`.
+//! modifier database.
 
-use crate::data::{Exclusive, Group, ModPool, Prices, Side, Source, Tier, exclusives_from_tsv};
+use crate::data::{
+    Exclusive, Group, ModPool, ModRow, Prices, Side, Source, Tier, exclusives_from_rows,
+};
+use crate::moddata::{ClassInfo, ModData};
 use crate::model::{
     Action, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, Op, Rarity, Requirement,
     State, TargetMod,
 };
+use crate::prices::PriceSet;
 use crate::solve::{Control, Mdp, Policy};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -47,58 +51,39 @@ pub struct ItemClass {
     pub fingerprint: u64,
 }
 
+#[derive(Clone)]
 pub struct GameData {
     pub classes: Vec<ItemClass>,
     pub prices: Prices,
-    /// File name of the price snapshot.
-    pub price_file: String,
+    /// Where the prices come from, for display.
+    pub price_label: String,
 }
 
 impl GameData {
-    /// Load every class of `item_classes.tsv` and the newest price snapshot from `resources/`.
-    pub fn load(resources: &Path) -> Result<GameData, String> {
-        let read = |name: &str| {
-            std::fs::read_to_string(resources.join(name))
-                .map_err(|e| format!("{}: {e}", resources.join(name).display()))
-        };
-        let mut classes = Vec::new();
-        for line in read("item_classes.tsv")?
-            .lines()
-            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-            .skip(1)
-        {
-            let c: Vec<String> = line
-                .trim_end_matches('\r')
-                .split('\t')
-                .map(String::from)
-                .collect();
-            let [id, name, b0, b1, f0, f1, f2] = <[String; 7]>::try_from(c)
-                .map_err(|_| format!("item_classes.tsv: expected 7 columns in '{line}'"))?;
-            let mods = read(&format!("{id}_mods_poe2db.tsv"))?;
-            let special = read(&format!("{id}_special_mods_poe2db.tsv"))?;
-            classes.push(ItemClass::from_tsv(
-                id,
-                name,
-                [b0, b1],
-                [f0, f1, f2],
-                &mods,
-                &special,
-            )?);
-        }
-        let mut files: Vec<String> = std::fs::read_dir(resources)
-            .map_err(|e| e.to_string())?
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| n.starts_with("prices_") && n.ends_with(".tsv"))
-            .collect();
-        files.sort();
-        let price_file = files
-            .pop()
-            .ok_or("no price file (prices_*.tsv) in resources")?;
+    /// Every class of the modifier database that has its crafting materials listed.
+    pub fn load(db: &Path, prices: &PriceSet) -> Result<GameData, String> {
+        let db = ModData::open(db)?;
+        let classes = db
+            .solver_classes()?
+            .into_iter()
+            .map(|c| {
+                let rows = db.rows(&c.id)?;
+                ItemClass::from_rows(c, &rows)
+            })
+            .collect::<Result<_, _>>()?;
         Ok(GameData {
             classes,
-            prices: Prices::from_tsv(&read(&price_file)?)?,
-            price_file,
+            prices: prices.prices.clone(),
+            price_label: prices.label(),
         })
+    }
+
+    pub fn with_prices(&self, prices: Prices, label: String) -> GameData {
+        GameData {
+            classes: self.classes.clone(),
+            prices,
+            price_label: label,
+        }
     }
 
     pub fn class(&self, id: &str) -> Result<&ItemClass, String> {
@@ -176,17 +161,17 @@ pub fn is_mixed_family(g: &Group) -> bool {
 }
 
 impl ItemClass {
-    pub fn from_tsv(
-        id: String,
-        name: String,
-        bones: [String; 2],
-        forgemarks: [String; 3],
-        mods: &str,
-        special: &str,
-    ) -> Result<Self, String> {
-        let mut pool = ModPool::from_tsv(mods)?;
+    pub fn from_rows(info: ClassInfo, rows: &[ModRow]) -> Result<Self, String> {
+        let ClassInfo {
+            id,
+            name,
+            bones,
+            forgemarks,
+            fingerprint,
+        } = info;
+        let mut pool = ModPool::from_rows(rows).map_err(|e| format!("{id}: {e}"))?;
         let normal = pool.groups.len();
-        let exclusives = exclusives_from_tsv(special)?;
+        let exclusives = exclusives_from_rows(rows).map_err(|e| format!("{id}: {e}"))?;
         // A special mod becomes a group that no random draw can give.
         let mut add_special =
             |name: String, families: Vec<String>, source, side, level, stat: &str| {
@@ -218,49 +203,40 @@ impl ItemClass {
             })
             .collect();
         let mut essences: Vec<EssenceMod> = Vec::new();
-        for line in special
-            .lines()
-            .filter(|l| l.starts_with("essence\t") || l.starts_with("perfect_essence\t"))
+        for r in rows
+            .iter()
+            .filter(|r| r.section == "essence" || r.section == "perfect_essence")
         {
-            let c: Vec<&str> = line.trim_end_matches('\r').split('\t').collect();
-            if c.len() < 7 {
-                return Err(format!("{id}: expected 7 columns in '{line}'"));
-            }
             // "Strength, Dexterity or Intelligence" gives a random one of three. Alloys belong to an
             // earlier league. The Mark is a step on the way, not a mod to keep.
-            if c[6].contains(" or ") || c[5].contains("Alloy") || c[2] == "EssenceAbyss" {
+            if r.stat.contains(" or ") || r.name.contains("Alloy") || r.family == "EssenceAbyss" {
                 continue;
             }
-            let level: u32 = c[3]
-                .parse()
-                .map_err(|e| format!("{id}: level in '{line}': {e}"))?;
             // The mod is one tier of a normal family, or one that only the essence gives.
-            let known = pool.groups[..normal].iter().position(|g| g.name == c[2]);
+            let known = pool.groups[..normal]
+                .iter()
+                .position(|g| g.name == r.family);
             let same = |g: usize| {
                 pool.groups[g]
                     .tiers
                     .iter()
-                    .position(|t| t.level == level && numbers(&t.stat) == numbers(c[6]))
+                    .position(|t| t.level == r.level && numbers(&t.stat) == numbers(&r.stat))
             };
             let (group, tier) = match known.and_then(|g| Some((g, same(g)?))) {
                 Some(x) => x,
                 None => {
-                    let name = format!("{}: {}", c[5], c[6]);
-                    let side = if c[1] == "prefix" {
-                        Side::Prefix
-                    } else {
-                        Side::Suffix
-                    };
+                    let name = format!("{}: {}", r.name, r.stat);
+                    let side = r.side()?;
                     let group = pool.group_index(&name).unwrap_or_else(|_| {
                         pool.groups.push(Group {
                             tiers: vec![Tier {
-                                level,
+                                level: r.level,
                                 weight: 0.0,
                                 name: String::new(),
-                                stat: c[6].to_string(),
+                                stat: r.stat.clone(),
                             }],
                             name,
-                            families: c[2].split('+').map(String::from).collect(),
+                            families: r.families(),
                             source: Source::Essence,
                             side,
                         });
@@ -271,17 +247,16 @@ impl ItemClass {
             };
             if !essences
                 .iter()
-                .any(|e| e.currency == c[5] && e.group == group)
+                .any(|e| e.currency == r.name && e.group == group)
             {
                 essences.push(EssenceMod {
-                    currency: c[5].to_string(),
-                    perfect: c[0] == "perfect_essence",
+                    currency: r.name.clone(),
+                    perfect: r.section == "perfect_essence",
                     group,
                     tier,
                 });
             }
         }
-        let fingerprint = fingerprint(&format!("{mods}\n{special}").replace('\r', ""));
         Ok(ItemClass {
             id,
             name,
@@ -315,7 +290,7 @@ impl ItemClass {
 }
 
 /// FNV-1a, stable across Rust versions.
-fn fingerprint(text: &str) -> u64 {
+pub fn fingerprint(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })

@@ -1,10 +1,12 @@
 //! Target screen: describe the item, choose the methods, start the solver.
 
+use crate::Market;
 use crate::style::{self, money, muted, number};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::side_name;
 use poe_calc::data::{Group, Side, Source};
 use poe_calc::model::Op;
+use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
     Detail, GameData, ItemClass, Line, Methods, Problem, Wanted, group_label, is_mixed_family,
 };
@@ -25,6 +27,8 @@ pub enum Request {
     Solve(Problem),
     Open(Problem),
     Cancel,
+    /// Download new prices.
+    Prices,
 }
 
 fn wanted(mods: &[(&str, u32)]) -> Vec<Wanted> {
@@ -172,6 +176,7 @@ impl TargetScreen {
         ui: &mut Ui,
         data: &GameData,
         cache: &Cache,
+        market: &Market,
         running: Option<(&Problem, Progress, f64)>,
     ) -> Option<Request> {
         self.check(data, cache);
@@ -199,6 +204,11 @@ impl TargetScreen {
                 });
                 style::card(ui, |ui| self.methods(ui));
                 style::card(ui, |ui| request = self.start(ui, data, running));
+                style::card(ui, |ui| {
+                    if prices(ui, market) {
+                        request = Some(Request::Prices);
+                    }
+                });
             });
         request
     }
@@ -467,9 +477,48 @@ impl TargetScreen {
                 }
             }
         });
-        muted(ui, format!("Prices: {}", data.price_file));
         request
     }
+}
+
+/// Where the prices come from. True if new ones are wanted.
+fn prices(ui: &mut Ui, market: &Market) -> bool {
+    let set = &market.set;
+    let mut clicked = false;
+    style::title(ui, "Prices");
+    ui.horizontal_wrapped(|ui| {
+        let hours = set.age().as_secs() / 3600;
+        let age = match hours {
+            0 => "less than an hour old".to_string(),
+            1 => "1 hour old".to_string(),
+            2..48 => format!("{hours} hours old"),
+            _ => format!("{} days old", hours / 24),
+        };
+        ui.label(format!("{} ({age})", set.label()));
+        if market.download.is_some() {
+            ui.spinner();
+            muted(ui, "Asking poe.ninja");
+        } else {
+            let button = egui::Button::new("Get new prices");
+            clicked = ui
+                .add_enabled(set.age() >= MIN_AGE, button)
+                .on_disabled_hover_text("poe.ninja updates about once an hour")
+                .clicked();
+        }
+    });
+    if let Some(e) = &market.error {
+        ui.label(RichText::new(format!("No new prices saved. {e}")).color(style::LOW));
+    }
+    if !set.old.is_empty() {
+        muted(
+            ui,
+            format!(
+                "Not traded now, so with the last known price: {}",
+                set.old.join(", ")
+            ),
+        );
+    }
+    clicked
 }
 
 /// The best tier of a family that this item level allows.
