@@ -5,18 +5,23 @@
 
 pub mod oracle;
 
-use poe_calc::data::{Exclusive, ModPool, Side, exclusives_from_tsv};
+use poe_calc::data::{Exclusive, ModPool, ModRow, Side, exclusives_from_rows};
+use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::*;
 use std::collections::HashMap;
 
-pub const CROSSBOW: &str = include_str!("../../../resources/crossbow_mods_poe2db.tsv");
-pub const CROSSBOW_SPECIAL: &str =
-    include_str!("../../../resources/crossbow_special_mods_poe2db.tsv");
-pub const BOOTS: &str = include_str!("../../../resources/boots_str_mods_poe2db.tsv");
-pub const BOOTS_SPECIAL: &str =
-    include_str!("../../../resources/boots_str_special_mods_poe2db.tsv");
-pub const QUIVER: &str = include_str!("../../../resources/quiver_mods_poe2db.tsv");
-pub const QUIVER_SPECIAL: &str = include_str!("../../../resources/quiver_special_mods_poe2db.tsv");
+pub const CROSSBOW: &str = "crossbow";
+pub const BOOTS: &str = "boots_str";
+pub const QUIVER: &str = "quiver";
+
+/// All mods of an item class in the database, with raw weights.
+pub fn rows(class: &str) -> Vec<ModRow> {
+    ModData::open(&repo_db()).unwrap().rows(class).unwrap()
+}
+
+pub fn real_pool(class: &str) -> ModPool {
+    ModPool::from_rows(&rows(class)).unwrap()
+}
 
 pub const EPS: f64 = 1e-9;
 pub const PRE: Option<Side> = Some(Side::Prefix);
@@ -70,12 +75,12 @@ pub fn exclusives(mods: &[(Side, usize, &str)]) -> Vec<Exclusive> {
 }
 
 /// Model of a real item class, with its desecration-only mods and their families.
-pub fn real_model(mods: &str, special: &str, targets: &[(&str, u32)]) -> Model {
-    let e = exclusives_from_tsv(special).unwrap();
+pub fn real_model(class: &str, targets: &[(&str, u32)]) -> Model {
+    let e = exclusives_from_rows(&rows(class)).unwrap();
     let count =
         |side| [0, 1, 2].map(|l| e.iter().filter(|x| x.side == side && x.lich == l).count());
     let m = model(
-        ModPool::from_tsv(mods).unwrap(),
+        real_pool(class),
         targets,
         options(count(Side::Prefix), count(Side::Suffix), &[]),
     );

@@ -1,0 +1,144 @@
+# Source: poe.ninja PoE 2 Currency Exchange overview, league "Conquerors of Wraeclast", fetched 2026-12-23 ~00:15 UTC.
+# Prices in Exalted Orbs (1 Divine = 306 Ex). Volatile. Used by the GUI (poe_calc/gui).
+# Complete for the crafting items in the model; Greater/normal/Lesser essences that are missing had no listing.
+# The "Base:" rows are NOT market data but guesses.
+name	price_ex	note
+Orb of Transmutation	0.217535	
+Greater Orb of Transmutation	0.62577	
+Perfect Orb of Transmutation	19.584	
+Orb of Augmentation	0.208019	
+Greater Orb of Augmentation	0.50643	
+Perfect Orb of Augmentation	64.3518	
+Regal Orb	0.807534	
+Greater Regal Orb	2.10283	
+Perfect Regal Orb	25.3674	
+Orb of Alchemy	1.27663	
+Exalted Orb	1.0	
+Greater Exalted Orb	7.08696	
+Perfect Exalted Orb	838.44	
+Chaos Orb	10.9334	
+Greater Chaos Orb	31.518	
+Perfect Chaos Orb	826.2	
+Orb of Annulment	111.2	
+Divine Orb	306	
+Fracturing Orb	746.64	
+Vaal Orb	4.0086	
+Omen of Sinistral Exaltation	13.4885	
+Omen of Dextral Exaltation	11.885	
+Omen of Greater Exaltation	4.81032	
+Omen of Catalysing Exaltation	24.4035	
+Omen of Sinistral Annulment	1263.78	
+Omen of Dextral Annulment	1175.04	
+Omen of Sinistral Erasure	1266.84	
+Omen of Dextral Erasure	1168.92	
+Omen of Whittling	1080.18	
+Omen of Light	3485.34	
+Omen of Sinistral Crystallisation	43.1154	
+Omen of Dextral Crystallisation	59.4252	
+Omen of Abyssal Echoes	556.92	
+Omen of Sinistral Necromancy	132.192	
+Omen of Dextral Necromancy	40.6062	
+Omen of the Liege	1.071	
+Omen of the Sovereign	0.398106	
+Omen of the Blackblooded	10.2418	
+Preserved Jawbone	2.89996	
+Ancient Jawbone	1814.58	
+Preserved Rib	7.8795	
+Ancient Rib	657.9	
+Preserved Collarbone	90.5454	
+Ancient Collarbone	798.66	
+Crimson Iron	1.26972	
+Sanguine Iron	276.312	
+Sovereign Iron	1532	
+Scarlet Hide	1.34847	
+Incurable Hide	130.772	
+Undying Hide	1645.37	
+Vermilion Gold	8.28199	
+Auric Gold	591.352	
+Eternal Gold	1697.46	
+Astrid's Creativity	471.24	
+Essence of the Abyss	12.3349	
+Essence of Hysteria	230.265	
+Essence of Horror	207.56	
+Essence of Insanity	19.4096	
+Essence of Delirium	10.0031	
+Essence of the Breach	57.4362	
+Lesser Essence of Abrasion	12.5001	
+Essence of Abrasion	24.0363	
+Greater Essence of Abrasion	3.44862	
+Lesser Essence of Alacrity	2.47829	
+Essence of Alacrity	1.06243	
+Greater Essence of Alacrity	0.491742	
+Lesser Essence of Battle	1.0	
+Essence of Battle	3.02236	
+Greater Essence of Battle	0.12647	
+Lesser Essence of Command	2.04775	
+Essence of Command	5.35806	
+Greater Essence of Command	2.14659	
+Lesser Essence of Electricity	2.52787	
+Essence of Electricity	1.38955	
+Greater Essence of Electricity	0.482562	
+Lesser Essence of Enhancement	0.761022	
+Essence of Enhancement	4.17384	
+Greater Essence of Enhancement	0.658818	
+Lesser Essence of Flames	0.523872	
+Essence of Flames	1.61354	
+Greater Essence of Flames	0.352206	
+Lesser Essence of Grounding	3.51288	
+Essence of Grounding	3.46392	
+Greater Essence of Grounding	2.12425	
+Lesser Essence of Haste	8.9811	
+Essence of Haste	6.3036	
+Greater Essence of Haste	6.72282	
+Lesser Essence of Ice	3.31092	
+Essence of Ice	3.42414	
+Greater Essence of Ice	0.240761	
+Lesser Essence of Insulation	0.730728	
+Essence of Insulation	3.28338	
+Greater Essence of Insulation	2.30449	
+Lesser Essence of Opulence	10.6243	
+Essence of Opulence	34.425	
+Greater Essence of Opulence	42.3198	
+Lesser Essence of Ruin	7.6653	
+Essence of Ruin	3.366	
+Greater Essence of Ruin	6.62184	
+Lesser Essence of Seeking	3.42108	
+Essence of Seeking	2.17382	
+Greater Essence of Seeking	1.40668	
+Lesser Essence of Sorcery	1.84946	
+Essence of Sorcery	6.1965	
+Greater Essence of Sorcery	0.594252	
+Lesser Essence of Thawing	1.92872	
+Essence of Thawing	3.51288	
+Greater Essence of Thawing	2.02174	
+Lesser Essence of the Body	2.1622	
+Essence of the Body	11.0007	
+Greater Essence of the Body	0.454716	
+Lesser Essence of the Infinite	2.95994	
+Essence of the Infinite	3.34458	
+Greater Essence of the Infinite	0.652086	
+Lesser Essence of the Mind	0.487152	
+Essence of the Mind	0.500004	
+Greater Essence of the Mind	0.109273	
+Perfect Essence of Abrasion	3.58632	
+Perfect Essence of Alacrity	1.79285	
+Perfect Essence of Battle	33.201	
+Perfect Essence of Command	4.24116	
+Perfect Essence of Electricity	2.49543	
+Perfect Essence of Enhancement	16.9371	
+Perfect Essence of Flames	2.21819	
+Perfect Essence of Grounding	3.06612	
+Perfect Essence of Haste	16.8116	
+Perfect Essence of Ice	2.82958	
+Perfect Essence of Insulation	0.84456	
+Perfect Essence of Opulence	3.86784	
+Perfect Essence of Ruin	1.17382	
+Perfect Essence of Seeking	6.32196	
+Perfect Essence of Sorcery	2.06825	
+Perfect Essence of Thawing	1.18024	
+Perfect Essence of the Body	0.866898	
+Perfect Essence of the Infinite	3.96882	
+Perfect Essence of the Mind	2.40118	
+Base: Crossbow ilvl82 Normal	1.0	GUESS, not market data
+Base: Strength boots ilvl82 Normal	1.0	GUESS, not market data
+Base: Quiver ilvl82 Normal	1.0	GUESS, not market data

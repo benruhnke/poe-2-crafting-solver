@@ -4,31 +4,29 @@ mod common;
 
 use common::oracle::{Item, Oracle};
 use common::*;
-use poe_calc::data::{ModPool, Side, UNKNOWN_WEIGHT};
+use poe_calc::data::{ModPool, ModRow, Side, UNKNOWN_WEIGHT};
 use poe_calc::model::{EXCLUSIVE_LEVEL, LevelFilter, MARK_LEVEL, Rarity};
 
-/// Data rows of a TSV file, split into columns.
-fn rows(text: &str) -> Vec<Vec<&str>> {
-    text.lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-        .skip(1)
-        .map(|l| l.trim_end_matches('\r').split('\t').collect())
-        .collect()
+/// The rows of the normal pool.
+fn normal(class: &str) -> Vec<ModRow> {
+    let mut rows = rows(class);
+    rows.retain(|r| r.section == "normal");
+    rows
 }
 
 #[test]
 fn unknown_weights_become_1000() {
     assert_eq!(UNKNOWN_WEIGHT, 1000.0);
-    let pool = ModPool::from_tsv(CROSSBOW).unwrap();
+    let pool = real_pool(CROSSBOW);
     let mut changed = 0;
-    for r in rows(CROSSBOW) {
-        let g = &pool.groups[pool.group_index(r[1]).unwrap()];
+    for r in normal(CROSSBOW) {
+        let g = &pool.groups[pool.group_index(&r.family).unwrap()];
         let t = g
             .tiers
             .iter()
-            .find(|t| t.level.to_string() == r[2] && t.name == r[4])
+            .find(|t| t.level == r.level && t.name == r.name)
             .unwrap();
-        let raw: f64 = r[3].parse().unwrap();
+        let raw = r.weight;
         assert_eq!(t.weight, if raw <= 1.0 { 1000.0 } else { raw }, "{r:?}");
         if raw <= 1.0 {
             assert_eq!(g.side, Side::Suffix);
@@ -41,15 +39,15 @@ fn unknown_weights_become_1000() {
 #[test]
 fn attack_speed_share_of_crossbow_suffix_rolls() {
     let share = |weight: &dyn Fn(f64) -> f64| {
-        let suffixes: Vec<_> = rows(CROSSBOW)
+        let suffixes: Vec<_> = normal(CROSSBOW)
             .into_iter()
-            .filter(|r| r[0] == "suffix" && r[2].parse::<u32>().unwrap() <= 82)
+            .filter(|r| r.side == "suffix" && r.level <= 82)
             .collect();
         let sum = |all: bool| {
             suffixes
                 .iter()
-                .filter(|r| all || r[1] == "IncreasedAttackSpeed")
-                .map(|r| weight(r[3].parse().unwrap()))
+                .filter(|r| all || r.family == "IncreasedAttackSpeed")
+                .map(|r| weight(r.weight))
                 .sum::<f64>()
         };
         100.0 * sum(false) / sum(true)
@@ -60,43 +58,46 @@ fn attack_speed_share_of_crossbow_suffix_rolls() {
 
 #[test]
 fn greater_essence_of_haste_is_the_level_30_tier() {
-    let pool = ModPool::from_tsv(CROSSBOW).unwrap();
+    let pool = real_pool(CROSSBOW);
     let g = &pool.groups[pool.group_index("IncreasedAttackSpeed").unwrap()];
     let t = g.tiers.iter().find(|t| t.level == 30).unwrap();
     assert_eq!(t.name, "of Renown");
     assert!(t.stat.starts_with("(14—16)%"));
-    let special = rows(CROSSBOW_SPECIAL);
+    let special = rows(CROSSBOW);
     let essence = special
         .iter()
-        .find(|r| r[5] == "Greater Essence of Haste")
+        .find(|r| r.name == "Greater Essence of Haste")
         .unwrap();
-    assert_eq!((essence[2], essence[3]), ("IncreasedAttackSpeed", "30"));
-    assert_eq!(essence[6], t.stat);
+    assert_eq!(
+        (essence.family.as_str(), essence.level),
+        ("IncreasedAttackSpeed", 30)
+    );
+    assert_eq!(essence.stat, t.stat);
 }
 
 /// Desecration-only mods per Lich [Amanamu, Ulaman, Kurgal].
-fn per_lich(text: &str, side: &str) -> [usize; 3] {
+fn per_lich(class: &str, side: &str) -> [usize; 3] {
     ["Amanamu", "Ulaman", "Kurgal"].map(|l| {
-        rows(text)
+        rows(class)
             .iter()
-            .filter(|r| r[0] == "desecrated" && r[1] == side && r[5].contains(l))
+            .filter(|r| r.section == "desecrated" && r.side == side && r.name.contains(l))
             .count()
     })
 }
 
 #[test]
 fn desecration_only_mod_counts() {
-    assert_eq!(per_lich(CROSSBOW_SPECIAL, "prefix"), [3, 2, 2]);
-    assert_eq!(per_lich(CROSSBOW_SPECIAL, "suffix"), [2, 3, 3]);
-    assert_eq!(per_lich(QUIVER_SPECIAL, "prefix"), [1, 1, 1]);
-    assert_eq!(per_lich(QUIVER_SPECIAL, "suffix").iter().sum::<usize>(), 5);
+    assert_eq!(per_lich(CROSSBOW, "prefix"), [3, 2, 2]);
+    assert_eq!(per_lich(CROSSBOW, "suffix"), [2, 3, 3]);
+    assert_eq!(per_lich(QUIVER, "prefix"), [1, 1, 1]);
+    assert_eq!(per_lich(QUIVER, "suffix").iter().sum::<usize>(), 5);
 }
 
 /// Regular groups that share a family with desecration-only mods.
 #[test]
 fn shared_families() {
-    let clashes = |mods, special| {
-        let m = real_model(mods, special, &[]);
+    let clashes = |class| {
+        let m = real_model(class, &[]);
         m.clashes
             .iter()
             .map(|c| (m.pool.groups[c.group].name.clone(), c.side, c.per_lich))
@@ -104,21 +105,21 @@ fn shared_families() {
     };
     let s = String::from;
     assert_eq!(
-        clashes(CROSSBOW, CROSSBOW_SPECIAL),
+        clashes(CROSSBOW),
         [
             (s("GrenadeCooldownUse"), Side::Prefix, [1, 0, 0]),
             (s("CriticalStrikeMultiplier"), Side::Suffix, [0, 1, 0])
         ]
     );
     assert_eq!(
-        clashes(QUIVER, QUIVER_SPECIAL),
+        clashes(QUIVER),
         [
             (s("CriticalStrikeMultiplier"), Side::Suffix, [1, 0, 0]),
             (s("CriticalStrikeChanceIncrease"), Side::Suffix, [0, 0, 1])
         ]
     );
     assert_eq!(
-        clashes(BOOTS, BOOTS_SPECIAL),
+        clashes(BOOTS),
         [
             (s("Strength"), Side::Suffix, [1, 1, 0]),
             (s("ReducedAilmentDuration"), Side::Suffix, [0, 1, 1])
@@ -128,13 +129,13 @@ fn shared_families() {
 
 #[test]
 fn special_mod_levels() {
-    for text in [CROSSBOW_SPECIAL, QUIVER_SPECIAL] {
-        for r in rows(text) {
-            if r[0] == "desecrated" {
-                assert_eq!(r[3], EXCLUSIVE_LEVEL.to_string(), "{r:?}");
+    for class in [CROSSBOW, QUIVER] {
+        for r in rows(class) {
+            if r.section == "desecrated" {
+                assert_eq!(r.level, EXCLUSIVE_LEVEL, "{r:?}");
             }
-            if r[5] == "Essence of the Abyss" {
-                assert_eq!(r[3], MARK_LEVEL.to_string());
+            if r.name == "Essence of the Abyss" {
+                assert_eq!(r.level, MARK_LEVEL);
             }
         }
     }
@@ -145,11 +146,7 @@ fn quiver_split(pool: ModPool) -> String {
     let m = model(
         pool,
         &[],
-        options(
-            per_lich(QUIVER_SPECIAL, "prefix"),
-            per_lich(QUIVER_SPECIAL, "suffix"),
-            &[],
-        ),
+        options(per_lich(QUIVER, "prefix"), per_lich(QUIVER, "suffix"), &[]),
     );
     let o = Oracle::new(&m);
     let empty = Item {
@@ -187,7 +184,7 @@ fn quiver_split(pool: ModPool) -> String {
 /// (two quiver suffix tiers) were set to 1000.
 #[test]
 fn quiver_reveal_split() {
-    let pool = ModPool::from_tsv(QUIVER).unwrap();
+    let pool = real_pool(QUIVER);
     let mut raw = pool.clone();
     for t in raw
         .groups

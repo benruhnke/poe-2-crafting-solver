@@ -1,0 +1,61 @@
+# Source: poe.ninja PoE 2 Currency Exchange overview, league "Conquerors of Wraeclast", fetched 2026-12-22 20:45 UTC.
+# Prices in Exalted Orbs (1 Divine = 305.7 Ex, 1 Divine = 28.46 Chaos at fetch time). Volatile.
+# Only items relevant to current models are listed; the "Base:" rows are NOT market data but guesses.
+name	price_ex	note
+Orb of Transmutation	0.23276	
+Greater Orb of Transmutation	0.595384	
+Perfect Orb of Transmutation	19.4978	
+Orb of Augmentation	0.209664	
+Greater Orb of Augmentation	0.493614	
+Perfect Orb of Augmentation	63.3776	
+Regal Orb	0.773633	
+Greater Regal Orb	1.77305	
+Perfect Regal Orb	24.0317	
+Orb of Alchemy	1.26786	
+Exalted Orb	1.0	
+Greater Exalted Orb	6.75825	
+Perfect Exalted Orb	810.502	
+Chaos Orb	10.7315	
+Greater Chaos Orb	31.0185	
+Perfect Chaos Orb	862.301	
+Orb of Annulment	110.606	
+Divine Orb	304.7	
+Fracturing Orb	725.186	
+Essence of Hysteria	221.969	
+Essence of the Abyss	11.1733	
+Omen of Sinistral Exaltation	12.2677	
+Omen of Dextral Exaltation	9.8466	
+Omen of Greater Exaltation	3.91602	
+Omen of Catalysing Exaltation	24.2542	
+Omen of Sinistral Annulment	1293.11	
+Omen of Dextral Annulment	1161.66	
+Omen of Sinistral Erasure	1271.71	
+Omen of Dextral Erasure	1176.94	
+Omen of Whittling	1021.04	
+Omen of Light	3408.55	
+Omen of Sinistral Crystallisation	42.2172	
+Omen of Dextral Crystallisation	55.4234	
+Omen of Abyssal Echoes	544.146	
+Omen of Sinistral Necromancy	126.193	
+Omen of Dextral Necromancy	40.169	
+Omen of the Liege	0.878887	
+Omen of the Sovereign	0.475058	
+Omen of the Blackblooded	11.9437	
+Preserved Jawbone	2.65714	
+Ancient Jawbone	1611.04	
+Preserved Rib	7.26649	
+Ancient Rib	654.198	
+Preserved Collarbone	81.4996	
+Ancient Collarbone	785.649	
+Base: Strength boots ilvl82 Normal	1.0	GUESS, not market data
+Crimson Iron	1.175	
+Sanguine Iron	270.331	
+Sovereign Iron	1693.578	
+Scarlet Hide	1.125	
+Incurable Hide	124.175	
+Undying Hide	1690.521	
+Vermilion Gold	7.951	
+Auric Gold	577.773	
+Eternal Gold	1562.127	
+Raw Bloodstone	48.729	
+Astrid's Creativity	474.455	Runes page, 22:08 UTC (1.55 Div)

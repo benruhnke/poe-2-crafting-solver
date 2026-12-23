@@ -157,7 +157,7 @@ fn whittling_pool() {
 /// Items met on random crafting walks (all operations, all outcomes equally likely, so that rare
 /// situations show up too) with the real PoE2DB pools. Alchemy is left out: four draws from about
 /// 100 tiers are too many outcomes to enumerate.
-fn real_pool(m: &Model, items: usize) {
+fn check_real_pool(m: &Model, items: usize) {
     let o = Oracle::new(m);
     let ops: Vec<Op> = all_ops(m, false)
         .into_iter()
@@ -208,16 +208,15 @@ fn real_crossbow_pool() {
         ("LocalIncreasedPhysicalDamagePercentAndAccuracyRating", 70),
         ("IncreasedAttackSpeed", 30),
     ];
-    real_pool(&real_model(CROSSBOW, CROSSBOW_SPECIAL, &t), 40);
+    check_real_pool(&real_model(CROSSBOW, &t), 40);
 }
 
 #[test]
 fn real_quiver_pool() {
     // Critical damage is a target that shares its family with a desecration-only mod.
-    real_pool(
+    check_real_pool(
         &real_model(
             QUIVER,
-            QUIVER_SPECIAL,
             &[
                 ("IncreasedAttackSpeed", 30),
                 ("CriticalStrikeMultiplier", 44),
@@ -229,10 +228,9 @@ fn real_quiver_pool() {
 
 #[test]
 fn real_boots_pool() {
-    real_pool(
+    check_real_pool(
         &real_model(
             BOOTS,
-            BOOTS_SPECIAL,
             &[
                 ("MovementVelocity", 65),
                 ("IncreasedLife", 60),

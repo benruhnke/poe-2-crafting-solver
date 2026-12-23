@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use poe_calc::data::{ModPool, Side};
+use poe_calc::data::Side;
 use poe_calc::model::*;
 use poe_calc::solve::{Choice, Mdp, Policy};
 
@@ -195,7 +195,7 @@ fn evaluate_matches_simulation_and_counts_add_up() {
 /// after k weighted draws without replacement, on the real crossbow suffix pool.
 #[test]
 fn lumped_free_weight_is_close_to_exact() {
-    let p = ModPool::from_tsv(CROSSBOW).unwrap();
+    let p = real_pool(CROSSBOW);
     let mut o = options([0; 3], [0; 3], &[]);
     o.lump_suffix_junk = true;
     let m = model(p, &[("IncreasedAttackSpeed", 30)], o);

@@ -6,16 +6,15 @@
 //! Run from the `poe_calc` folder:  cargo run --release --bin boots_str [SCENARIO LETTERS]
 //! Results are written up in `research/boots_str_sample.md`.
 
-use poe_calc::data::{ModPool, Prices, Side, exclusives_from_tsv};
+use poe_calc::data::{ModPool, ModRow, Prices, Side, exclusives_from_rows};
+use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::{
     Action, LevelFilter, Marks, Model, ModelOptions, Op, Rarity, Requirement, State, TargetMod,
 };
 use poe_calc::solve::{Choice, Mdp, Policy};
 use std::collections::BTreeMap;
 
-const MODS: &str = include_str!("../../../resources/boots_str_mods_poe2db.tsv");
-const SPECIAL_MODS: &str = include_str!("../../../resources/boots_str_special_mods_poe2db.tsv");
-const PRICES: &str = include_str!("../../../resources/prices_poe_ninja_2026-12-22.tsv");
+const PRICES: &str = include_str!("../../data/prices/prices_poe_ninja_2026-12-22.tsv");
 const BASE: &str = "Base: Strength boots ilvl82 Normal";
 const ILVL: u32 = 82;
 
@@ -72,6 +71,10 @@ const MAIN: Scenario = Scenario {
     families: false,
     base_price: None,
 };
+
+fn rows() -> Result<Vec<ModRow>, String> {
+    ModData::open(&repo_db())?.rows("boots_str")
+}
 
 fn main() -> Result<(), String> {
     let only: String = std::env::args().skip(1).collect::<String>().to_uppercase();
@@ -184,7 +187,7 @@ fn main() -> Result<(), String> {
 }
 
 fn build_model(sc: &Scenario) -> Result<Model, String> {
-    let mut pool = ModPool::from_tsv(MODS)?;
+    let mut pool = ModPool::from_rows(&rows()?)?;
     if sc.symmetric {
         // Only Perfect orbs (level >= 50) can tell cold's level-50 tier from fire's 48 / lightning's 49.
         let cold = pool.group_index("ColdResistance")?;
@@ -213,7 +216,7 @@ fn build_model(sc: &Scenario) -> Result<Model, String> {
     };
     let mut model = Model::new(pool, ILVL, targets, options);
     if sc.families {
-        model = model.with_exclusive_families(&exclusives_from_tsv(SPECIAL_MODS)?)?;
+        model = model.with_exclusive_families(&exclusives_from_rows(&rows()?)?)?;
     }
     let mut model = model.with_requirements(vec![
         Requirement {

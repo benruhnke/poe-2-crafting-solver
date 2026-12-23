@@ -4,7 +4,8 @@
 //! e.g. `cargo run --release --bin crossbow AB` runs scenarios A and B only (default: all).
 //! Results are written up in `research/crossbow_sample.md`.
 
-use poe_calc::data::{ModPool, Prices, Side, exclusives_from_tsv};
+use poe_calc::data::{ModPool, ModRow, Prices, Side, exclusives_from_rows};
+use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::{
     ABSENT, Action, BAD, GOOD, LevelFilter, Marks, Model, ModelOptions, NO_FRACTURE, Op, Rarity,
     State, TargetMod,
@@ -12,9 +13,7 @@ use poe_calc::model::{
 use poe_calc::solve::{Choice, Mdp};
 use std::collections::BTreeMap;
 
-const MODS: &str = include_str!("../../../resources/crossbow_mods_poe2db.tsv");
-const SPECIAL_MODS: &str = include_str!("../../../resources/crossbow_special_mods_poe2db.tsv");
-const PRICES: &str = include_str!("../../../resources/prices_poe_ninja_2026-12-21.tsv");
+const PRICES: &str = include_str!("../../data/prices/prices_poe_ninja_2026-12-21.tsv");
 
 const FLAT: &str = "PhysicalDamage";
 const PCT: &str = "LocalPhysicalDamagePercent";
@@ -51,8 +50,12 @@ struct Scenario {
     base_price: Option<f64>,
 }
 
+fn rows() -> Result<Vec<ModRow>, String> {
+    ModData::open(&repo_db())?.rows("crossbow")
+}
+
 fn main() -> Result<(), String> {
-    let pool = ModPool::from_tsv(MODS)?;
+    let pool = ModPool::from_rows(&rows()?)?;
     let prices = Prices::from_tsv(PRICES)?;
     let div = prices.get("Divine Orb")?;
     let only: String = std::env::args().skip(1).collect::<String>().to_uppercase();
@@ -394,7 +397,7 @@ fn main() -> Result<(), String> {
         };
         let mut model = Model::new(pool.clone(), 82, targets, options);
         if sc.desecrate {
-            model = model.with_exclusive_families(&exclusives_from_tsv(SPECIAL_MODS)?)?;
+            model = model.with_exclusive_families(&exclusives_from_rows(&rows()?)?)?;
         }
         let actions = build_actions(
             &model,
@@ -1118,7 +1121,7 @@ mod tests {
 
     #[test]
     fn action_table_matches_03_systems() {
-        let pool = ModPool::from_tsv(MODS).unwrap();
+        let pool = ModPool::from_rows(&rows().unwrap()).unwrap();
         let prices = Prices::from_tsv(PRICES).unwrap();
         let haste = pool.group_index(AS).unwrap();
         let options = ModelOptions {

@@ -100,7 +100,7 @@ pub fn ui(ui: &mut Ui, h: &Header) {
         });
         muted(
             ui,
-            format!("{} item states, solved in {:.0} s, {} simulated crafts. Prices: {}, 1 Div = {} Ex.", number(h.states as f64), h.solve_seconds, number(o.runs as f64), h.price_file, number(div)),
+            format!("{} item states, solved in {:.0} s, {} simulated crafts. Prices: {}, 1 Div = {} Ex.", number(h.states as f64), h.solve_seconds, number(o.runs as f64), h.price_label, number(div)),
         );
     });
 }

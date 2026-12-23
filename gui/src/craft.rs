@@ -91,6 +91,8 @@ impl View {
 impl CraftScreen {
     pub fn new(data: &GameData, solution: Arc<Solution>, file: PathBuf) -> Result<Self, String> {
         let p = &solution.header.problem;
+        // The plan and its costs belong to the prices of that time.
+        let data = &solution.header.data(data);
         let bench = Bench {
             class: Arc::new(data.class(&p.class)?.clone()),
             model: solution.model(data)?,
@@ -105,7 +107,7 @@ impl CraftScreen {
                 .zip(bench.recipes.iter())
                 .any(|(a, r)| *a != r.action.name)
         {
-            return Err("the prices or the solver have changed since it was solved".into());
+            return Err("the mod data or the solver have changed since it was solved".into());
         }
         let saved = std::fs::read_to_string(&file)
             .ok()

@@ -1,14 +1,17 @@
-//! Builds the SQLite database from the TSV files in `resources/`.
+//! Builds the SQLite database from a folder with TSV files.
 //!
 //! `<class>_mods_poe2db.tsv` holds the normal pool, `<class>_special_mods_poe2db.tsv` the other
 //! sections (it has an extra `section` column). Columns are found by header name.
+//! `item_classes.tsv` lists the classes the solver offers, with their crafting materials.
 
+use poe_calc::problem::fingerprint;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
 
 const SUFFIX: &str = "_mods_poe2db.tsv";
+const CLASSES: &str = "item_classes.tsv";
 const SECTIONS: [&str; 5] = [
     "normal",
     "desecrated",
@@ -23,15 +26,15 @@ pub struct Report {
 }
 
 /// Rebuild the database. The old file is only replaced if the whole import succeeds.
-pub fn build(resources: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
-    let mut files: Vec<String> = std::fs::read_dir(resources)
-        .map_err(|e| format!("{}: {e}", resources.display()))?
+pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
+    let mut files: Vec<String> = std::fs::read_dir(source)
+        .map_err(|e| format!("{}: {e}", source.display()))?
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|f| f.ends_with(SUFFIX))
         .collect();
     files.sort();
     if files.is_empty() {
-        return Err(format!("no *{SUFFIX} files in {}", resources.display()).into());
+        return Err(format!("no *{SUFFIX} files in {}", source.display()).into());
     }
 
     let tmp = db.with_extension("sqlite.tmp");
@@ -48,8 +51,33 @@ pub fn build(resources: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
     for file in &files {
         let stem = file.strip_suffix(SUFFIX).unwrap();
         let class = stem.strip_suffix("_special").unwrap_or(stem);
-        let text = std::fs::read_to_string(resources.join(file))?;
+        let text = std::fs::read_to_string(source.join(file))?;
         import(&tx, class, file, &text, &mut report).map_err(|e| format!("{file}: {e}"))?;
+    }
+    let read = |file: &str| {
+        std::fs::read_to_string(source.join(file))
+            .map(|t| t.replace('\r', ""))
+            .map_err(|e| format!("{}: {e}", source.join(file).display()))
+    };
+    solver_classes(&tx, &read(CLASSES)?).map_err(|e| format!("{CLASSES}: {e}"))?;
+    let classes: Vec<String> = tx
+        .prepare("SELECT name FROM item_class")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for class in classes {
+        let part = |suffix: &str| {
+            let file = format!("{class}{suffix}");
+            if files.contains(&file) {
+                read(&file)
+            } else {
+                Ok(String::new())
+            }
+        };
+        let text = format!("{}\n{}", part(SUFFIX)?, part(&format!("_special{SUFFIX}"))?);
+        tx.execute(
+            "UPDATE item_class SET fingerprint = ?1 WHERE name = ?2",
+            params![fingerprint(&text) as i64, class],
+        )?;
     }
     tx.commit()?;
     conn.close().map_err(|(_, e)| e)?;
@@ -65,6 +93,26 @@ pub fn build(resources: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
 pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(include_str!("schema.sql"))
+}
+
+/// `class  name  bone  ancient_bone  forgemark  greater_forgemark  perfect_forgemark`
+fn solver_classes(tx: &Transaction, text: &str) -> Result<(), Box<dyn Error>> {
+    let lines = text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+    for (i, line) in lines.skip(1).enumerate() {
+        let [class, label, b0, b1, f0, f1, f2] =
+            <[&str; 7]>::try_from(line.split('\t').collect::<Vec<_>>())
+                .map_err(|_| format!("expected 7 columns in '{line}'"))?;
+        let added = tx.execute(
+            "INSERT INTO solver_class SELECT ?1, id, ?3, ?4, ?5, ?6, ?7, ?8 FROM item_class WHERE name = ?2",
+            params![i as i64, class, label, b0, b1, f0, f1, f2],
+        )?;
+        if added == 0 {
+            return Err(format!("no file with the mods of '{class}'").into());
+        }
+    }
+    Ok(())
 }
 
 /// Import one TSV file for one item class.
@@ -190,8 +238,8 @@ pub fn import(
             )?;
         }
         let added = tx.execute(
-            "INSERT OR IGNORE INTO class_modifier VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![class_id, id, weight, weight > 1.0, source_id],
+            "INSERT OR IGNORE INTO class_modifier VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![class_id, id, weight, weight > 1.0, source_id, n as i64],
         )?;
         if added == 0 {
             // Summing or picking a weight silently would corrupt a pool, so only true repeats may pass.
