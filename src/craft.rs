@@ -8,7 +8,7 @@ use crate::data::{Group, Side, Source};
 use crate::model::{
     Abyss, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op, Rarity, State, TWO_CRAFTED,
 };
-use crate::problem::{ItemClass, Recipe};
+use crate::problem::{ItemClass, Line, Recipe, group_label};
 use crate::solution::Solution;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -101,8 +101,6 @@ pub struct Answers {
     /// Indices into `Item::mods`: removed, marked or fractured, depending on the action.
     pub picked: Vec<usize>,
     pub added: Vec<ItemMod>,
-    /// There is no further mod (only for `Step::Add` with `optional`).
-    pub no_more: bool,
 }
 
 /// The next thing to ask the player.
@@ -118,7 +116,6 @@ pub enum Step {
         question: String,
         options: Vec<Candidate>,
         reveal: Option<Reveal>,
-        optional: bool,
     },
     Done(Item),
 }
@@ -167,6 +164,17 @@ pub struct Outcome {
     pub cost: f64,
     /// Share of these results that are best discarded.
     pub discard: f64,
+}
+
+/// A Magic item to buy instead of starting from a Normal base. See `Bench::magic_starts`.
+#[derive(Clone, Debug)]
+pub struct MagicStart {
+    /// The wanted mods it has: one, or a prefix and a suffix. "or" joins equally good ones.
+    pub mods: Vec<String>,
+    /// Highest price at which it is worth buying, without any other mod.
+    pub price: f64,
+    /// The same with an unwanted mod on the other side, for items with one wanted mod.
+    pub price_with_unwanted: Option<f64>,
 }
 
 /// An item class, a solution, and its model: everything needed to craft along.
@@ -456,11 +464,89 @@ impl Bench {
             .map(|(cost, action)| (cost, action, false))
     }
 
-    /// Does the best plan begin with buying a Magic item?
-    pub fn starts_with_buy(&self) -> bool {
-        self.advice(&self.model.start())
-            .action
-            .is_some_and(|a| matches!(self.recipes[a].action.op, Op::Buy { .. }))
+    /// Every Magic item with one or two of the wanted mods, and the price below which buying it
+    /// beats starting from a Normal base. Most valuable first.
+    ///
+    /// That price is the cost of starting over minus the cost to finish the Magic item. It is
+    /// exact: at this price both starts cost the same, so having the offer changes no other choice.
+    pub fn magic_starts(&self) -> Vec<MagicStart> {
+        let m = &self.model;
+        let problem = &self.solution.header.problem;
+        let fresh = self.solution.header.overview.expected;
+        // Wanted mods that a Magic item can have: names, target and the lowest good tier.
+        // Interchangeable ones share a row.
+        let mut wanted: Vec<(Vec<String>, usize, ItemMod, &Line)> = Vec::new();
+        let lines = problem.lines.iter();
+        for (line, w) in lines.flat_map(|l| l.mods.iter().map(move |w| (l, w))) {
+            let Ok(group) = self.class.pool.group_index(&w.family) else {
+                continue;
+            };
+            let g = &self.class.pool.groups[group];
+            let tier = g.tiers.iter().position(|t| t.level >= w.min_level);
+            let (Source::Normal, Some(tier), Some(target)) =
+                (g.source, tier, m.target_of_group(group))
+            else {
+                continue;
+            };
+            let n = g.tiers.len() - tier;
+            let name = format!("{} T{n}{}", group_label(g), if n > 1 { "+" } else { "" });
+            let twins = m.twins(target).unwrap_or_default();
+            match wanted.iter_mut().find(|x| twins.contains(&x.1)) {
+                Some(x) => x.0.push(name),
+                None => {
+                    wanted.push((
+                        vec![name],
+                        target,
+                        ItemMod::new(Kind::Regular { group, tier }),
+                        line,
+                    ));
+                }
+            }
+        }
+        wanted.sort_by_key(|x| self.side(x.2.kind) == Side::Suffix);
+        let price = |mods: Vec<ItemMod>| {
+            let item = Item {
+                rarity: ItemRarity::Magic,
+                mods,
+                ..Item::base()
+            };
+            Some(fresh - self.known_cost(&self.state(&item))?)
+        };
+        let mut out = Vec::new();
+        for (i, (names, target, a, line)) in wanted.iter().enumerate() {
+            let Some(alone) = price(vec![*a]) else {
+                continue;
+            };
+            let spoiled = m.magic_with_unwanted(*target).and_then(|dist| {
+                let costs = dist.iter().map(|(s, p)| Some(p * self.known_cost(s)?));
+                costs.sum::<Option<f64>>()
+            });
+            out.push(MagicStart {
+                mods: vec![names.join(" or ")],
+                price: alone,
+                price_with_unwanted: spoiled.map(|cost| fresh - cost),
+            });
+            for (others, _, b, other_line) in &wanted[i + 1..] {
+                let family = self.group_data(b.kind).map_or(&[][..], |g| &g.families);
+                let clash = self
+                    .group_data(a.kind)
+                    .is_some_and(|g| g.shares_family(family));
+                // Of alternatives for the same place only one counts.
+                let alternatives = line.count == 1 && std::ptr::eq(*line, *other_line);
+                if self.side(a.kind) == self.side(b.kind) || clash || alternatives {
+                    continue;
+                }
+                if let Some(both) = price(vec![*a, *b]) {
+                    out.push(MagicStart {
+                        mods: vec![names.join(" or "), others.join(" or ")],
+                        price: both,
+                        price_with_unwanted: None,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| b.price.total_cmp(&a.price));
+        out
     }
 
     pub fn is_restart(&self, action: usize) -> bool {
@@ -644,7 +730,7 @@ impl Bench {
                 cur.mods[ans.picked[0]].fractured = true;
                 return Step::Done(cur);
             }
-            Op::Transmute(_) | Op::Buy { .. } => cur.rarity = ItemRarity::Magic,
+            Op::Transmute(_) => cur.rarity = ItemRarity::Magic,
             Op::Regal(_) | Op::Essence { .. } => cur.rarity = ItemRarity::Rare,
             Op::Alchemy => {
                 cur.rarity = ItemRarity::Rare;
@@ -689,45 +775,6 @@ impl Bench {
                 })
             });
             return Step::Done(cur);
-        }
-        if let Op::Buy { group } = op {
-            if ans.added.is_empty() {
-                let tiers = 0..self.class.pool.groups[*group].tiers.len();
-                let kinds = tiers.map(|tier| Kind::Regular { group: *group, tier }).filter(|&k| self.wanted(k) == Some(true) && matches!(k, Kind::Regular { tier, .. } if self.model.tier_allowed(*group, tier, LevelFilter::NONE)));
-                let options = kinds
-                    .map(|k| Candidate {
-                        new: ItemMod::new(k),
-                        chance: None,
-                    })
-                    .collect();
-                return Step::Add {
-                    question: "Which tier did you buy?".into(),
-                    options,
-                    reveal: None,
-                    optional: false,
-                };
-            }
-            cur.mods.extend(&ans.added);
-            let slot = Slot {
-                side: None,
-                filter: LevelFilter::NONE,
-                reveal: None,
-                fractured: false,
-            };
-            let options: Vec<Candidate> = self
-                .candidates(&cur, &slot)
-                .into_iter()
-                .map(|c| Candidate { chance: None, ..c })
-                .collect();
-            if ans.no_more || options.is_empty() {
-                return Step::Done(cur);
-            }
-            return Step::Add {
-                question: "Does it have a second mod?".into(),
-                options,
-                reveal: None,
-                optional: true,
-            };
         }
         // 3. Mods that the player has to name, one after another.
         let open = |cur: &Item| {
@@ -815,7 +862,6 @@ impl Bench {
                     question: "Is the Abyssal Mark a prefix or a suffix?".into(),
                     options,
                     reveal: None,
-                    optional: false,
                 };
             };
             cur.mods.push(new);
@@ -848,7 +894,6 @@ impl Bench {
                 question,
                 options,
                 reveal,
-                optional: false,
             };
         }
         Step::Done(cur)

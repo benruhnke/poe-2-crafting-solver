@@ -1,10 +1,12 @@
 //! Overview screen: what a solution costs, what to buy, and how the plan works.
 
+use crate::craft::worth_buying;
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, RichText, Ui};
+use poe_calc::craft::MagicStart;
 use poe_calc::solution::Header;
 
-pub fn ui(ui: &mut Ui, h: &Header) {
+pub fn ui(ui: &mut Ui, h: &Header, starts: &[MagicStart]) {
     let (o, div) = (&h.overview, h.divine);
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.columns(4, |cols| {
@@ -47,6 +49,7 @@ pub fn ui(ui: &mut Ui, h: &Header) {
                 ui.end_row();
             });
         });
+        magic_starts(ui, starts, div);
         ui.columns(2, |cols| {
             style::card(&mut cols[0], |ui| {
                 style::title(ui, "Shopping list");
@@ -102,6 +105,44 @@ pub fn ui(ui: &mut Ui, h: &Header) {
             ui,
             format!("{} item states, solved in {:.0} s, {} simulated crafts. Prices: {}, 1 Div = {} Ex.", number(h.states as f64), h.solve_seconds, number(o.runs as f64), h.price_label, number(div)),
         );
+    });
+}
+
+/// Magic items to buy instead of a Normal base.
+fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64) {
+    if !starts.iter().any(worth_buying) {
+        return;
+    }
+    style::card(ui, |ui| {
+        style::title(ui, "Magic items worth buying");
+        muted(
+            ui,
+            "Below these prices, starting from the bought Magic item is cheaper on average than starting from a Normal base.",
+        );
+        let w = ui.available_width() - 320.0;
+        egui::Grid::new("starts")
+            .num_columns(3)
+            .striped(true)
+            .spacing([14.0, 5.0])
+            .show(ui, |ui| {
+                for t in ["Magic item with", "No other mod", "With an unwanted mod"] {
+                    muted(ui, t);
+                }
+                ui.end_row();
+                for s in starts.iter().filter(|s| worth_buying(s)) {
+                    wrapped(ui, &s.mods.join(" and "), w);
+                    let price = |x: f64| {
+                        if x >= 0.1 {
+                            format!("below {}", money(x, div))
+                        } else {
+                            "not worth it".into()
+                        }
+                    };
+                    ui.label(price(s.price));
+                    ui.label(s.price_with_unwanted.map_or(String::new(), price));
+                    ui.end_row();
+                }
+            });
     });
 }
 

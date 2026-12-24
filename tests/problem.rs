@@ -32,7 +32,6 @@ fn line(count: usize, mods: &[(&str, u32)]) -> Line {
             .map(|m| Wanted {
                 family: m.0.into(),
                 min_level: m.1,
-                buy: None,
             })
             .collect(),
     }
@@ -624,46 +623,6 @@ fn an_alternative_essence_does_not_block_the_needed_one() {
         ..p.clone()
     };
     assert!((cost(&p) / cost(&simple) - 1.0).abs() < 0.01);
-}
-
-/// Buying a Magic item: never worse than without, and worthless at a high price.
-#[test]
-fn a_bought_item_is_used_if_it_is_cheap() {
-    let d = data("");
-    let cost = |buy: Option<f64>, base_price: f64| {
-        let mut p = Problem {
-            base_price,
-            ..crossbow(T3, NONE)
-        };
-        p.lines.truncate(2);
-        p.lines[1].mods[0].buy = buy;
-        let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
-        let o = poe_calc::solution::Solution::new(&s, &d, 0.0)
-            .unwrap()
-            .header
-            .overview;
-        assert!((o.expected - s.cost() - base_price).abs() < 1e-9);
-        let spent = o.shopping.iter().map(|p| p.count * p.price).sum::<f64>();
-        assert!(
-            (spent / o.expected - 1.0).abs() < 0.05
-                && (o.stages.iter().map(|s| s.spend).sum::<f64>() / spent - 1.0).abs() < 1e-6
-        );
-        (
-            o.expected,
-            o.shopping.iter().any(|p| p.item.starts_with("Magic base")),
-            o.shopping.iter().any(|p| p.item == BASE_ITEM),
-        )
-    };
-    let (plain, _, _) = cost(None, 1.0);
-    let (cheap, bought, normal) = cost(Some(5.0), 1.0);
-    assert!(
-        bought && !normal && cheap < 0.8 * plain,
-        "{cheap} instead of {plain}"
-    );
-    // The price of the Normal base no longer matters.
-    assert!((cost(Some(5.0), 20.0).0 - cheap).abs() < 1e-3 * cheap);
-    let (dear, bought, _) = cost(Some(1e6), 1.0);
-    assert!(!bought && (dear - plain).abs() < 1e-6 * plain);
 }
 
 /// Crimson Iron, Scarlet Hide and Vermilion Gold can't be used above item level 64.
