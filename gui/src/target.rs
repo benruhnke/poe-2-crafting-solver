@@ -22,7 +22,8 @@ pub struct TargetScreen {
     error: Option<String>,
     solved: bool,
     essences: Vec<String>,
-    /// Text in the search field of the base list.
+    /// Text in the search fields of the type and the base list.
+    class_search: String,
     base_search: String,
 }
 
@@ -154,6 +155,7 @@ impl TargetScreen {
             error: None,
             solved: false,
             essences: Vec::new(),
+            class_search: String::new(),
             base_search: String::new(),
         }
     }
@@ -233,7 +235,8 @@ impl TargetScreen {
     fn base(&mut self, ui: &mut Ui, data: &GameData) {
         style::title(ui, "Base item");
         ui.horizontal(|ui| {
-            if let Some(class) = class_picker(ui, data, &self.problem.class) {
+            if let Some(class) = class_picker(ui, data, &mut self.class_search, &self.problem.class)
+            {
                 self.problem.class = class;
                 self.problem.base = None;
                 self.problem.lines.clear();
@@ -272,11 +275,13 @@ impl TargetScreen {
                     .suffix(" Ex"),
             );
         });
-        let base = data
-            .class(&self.problem.class)
-            .ok()
-            .zip(self.problem.base.as_ref())
-            .and_then(|(c, name)| c.bases.iter().find(|b| b.name == *name));
+        let Ok(class) = data.class(&self.problem.class) else {
+            return;
+        };
+        let base = class
+            .bases
+            .iter()
+            .find(|b| Some(&b.name) == self.problem.base.as_ref());
         if let Some(b) = base {
             let mut facts = b.implicits.clone();
             if b.max_quality != NORMAL_QUALITY {
@@ -285,12 +290,17 @@ impl TargetScreen {
             if !facts.is_empty() {
                 muted(ui, facts.join("; "));
             }
-            if let Some(why) = &b.unsupported {
-                ui.label(
-                    RichText::new(format!("Not supported by the solver yet: {why}. It would be solved like an ordinary base, so the result would be wrong."))
-                        .color(style::BAD),
-                );
-            }
+        }
+        // Without a choice, warn if no base of the type is supported.
+        let supported = class.bases.iter().any(|b| b.unsupported.is_none());
+        let warning = match base {
+            Some(b) => b.unsupported.as_ref(),
+            None if supported => None,
+            None => class.bases.first().and_then(|b| b.unsupported.as_ref()),
+        };
+        if let Some(why) = warning {
+            let text = format!("Not supported yet, so the result can be far off. {why}");
+            ui.label(RichText::new(text).color(style::BAD));
         }
     }
 
@@ -555,7 +565,12 @@ fn prices(ui: &mut Ui, market: &Market) -> bool {
 }
 
 /// All item types by category. Returns a newly chosen one.
-fn class_picker(ui: &mut Ui, data: &GameData, current: &str) -> Option<String> {
+fn class_picker(
+    ui: &mut Ui,
+    data: &GameData,
+    search: &mut String,
+    current: &str,
+) -> Option<String> {
     let name = data.class(current).map_or("", |c| c.name.as_str());
     let mut categories: Vec<&str> = Vec::new();
     for c in &data.classes {
@@ -564,49 +579,61 @@ fn class_picker(ui: &mut Ui, data: &GameData, current: &str) -> Option<String> {
         }
     }
     let mut chosen = None;
-    egui::ComboBox::from_id_salt("class")
+    let list = egui::ComboBox::from_id_salt("class")
         .selected_text(name)
         .width(190.0)
         .height(520.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
+            search_field(ui, search, "Search");
             for category in categories {
-                heading(ui, category);
-                for c in data.classes.iter().filter(|c| c.category == category) {
-                    if ui.selectable_label(c.id == current, &c.name).clicked() && c.id != current {
+                let found = |c: &&ItemClass| {
+                    c.category == category && matches(&format!("{category} {}", c.name), search)
+                };
+                let mut classes = data.classes.iter().filter(found).peekable();
+                if classes.peek().is_some() {
+                    heading(ui, category);
+                }
+                for c in classes {
+                    if ui.selectable_label(c.id == current, &c.name).clicked() {
                         chosen = Some(c.id.clone());
                     }
                 }
             }
+            if chosen.is_some() {
+                ui.close();
+            }
         });
-    chosen
+    if list.inner.is_none() {
+        search.clear();
+    }
+    chosen.filter(|c| c != current)
 }
 
 /// The base items of a type, with a search field.
 fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut Option<String>) {
     const ANY: &str = "Any ordinary base";
-    egui::ComboBox::from_id_salt("base")
+    let list = egui::ComboBox::from_id_salt("base")
         .selected_text(base.as_deref().unwrap_or(ANY))
         .width(230.0)
         .height(520.0)
+        .truncate()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            let field = egui::TextEdit::singleline(search).hint_text("Search name or implicit");
-            let r = ui.add(field.desired_width(320.0));
-            if !r.has_focus() {
-                r.request_focus();
-            }
-            let words = search.to_lowercase();
+            search_field(ui, search, "Search name or implicit");
             let mut done = false;
-            if words.trim().is_empty() && ui.selectable_label(base.is_none(), ANY).clicked() {
+            if search.trim().is_empty() && ui.selectable_label(base.is_none(), ANY).clicked() {
                 *base = None;
                 done = true;
             }
             for b in &class.bases {
-                let text = format!("{} {}", b.name, b.implicits.join(" ")).to_lowercase();
-                if !words.split_whitespace().all(|w| text.contains(w)) {
+                if !matches(&format!("{} {}", b.name, b.implicits.join(" ")), search) {
                     continue;
                 }
-                let mut label = RichText::new(&b.name);
+                // A few names are very long, because they hold the implicits.
+                let short: String = b.name.chars().take(60).collect();
+                let cut = short.len() < b.name.len();
+                let mut label = RichText::new(if cut { short + "..." } else { short });
                 if b.unsupported.is_some() {
                     label = label.color(style::LOW);
                 }
@@ -624,7 +651,7 @@ fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut O
                     let r = if b.implicits.is_empty() {
                         r
                     } else {
-                        r.on_hover_text(b.implicits.join("\n"))
+                        r.on_hover_text(format!("{}\n{}", b.name, b.implicits.join("\n")))
                     };
                     r.clicked()
                 });
@@ -634,10 +661,30 @@ fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut O
                 }
             }
             if done {
-                search.clear();
                 ui.close();
             }
         });
+    if list.inner.is_none() {
+        search.clear();
+    }
+}
+
+/// Search field at the top of an open list, always ready for typing.
+fn search_field(ui: &mut Ui, search: &mut String, hint: &str) {
+    let r = ui.add(
+        egui::TextEdit::singleline(search)
+            .hint_text(hint)
+            .desired_width(320.0),
+    );
+    if !r.has_focus() {
+        r.request_focus();
+    }
+}
+
+/// Does the text contain every word of the search?
+fn matches(text: &str, search: &str) -> bool {
+    let (text, search) = (text.to_lowercase(), search.to_lowercase());
+    search.split_whitespace().all(|w| text.contains(w))
 }
 
 /// A heading inside a list.
