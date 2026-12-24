@@ -810,7 +810,7 @@ fn maximum_quality() {
         unsupported: None,
     };
     let amulet = d.classes.iter_mut().find(|c| c.id == "amulet").unwrap();
-    amulet.bases = vec![base("Plain", 20), base("High", 40)];
+    amulet.bases = vec![base("Plain", 20), base("High", 40), base("Higher", 45)];
     let class = d.class("amulet").unwrap().clone();
     let problem = |families: &[(&str, u32)], base: Option<&str>, essences| Problem {
         class: "amulet".into(),
@@ -846,6 +846,10 @@ fn maximum_quality() {
     assert_eq!(
         qualities(&problem(&life, Some("High"), true)),
         [(20, 5.0), (40, 7.5), (50, 8.75)]
+    );
+    assert_eq!(
+        qualities(&problem(&life, Some("Higher"), false)),
+        [(20, 5.0), (40, 7.5), (45, 8.125)]
     );
     // Three wanted prefixes leave no room for the essence.
     assert_eq!(qualities(&problem(&all, None, true)), [(20, 5.0)]);

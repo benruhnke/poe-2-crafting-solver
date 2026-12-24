@@ -750,7 +750,8 @@ impl Problem {
         class: &ItemClass,
     ) -> Result<Vec<(String, Catalyst)>, String> {
         let base = self.max_quality(class)?;
-        let mut qualities = vec![NORMAL_QUALITY.min(base), base];
+        // Less than the maximum is cheaper. 40% has a known factor, too.
+        let mut qualities = vec![NORMAL_QUALITY, 40, base];
         let target_raises = self.lines.iter().flat_map(|l| &l.mods).any(|w| {
             let mut groups = class.pool.groups.iter();
             groups.any(|g| g.name == w.family && g.max_quality > 0)
@@ -758,6 +759,9 @@ impl Problem {
         if target_raises || self.breach(data, class)?.is_some() {
             qualities.push((base + 20).min(QUALITY_CAP));
         }
+        let top = qualities[3..].first().copied().unwrap_or(base);
+        qualities.retain(|&q| q <= top);
+        qualities.sort_unstable();
         qualities.dedup();
         let catalysts = self.catalysts(class);
         let all = catalysts.iter().flat_map(|c| {
