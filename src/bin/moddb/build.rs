@@ -285,7 +285,7 @@ fn base_items(
     )?;
     for (i, b) in export.bases(id, known_weights)?.iter().enumerate() {
         tx.execute(
-            "INSERT INTO base_item SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM item_class WHERE name = ?1",
+            "INSERT INTO base_item SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 FROM item_class WHERE name = ?1",
             params![
                 class,
                 i as i64,
@@ -295,6 +295,7 @@ fn base_items(
                 b.max_quality,
                 b.max_prefixes,
                 b.max_suffixes,
+                b.rare_only,
                 b.unsupported
             ],
         )?;

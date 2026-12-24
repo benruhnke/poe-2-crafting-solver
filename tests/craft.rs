@@ -187,7 +187,7 @@ fn problems() -> Vec<Problem> {
             ALL,
             &[(1, &[("IncreasedLife", 33)]), (1, &[("Strength", 22)])],
         ),
-        // Room for 5 prefixes and 1 suffix; for 2 and 2, and for none on a Magic item.
+        // Room for 5 prefixes and 1 suffix, and for 2 and 2. Both are always Rare.
         Problem {
             base: Some("Penumbra Ring".into()),
             ..problem(
@@ -197,7 +197,7 @@ fn problems() -> Vec<Problem> {
             )
         },
         Problem {
-            base: Some("Distorted Amulet".into()),
+            base: Some("Absent Amulet".into()),
             ..problem("amulet", ALL, &[(1, &[("IncreasedLife", 33)])])
         },
     ]
@@ -376,9 +376,9 @@ fn concrete_results_match_the_modeler() {
                         it = next;
                     }
                 }
-                // Without room for mods, no action uses a Magic item.
+                // Without room for mods, or on a base that is always Rare, no action uses a Magic item.
                 let magic = |side| b.capacity(ItemRarity::Magic, side);
-                let least = if magic(Side::Prefix) + magic(Side::Suffix) > 0 {
+                let least = if magic(Side::Prefix) + magic(Side::Suffix) > 0 && !b.starts_rare() {
                     9
                 } else {
                     7
@@ -788,10 +788,10 @@ fn magic_starts_fit_the_base() {
         (1, &[("IncreasedMana", 60)]),
         (1, &[("FireResistance", 48)]),
     ];
-    let starts = |base: &str| {
+    let starts = |class: &str, base: Option<&str>| {
         let p = Problem {
-            base: Some(base.into()),
-            ..problem("ring", ALL, &lines)
+            base: base.map(String::from),
+            ..problem(class, ALL, &lines)
         };
         let mut mods: Vec<usize> = bench(&p)
             .magic_starts()
@@ -802,7 +802,9 @@ fn magic_starts_fit_the_base() {
         mods
     };
     // Life, Mana, fire; Life or Mana with fire.
-    assert_eq!(starts("Iron Ring"), [1, 1, 1, 2, 2]);
-    // Three prefixes, no suffix.
-    assert_eq!(starts("Penumbra Ring"), [1, 1, 2]);
+    assert_eq!(starts("ring", None), [1, 1, 1, 2, 2]);
+    // No prefix on a Magic item.
+    assert_eq!(starts("amulet", Some("Twisted Amulet")), [1]);
+    // Never Magic.
+    assert!(starts("ring", Some("Penumbra Ring")).is_empty());
 }

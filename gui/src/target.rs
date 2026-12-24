@@ -263,7 +263,13 @@ impl TargetScreen {
                 }
             }
             ui.add_space(12.0);
-            ui.label("Price of a Normal base");
+            let class = data.class(&self.problem.class).ok();
+            let rare_only = class.is_some_and(|c| self.problem.rare_only(c) == Ok(true));
+            ui.label(if rare_only {
+                "Price of a Rare base"
+            } else {
+                "Price of a Normal base"
+            });
             ui.add(
                 egui::DragValue::new(&mut self.problem.base_price)
                     .range(0.0..=100_000.0)
@@ -287,12 +293,20 @@ impl TargetScreen {
             let [prefixes, suffixes] = b.max_affixes();
             if [prefixes, suffixes] != NORMAL_AFFIXES {
                 let [p, s] = [prefixes, suffixes].map(|n| n.saturating_sub(2));
-                facts.push(format!(
-                    "Prefixes + suffixes: {p} + {s} when Magic, {prefixes} + {suffixes} when Rare"
-                ));
+                facts.push(if b.rare_only {
+                    format!("Up to {prefixes} + {suffixes} affixes")
+                } else {
+                    format!("Prefixes + suffixes: {p} + {s} when Magic, {prefixes} + {suffixes} when Rare")
+                });
             }
             if !facts.is_empty() {
                 muted(ui, facts.join("; "));
+            }
+            if b.rare_only {
+                muted(
+                    ui,
+                    "Only found as a Rare item, so enter what one costs. The solver assumes that it has 4 random mods.",
+                );
             }
         }
         // Without a choice, warn if no base of the type is supported.
@@ -639,6 +653,9 @@ fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut O
                     if b.max_affixes() != NORMAL_AFFIXES {
                         let [prefixes, suffixes] = b.max_affixes();
                         notes.push(format!("{prefixes} + {suffixes} affixes"));
+                    }
+                    if b.rare_only {
+                        notes.push("Rare only".into());
                     }
                     if b.unsupported.is_some() {
                         notes.push("not supported".into());

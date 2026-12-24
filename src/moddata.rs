@@ -35,6 +35,8 @@ pub struct BaseItem {
     pub max_quality: u32,
     pub max_prefixes: u32,
     pub max_suffixes: u32,
+    /// Never found as a Normal or Magic item.
+    pub rare_only: bool,
     /// Why the solver's result does not fit this base.
     pub unsupported: Option<String>,
 }
@@ -107,7 +109,7 @@ impl ModData {
             .conn
             .prepare(
                 "SELECT b.name, b.level, b.implicits, b.max_quality, b.max_prefixes, b.max_suffixes,
-                        b.unsupported
+                        b.rare_only, b.unsupported
                  FROM base_item b JOIN item_class c ON c.id = b.item_class_id
                  WHERE c.name = ?1 ORDER BY b.position",
             )
@@ -120,7 +122,8 @@ impl ModData {
                 max_quality: r.get(3)?,
                 max_prefixes: r.get(4)?,
                 max_suffixes: r.get(5)?,
-                unsupported: r.get(6)?,
+                rare_only: r.get(6)?,
+                unsupported: r.get(7)?,
             })
         })
         .and_then(Iterator::collect)

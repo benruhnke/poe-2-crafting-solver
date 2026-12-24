@@ -816,6 +816,7 @@ fn maximum_quality() {
         max_quality,
         max_prefixes: 3,
         max_suffixes: 3,
+        rare_only: false,
         unsupported: None,
     };
     let amulet = d.classes.iter_mut().find(|c| c.id == "amulet").unwrap();
@@ -1000,28 +1001,45 @@ fn other_affix_limits() {
         let s = solve(&d, &ring(base, families), Arc::new(Control::default())).unwrap();
         s.cost()
     };
-    // More room on the wanted side makes the item cheaper, less room dearer.
+    // More room on the wanted side makes the item cheaper.
     let prefixes = [life, mana];
-    let [gloam, normal, penumbra] =
-        [Some("Gloam Ring"), None, Some("Penumbra Ring")].map(|b| cost(b, &prefixes));
-    println!("two prefixes: {gloam:.1} {normal:.1} {penumbra:.1}");
-    assert!(gloam > normal && normal > penumbra);
-    // No room for a mod on a Magic item: the plan starts with an Orb of Alchemy.
-    let amulet = |base: Option<&str>| Problem {
-        class: "amulet".into(),
-        ..ring(base, &[life, fire])
-    };
-    let s = solve(
-        &d,
-        &amulet(Some("Distorted Amulet")),
-        Arc::new(Control::default()),
-    )
-    .unwrap();
-    let first = s.mdp.choices[s.mdp.start][s.policy[s.mdp.start]].action;
-    assert_eq!(s.recipes[first].action.name, "Alchemy");
+    let costs = ["Gloam Ring", "Dusk Ring", "Penumbra Ring"].map(|b| cost(Some(b), &prefixes));
+    println!("two prefixes: {costs:.1?}");
+    assert!(costs.is_sorted_by(|a, b| a > b));
+    // These rings are always Rare: each start is a bought one with 4 random mods.
+    for base_price in [1.0, 10_000.0] {
+        let p = Problem {
+            base_price,
+            ..ring(Some("Penumbra Ring"), &prefixes)
+        };
+        let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
+        let rarity = |i: usize| s.mdp.states[i].rarity;
+        assert!((0..s.mdp.states.len()).all(|i| rarity(i) != poe_calc::model::Rarity::Magic));
+        let start = &s.mdp.choices[s.mdp.start];
+        assert_eq!(start.len(), 1 + 1); // and the pointless Restart
+        let first = &start[s.policy[s.mdp.start]];
+        assert_eq!(s.recipes[first.action].action.name, BUY_RARE);
+        for &n in &s.mdp.next_state[first.start..first.end] {
+            assert_eq!(s.model.total_mods(&s.mdp.states[n as usize]), 4);
+        }
+        let o = poe_calc::solution::Solution::new(&s, &d, 0.0)
+            .unwrap()
+            .header
+            .overview;
+        assert!((o.expected - s.cost() - base_price).abs() < 1e-6);
+        let of = |name| o.shopping.iter().find(|p| p.item == name).map(|p| p.count);
+        assert_eq!(of(BASE_ITEM), None);
+        let bases = of(RARE_BASE_ITEM).unwrap();
+        println!(
+            "base {base_price} Ex: {:.1} Ex, {bases:.2} bases",
+            o.expected
+        );
+        // An expensive one is worth repairing.
+        assert!(bases >= 1.0 && (base_price < 100.0 || bases < 1.1));
+    }
 
-    // A bloodforged mod takes the only suffix, or one of two on a base without Magic items.
-    for base in ["Penumbra Amulet", "Distorted Amulet"] {
+    // A bloodforged mod takes the only suffix, or one of several on a base that can start as Normal.
+    for base in ["Penumbra Amulet", "Twisted Amulet"] {
         let spellslinger = ("Bloodforged: Grants Skill: Spellslinger", 1);
         let p = Problem {
             class: "amulet".into(),
@@ -1043,6 +1061,13 @@ fn other_affix_limits() {
     );
     let key = |base| ring(base, &prefixes).key(&d).unwrap();
     assert_eq!(key(None), key(Some("Iron Ring")));
+    let amulet = |base: &str| Problem {
+        class: "amulet".into(),
+        ..ring(Some(base), &prefixes)
+    };
+    let amulet = |base| amulet(base).key(&d).unwrap();
+    assert_eq!(amulet("Distorted Amulet"), amulet("Amber Amulet"));
+    assert_ne!(amulet("Twisted Amulet"), amulet("Amber Amulet"));
     assert_ne!(key(None), key(Some("Penumbra Ring")));
     assert_ne!(key(Some("Dusk Ring")), key(Some("Penumbra Ring")));
 }

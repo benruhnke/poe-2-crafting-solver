@@ -250,10 +250,16 @@ impl CraftScreen {
         let base = crate::base_name(&self.bench.class, &self.bench.solution.header.problem);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("{:?} {base}", item.rarity))
-                    .size(19.0)
-                    .strong()
-                    .color(color),
+                RichText::new(
+                    if item.rarity == ItemRarity::Normal && self.bench.starts_rare() {
+                        format!("Next {base}")
+                    } else {
+                        format!("{:?} {base}", item.rarity)
+                    },
+                )
+                .size(19.0)
+                .strong()
+                .color(color),
             );
             muted(
                 ui,
@@ -267,6 +273,12 @@ impl CraftScreen {
                         .clicked()
                 {
                     self.editing = Some(item.clone());
+                    if self.bench.starts_rare() {
+                        self.editing = Some(Item {
+                            rarity: ItemRarity::Rare,
+                            ..item.clone()
+                        });
+                    }
                     self.paid = 0.0;
                 }
             });
@@ -363,6 +375,11 @@ impl CraftScreen {
         };
         ui.label(RichText::new(name).size(22.0).strong().color(style::GOLD));
         ui.horizontal_wrapped(|ui| {
+            if r.items.is_empty() {
+                let price = bench.solution.header.problem.base_price;
+                ui.label(format!("Costs {}, already counted", self.money(price)));
+                return;
+            }
             let items: Vec<String> = r
                 .items
                 .iter()
@@ -458,7 +475,11 @@ impl CraftScreen {
         if self.session.item.mods.is_empty() {
             muted(
                 ui,
-                "Making many bases at once? Skip the failures and enter the first one worth keeping with \"Set item...\".",
+                if bench.starts_rare() {
+                    "Enter the 4 mods of the item you bought, or any other item with \"Set item...\"."
+                } else {
+                    "Making many bases at once? Skip the failures and enter the first one worth keeping with \"Set item...\"."
+                },
             );
         }
     }
@@ -714,7 +735,9 @@ impl CraftScreen {
         };
         style::title(ui, "Set item");
         ui.horizontal(|ui| {
-            for r in [ItemRarity::Normal, ItemRarity::Magic, ItemRarity::Rare] {
+            let all = [ItemRarity::Normal, ItemRarity::Magic, ItemRarity::Rare];
+            let first = if self.bench.starts_rare() { 2 } else { 0 };
+            for &r in &all[first..] {
                 ui.selectable_value(&mut item.rarity, r, format!("{r:?}"));
             }
         });

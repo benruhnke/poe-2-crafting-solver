@@ -8,7 +8,7 @@ use crate::data::{Group, Side, Source};
 use crate::model::{
     Abyss, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op, Rarity, State, TWO_CRAFTED,
 };
-use crate::problem::{ItemClass, Line, Recipe, group_label};
+use crate::problem::{ItemClass, Line, Recipe, group_label, start_rare};
 use crate::solution::Solution;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -479,6 +479,9 @@ impl Bench {
     /// That price is the cost of starting over minus the cost to finish the Magic item. It is
     /// exact: at this price both starts cost the same, so having the offer changes no other choice.
     pub fn magic_starts(&self) -> Vec<MagicStart> {
+        if self.starts_rare() {
+            return Vec::new();
+        }
         let m = &self.model;
         let problem = &self.solution.header.problem;
         let fresh = self.solution.header.overview.expected;
@@ -562,6 +565,11 @@ impl Bench {
         }
         out.sort_by(|a, b| b.price.total_cmp(&a.price));
         out
+    }
+
+    /// Is the base only found as a Rare item? Then a Normal item stands for the next one to buy.
+    pub fn starts_rare(&self) -> bool {
+        start_rare(&self.recipes)
     }
 
     pub fn is_restart(&self, action: usize) -> bool {

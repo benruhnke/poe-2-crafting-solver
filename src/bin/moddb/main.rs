@@ -177,7 +177,7 @@ fn run(cli: &Cli) -> Res<()> {
                 &conn,
                 "SELECT b.name, b.level, b.max_quality AS quality, b.max_prefixes AS prefixes,
                         b.max_suffixes AS suffixes, replace(b.implicits, char(10), ', ') AS implicits,
-                        b.unsupported
+                        CASE b.rare_only WHEN 1 THEN 'yes' ELSE 'no' END AS rare_only, b.unsupported
                  FROM base_item b JOIN item_class c ON c.id = b.item_class_id WHERE c.name = ?1
                  ORDER BY b.position",
                 &[&find_class(&conn, class)?],
@@ -617,13 +617,23 @@ mod tests {
         let limits = |name: &str| {
             let b = bases.iter().find(|b| b.name == name).unwrap();
             let slots = (b.max_prefixes, b.max_suffixes);
-            (b.max_quality, slots, b.unsupported.is_some())
+            (b.max_quality, slots, b.rare_only)
         };
         assert_eq!(limits("Iron Ring"), (20, (3, 3), false));
         assert_eq!(limits("Breach Ring"), (40, (3, 3), false));
         assert_eq!(limits("Refined Breach Ring"), (45, (3, 3), false));
-        assert_eq!(limits("Penumbra Ring"), (20, (5, 1), false));
-        assert_eq!(limits("Tenebrous Ring"), (20, (1, 5), false));
+        assert_eq!(limits("Penumbra Ring"), (20, (5, 1), true));
+        assert_eq!(limits("Tenebrous Ring"), (20, (1, 5), true));
+        let amulets = ModData::open(&repo_db()).unwrap().bases("amulet").unwrap();
+        assert_eq!(amulets.iter().filter(|b| b.rare_only).count(), 7);
+        let limits = |name: &str| {
+            let b = amulets.iter().find(|b| b.name == name).unwrap();
+            (b.max_prefixes, b.max_suffixes, b.rare_only)
+        };
+        assert_eq!(limits("Twisted Amulet"), (2, 3, false));
+        assert_eq!(limits("Absent Amulet"), (2, 2, true));
+        // Against the sources, see NORMAL_LIMITS.
+        assert_eq!(limits("Distorted Amulet"), (3, 3, false));
     }
 
     /// Flesh Catalysts enhance both life prefixes of amulets. Spirit has no tag, so no catalyst does.

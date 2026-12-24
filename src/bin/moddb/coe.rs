@@ -97,6 +97,7 @@ pub struct BaseItem {
     pub max_quality: u32,
     pub max_prefixes: u32,
     pub max_suffixes: u32,
+    pub rare_only: bool,
     pub unsupported: Option<String>,
 }
 
@@ -401,8 +402,32 @@ impl Export {
     }
 }
 
+/// Bases that are only found as Rare items (Ben), and nothing makes an item Magic or Normal again:
+/// what a Fragmented Mirror offers, then the amulets from Breach. The export doesn't say so.
+const RARE_ONLY: [&str; 11] = [
+    "Dusk Ring",
+    "Gloam Ring",
+    "Penumbra Ring",
+    "Tenebrous Ring",
+    "Dusk Amulet",
+    "Gloam Amulet",
+    "Penumbra Amulet",
+    "Tenebrous Amulet",
+    "Lament Amulet",
+    "Portent Amulet",
+    "Absent Amulet",
+];
+
+/// Bases with the normal limits (Ben), although the sources say otherwise: the export has "-1 Prefix
+/// Modifier allowed, -1 Suffix Modifier allowed" for this one, PoE2DB only "-1 Suffix Modifier
+/// allowed". Those lines are left out.
+const NORMAL_LIMITS: [&str; 1] = ["Distorted Amulet"];
+
 /// Reads what the implicits say about crafting.
-fn base_item(name: &str, level: u32, implicits: Vec<String>, known_weights: bool) -> BaseItem {
+fn base_item(name: &str, level: u32, mut implicits: Vec<String>, known_weights: bool) -> BaseItem {
+    if NORMAL_LIMITS.contains(&name) {
+        implicits.retain(|t| !t.ends_with("Modifier allowed"));
+    }
     let mut item = BaseItem {
         name: name.to_string(),
         level,
@@ -410,6 +435,7 @@ fn base_item(name: &str, level: u32, implicits: Vec<String>, known_weights: bool
         max_quality: 20,
         max_prefixes: 3,
         max_suffixes: 3,
+        rare_only: RARE_ONLY.iter().any(|b| name.starts_with(b)),
         unsupported: None,
     };
     for text in &item.implicits {
