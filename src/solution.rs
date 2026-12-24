@@ -555,12 +555,18 @@ pub fn describe(m: &Model, s: &State) -> String {
         let wanted = (0..m.targets.len())
             .filter(|&i| s.tgt[i] != 0 && m.target_side(i) == side)
             .count();
+        let raises = |c: usize| m.pool.groups[m.classes[c].groups[0]].max_quality;
+        let quality = (0..m.classes.len())
+            .find(|&c| m.classes[c].side == side && s.junk[c] > 0 && raises(c) > 0);
+        if let Some(c) = quality {
+            parts.push(format!("+{}% maximum quality (fractured)", raises(c)));
+        }
         let locked: usize = (0..m.classes.len())
-            .filter(|&c| m.classes[c].side == side)
+            .filter(|&c| m.classes[c].side == side && raises(c) == 0)
             .map(|c| m.class_locked(s, c) as usize)
             .sum();
         let mark = usize::from(m.abyss(s) == crate::model::Abyss::Mark(side));
-        let other = m.count(s, side) - wanted - locked - mark;
+        let other = m.count(s, side) - wanted - locked - mark - usize::from(quality.is_some());
         for (n, kind) in [(other, "other"), (locked, "useless fractured")] {
             if n > 0 {
                 parts.push(format!("{n} {kind} {}", if n == 1 { one } else { many }));

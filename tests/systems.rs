@@ -840,7 +840,7 @@ fn s2_desecration_only_mods_exclude_regular_mods_of_their_family() {
     assert_eq!(
         m.clashes
             .iter()
-            .map(|c| (m.pool.groups[c.group].name.as_str(), c.per_lich))
+            .map(|c| (m.pool.groups[c.groups[0]].name.as_str(), c.per_lich))
             .collect::<Vec<_>>(),
         [("D", [1, 0, 0]), ("S", [0, 1, 0])]
     );
@@ -1121,4 +1121,34 @@ fn s3_reforge_requirements() {
     let mut d = rare(&m, [ABSENT, GOOD], [0, 0, 0, 0]);
     d.abyss = m.encode_abyss(Abyss::Exclusive(Side::Prefix));
     assert_close(prob(&m, &d, &op, |x| m.abyss(x) == Abyss::None), 1.0);
+}
+
+// ----- §3 Omen of Catalysing Exaltation -----
+
+#[test]
+fn s3_catalysing_exaltation_multiplies_weights_of_the_tag() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 300), (60, 100)]),
+        ("prefix", "B", &[(1, 100)]),
+        ("prefix", "C", &[(1, 500)]),
+        ("suffix", "S", &[(1, 1000)]),
+    ]);
+    let p = tag(p, &[("A", 1, "life"), ("B", 1, "life")]);
+    let m = model(
+        p,
+        &[("A", 60)],
+        with_catalysts(options([0; 3], [0; 3], &[]), &["life"]),
+    );
+    let mut s = m.start();
+    s.rarity = Rarity::Rare;
+    let good = |op: Op| prob(&m, &s, &op, |x| x.tgt[0] == GOOD);
+    assert_close(good(exalt(0, None, 1)), 100.0 / 2000.0);
+    // Prefixes weigh 1500 + 500 + 500, the suffix keeps its 1000.
+    assert_close(good(catalysed(0, None, 1, 0)), 500.0 / 4000.0);
+    assert_close(good(catalysed(0, PRE, 1, 0)), 500.0 / 3000.0);
+    // The level filter comes first: only the top tier of A is left.
+    assert_close(good(catalysed(35, PRE, 1, 0)), 1.0);
+    // Both mods of Greater Exaltation: A first, or B or C first.
+    let p = 500.0 / 3000.0 + 500.0 / 3000.0 * 500.0 / 2500.0 + 500.0 / 3000.0 * 500.0 / 2500.0;
+    assert_close(good(catalysed(0, PRE, 2, 0)), p);
 }

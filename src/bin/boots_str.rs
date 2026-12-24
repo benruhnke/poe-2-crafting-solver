@@ -213,6 +213,8 @@ fn build_model(sc: &Scenario) -> Result<Model, String> {
         exclusive_suffix: [5; 3],
         exclusive_weight: 1000.0,
         level_cuts: vec![],
+        catalysts: vec![],
+        max_quality: 20,
     };
     let mut model = Model::new(pool, ILVL, targets, options);
     if sc.families {

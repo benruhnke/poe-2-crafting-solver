@@ -3,6 +3,7 @@
 //! Run from the repository, e.g. `cargo run --release --bin moddb -- families crossbow`.
 
 mod build;
+mod coe;
 mod table;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -31,13 +32,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Rebuild the database from the *_mods_poe2db.tsv files and item_classes.tsv
+    /// Rebuild the database from its source files (see README.md)
     Build {
-        /// Folder with the TSV files. It can be anywhere
+        /// Folder with the source files. It can be anywhere
         source: PathBuf,
     },
     /// List item classes with modifier counts per section
     Classes,
+    /// List the base items of an item class
+    Bases { class: String },
     /// List the modifiers of an item class, with roll chances
     Mods {
         class: String,
@@ -153,14 +156,28 @@ fn run(cli: &Cli) -> Res<()> {
         Command::Classes => (
             query(
                 &conn,
-                "SELECT class, count(*) FILTER (WHERE section='normal' AND side='prefix') AS prefixes,
+                "SELECT class, c.category, count(*) FILTER (WHERE section='normal' AND side='prefix') AS prefixes,
                         count(*) FILTER (WHERE section='normal' AND side='suffix') AS suffixes,
                         count(*) FILTER (WHERE section='desecrated') AS desecrated,
                         count(*) FILTER (WHERE section='essence') AS essence,
                         count(*) FILTER (WHERE section='perfect_essence') AS perfect_essence,
-                        count(*) FILTER (WHERE section='corrupted') AS corrupted
-                 FROM mods GROUP BY class ORDER BY class",
+                        count(*) FILTER (WHERE section='corrupted') AS corrupted,
+                        (SELECT count(*) FROM base_item b WHERE b.item_class_id = c.id) AS bases,
+                        CASE c.solver WHEN 1 THEN 'yes' ELSE 'no' END AS solver
+                 FROM mods JOIN item_class c ON c.name = class GROUP BY c.id ORDER BY c.id",
                 &[],
+            )?,
+            String::new(),
+        ),
+        Command::Bases { class } => (
+            query(
+                &conn,
+                "SELECT b.name, b.level, b.max_quality AS quality, b.max_prefixes AS prefixes,
+                        b.max_suffixes AS suffixes, replace(b.implicits, char(10), ', ') AS implicits,
+                        b.unsupported
+                 FROM base_item b JOIN item_class c ON c.id = b.item_class_id WHERE c.name = ?1
+                 ORDER BY b.position",
+                &[&find_class(&conn, class)?],
             )?,
             String::new(),
         ),
@@ -244,7 +261,7 @@ fn find_class(conn: &Connection, name: &str) -> Res<String> {
     match found {
         Some(c) => Ok(c),
         None => {
-            let known = query(conn, "SELECT name FROM item_class ORDER BY name", &[])?;
+            let known = query(conn, "SELECT name FROM item_class ORDER BY id", &[])?;
             let known: Vec<_> = known.rows.iter().map(|r| r[0].as_str()).collect();
             Err(format!("unknown item class '{name}' (known: {})", known.join(", ")).into())
         }
@@ -505,6 +522,7 @@ mod tests {
     use super::*;
     use poe_calc::data::ModPool;
     use poe_calc::moddata::{ModData, repo_db};
+    use poe_calc::problem::ItemClass;
 
     fn import_text(class: &str, text: &str) -> Res<(Connection, build::Report)> {
         let mut conn = Connection::open_in_memory()?;
@@ -533,7 +551,7 @@ mod tests {
         let path = repo_db();
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let db = ModData::open(&path).unwrap();
-        for class in ["crossbow", "quiver", "boots_str"] {
+        for class in ["crossbow", "quiver", "boots_str", "amulet"] {
             let solver = ModPool::from_rows(&db.rows(class).unwrap()).unwrap();
             let mods = load_pool(&conn, class, &PoolArgs { ilvl: 100, ..POOL }).unwrap();
             let mods: Vec<_> = mods.iter().filter(|m| m.section == "normal").collect();
@@ -559,6 +577,69 @@ mod tests {
         }
     }
 
+    /// Every class in the database can be loaded, and its names are unambiguous.
+    #[test]
+    fn all_classes_load() {
+        let path = repo_db();
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let db = ModData::open(&path).unwrap();
+        let classes = db.solver_classes().unwrap();
+        assert_eq!(classes.len(), 61);
+        let mut categories: Vec<&str> = classes.iter().map(|c| c.category.as_str()).collect();
+        categories.dedup();
+        let count = categories.len();
+        categories.sort_unstable();
+        categories.dedup();
+        assert_eq!(categories.len(), count, "a category is split up");
+        for info in classes {
+            let id = info.id.clone();
+            assert_eq!((info.bones.len(), info.forgemarks.len()), (2, 3), "{id}");
+            assert!(!db.bases(&id).unwrap().is_empty(), "{id}");
+            let class = ItemClass::from_rows(info, &db.rows(&id).unwrap()).unwrap();
+            let mut names: Vec<&str> = class.pool.groups.iter().map(|g| g.name.as_str()).collect();
+            names.sort_unstable();
+            assert!(names.windows(2).all(|w| w[0] != w[1]), "{id}");
+        }
+        let all = query(&conn, "SELECT name FROM item_class", &[]).unwrap();
+        assert_eq!(all.rows.len(), 80);
+        for class in all.rows.iter().flatten() {
+            assert!(!db.rows(class).unwrap().is_empty());
+            assert!(!db.bases(class).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn ring_bases() {
+        let bases = ModData::open(&repo_db()).unwrap().bases("ring").unwrap();
+        let limits = |name: &str| {
+            let b = bases.iter().find(|b| b.name == name).unwrap();
+            let slots = (b.max_prefixes, b.max_suffixes);
+            (b.max_quality, slots, b.unsupported.is_some())
+        };
+        assert_eq!(limits("Iron Ring"), (20, (3, 3), false));
+        assert_eq!(limits("Breach Ring"), (40, (3, 3), false));
+        assert_eq!(limits("Refined Breach Ring"), (45, (3, 3), false));
+        assert_eq!(limits("Penumbra Ring"), (20, (5, 1), true));
+        assert_eq!(limits("Tenebrous Ring"), (20, (1, 5), true));
+    }
+
+    /// Flesh Catalysts enhance both life prefixes of amulets. Spirit has no tag, so no catalyst does.
+    #[test]
+    fn catalysts_on_amulets() {
+        let conn =
+            Connection::open_with_flags(repo_db(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let catalysts = |family: &str| -> Vec<String> {
+            let sql = "SELECT DISTINCT c.name FROM mods m
+                 JOIN modifier_tag t ON t.modifier_id = m.modifier_id JOIN catalyst c ON c.tag = t.tag
+                 WHERE m.class = 'amulet' AND m.section = 'normal' AND m.family = ?1";
+            let table = query(&conn, sql, &[&family.to_string()]).unwrap();
+            table.rows.into_iter().flatten().collect()
+        };
+        assert_eq!(catalysts("IncreasedLife"), ["Flesh Catalyst"]);
+        assert_eq!(catalysts("MaximumLifeIncreasePercent"), ["Flesh Catalyst"]);
+        assert!(catalysts("BaseSpirit").is_empty());
+    }
+
     /// From a folder outside the repository to what the solver reads.
     #[test]
     fn build_keeps_order_and_materials() {
@@ -566,7 +647,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let write = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
         // Both classes share A, but in another order.
-        let a = "prefix\tA\t1\t100\ta\ts\t\n";
+        let a = "prefix\tA\t1\t100\ta\ts\tlife\n";
         let b = "prefix\tB\t1\t1\tb\ts\t\n";
         write("x_mods_poe2db.tsv", &format!("{HEAD}{a}{b}"));
         write("y_mods_poe2db.tsv", &format!("{HEAD}{b}{a}"));
@@ -574,15 +655,22 @@ mod tests {
             "y_special_mods_poe2db.tsv",
             "section\tside\tfamily\tlevel\tweight\tname\tstat\ttags\nessence\tprefix\tA\t1\t0\tE\ts\t\n",
         );
-        let classes = "# c\nclass\tname\t...\ny\tY\tb0\tb1\tf0\tf1\tf2\nx\tX\tb0\tb1\tf0\tf1\tf2\n";
+        let classes =
+            "# c\nclass\t...\ny\t\tY\tC\tyes\tb0\tb1\tf0\tf1\tf2\nx\t\tX\tC\tyes\tb0\t\t\t\t\n";
         write("item_classes.tsv", classes);
         let path = dir.join("out.sqlite");
+        write("catalysts.tsv", "catalyst\ttag\nCat\tlfe\n");
+        assert!(build::build(&dir, &path).is_err(), "no mod has this tag");
+        write("catalysts.tsv", "catalyst\ttag\nCat\tlife\n");
         build::build(&dir, &path).unwrap();
         {
             let db = ModData::open(&path).unwrap();
             let info = db.solver_classes().unwrap();
             assert_eq!([&info[0].id, &info[1].id], ["y", "x"]);
             assert_eq!(info[0].forgemarks, ["f0", "f1", "f2"]);
+            assert_eq!(info[1].bones, ["b0"]);
+            assert!(info[1].forgemarks.is_empty());
+            assert!(db.bases("x").unwrap().is_empty());
             assert_ne!(info[0].fingerprint, info[1].fingerprint);
             let families =
                 |c| -> Vec<String> { db.rows(c).unwrap().into_iter().map(|r| r.family).collect() };
@@ -590,7 +678,7 @@ mod tests {
             assert_eq!(families("y"), ["B", "A", "A"]);
         }
         // A class without mods is a mistake in the folder; the old database stays.
-        write("item_classes.tsv", &classes.replace("x\tX", "z\tZ"));
+        write("item_classes.tsv", &classes.replace("x\t\tX", "z\t\tZ"));
         assert!(build::build(&dir, &path).is_err());
         assert_eq!(
             ModData::open(&path)
@@ -601,6 +689,30 @@ mod tests {
             2
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// From `extra_mods.tsv`: outdated values and essences are replaced, the rest stays.
+    #[test]
+    fn extra_rows_replace_the_exports() {
+        let db = ModData::open(&repo_db()).unwrap();
+        let stats = |class: &str, name: &str, family: &str| -> Vec<(String, u32, String)> {
+            let rows = db.rows(class).unwrap().into_iter();
+            rows.filter(|r| r.name == name && r.family == family)
+                .map(|r| (r.side, r.level, r.stat))
+                .collect()
+        };
+        let sorcery = stats(
+            "staff_fire",
+            "Perfect Essence of Sorcery",
+            "IncreaseSocketedGemLevel",
+        );
+        let expected = "+3 to Level of all Spell Skills".to_string();
+        assert_eq!(sorcery, [("prefix".to_string(), 72, expected)]);
+        assert_eq!(stats("ring", "", "FireDamagePercentage").len(), 6);
+        assert_eq!(stats("belt", "Kurgal's", "FlaskChargesUsed").len(), 1);
+        assert_eq!(stats("belt", "Ulaman's", "FlaskChargesUsed").len(), 1);
+        let breach = stats("ring", "Essence of the Breach", "LocalMaximumQuality");
+        assert_eq!(breach[0].1, 72);
     }
 
     #[test]

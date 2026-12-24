@@ -38,6 +38,8 @@ fn model(symmetric: bool) -> Model {
         exclusive_suffix: [1; 3],
         exclusive_weight: 1000.0,
         level_cuts: vec![],
+        catalysts: vec![],
+        max_quality: 20,
     };
     let m = Model::new(pool, 82, targets, options)
         .with_requirements(vec![
@@ -119,6 +121,8 @@ fn bad_requirements_are_rejected() {
             exclusive_suffix: [0; 3],
             exclusive_weight: 1000.0,
             level_cuts: vec![],
+            catalysts: vec![],
+            max_quality: 20,
         };
         Model::new(pool, 82, targets, options).with_requirements(reqs)
     };

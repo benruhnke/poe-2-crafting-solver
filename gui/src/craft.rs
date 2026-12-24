@@ -234,9 +234,10 @@ impl CraftScreen {
             ItemRarity::Magic => style::MAGIC,
             ItemRarity::Rare => Color32::from_rgb(240, 226, 110),
         };
+        let base = crate::base_name(&self.bench.class, &self.bench.solution.header.problem);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("{:?} {}", item.rarity, self.bench.class.name))
+                RichText::new(format!("{:?} {base}", item.rarity))
                     .size(19.0)
                     .strong()
                     .color(color),
@@ -831,6 +832,8 @@ impl CraftScreen {
                     ItemMod {
                         desecrated: matches!(k, Kind::Special(_)),
                         crafted: from_essence(k),
+                        // The Essence of the Breach.
+                        fractured: b.group_data(k).is_some_and(|g| g.max_quality > 0),
                         ..ItemMod::new(k)
                     },
                     None,

@@ -1,6 +1,6 @@
 //! Reads the modifier database `data/mods.sqlite`, which `moddb build` makes.
 
-use crate::data::ModRow;
+use crate::data::{ModRow, split_tags};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 
@@ -14,12 +14,37 @@ pub fn repo_db() -> PathBuf {
 pub struct ClassInfo {
     pub id: String,
     pub name: String,
-    /// Preserved and Ancient bone.
-    pub bones: [String; 2],
-    /// Forgemark material: basic, Greater, Perfect.
-    pub forgemarks: [String; 3],
+    /// E.g. "Boots", to group the classes.
+    pub category: String,
+    /// Preserved and Ancient bone. Empty if there is none for the class.
+    pub bones: Vec<String>,
+    /// Forgemark material: basic, Greater, Perfect. Empty if there is none for the class.
+    pub forgemarks: Vec<String>,
     /// Changes when the source data of the class changes.
     pub fingerprint: u64,
+}
+
+/// A base item of a class. The normal case is a quality of up to 20%, 3 prefixes and 3 suffixes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BaseItem {
+    /// Unique within the class.
+    pub name: String,
+    /// The lowest item level it drops with.
+    pub level: u32,
+    pub implicits: Vec<String>,
+    pub max_quality: u32,
+    pub max_prefixes: u32,
+    pub max_suffixes: u32,
+    /// Why the solver's result does not fit this base.
+    pub unsupported: Option<String>,
+}
+
+/// A catalyst for rings and amulets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalystInfo {
+    pub name: String,
+    /// Mods with this tag are enhanced.
+    pub tag: String,
 }
 
 pub struct ModData {
@@ -42,24 +67,69 @@ impl ModData {
         move |e| format!("{path}: {e}")
     }
 
-    /// The classes with crafting materials, in display order.
+    /// The classes the solver offers, in display order.
     pub fn solver_classes(&self) -> Result<Vec<ClassInfo>, String> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT c.name, s.label, s.bone, s.ancient_bone, s.forgemark, s.greater_forgemark,
-                        s.perfect_forgemark, c.fingerprint
-                 FROM solver_class s JOIN item_class c ON c.id = s.item_class_id ORDER BY s.position",
+                "SELECT name, label, category, fingerprint, bone, ancient_bone, forgemark,
+                        greater_forgemark, perfect_forgemark
+                 FROM item_class WHERE solver ORDER BY id",
             )
             .map_err(self.err())?;
         stmt.query_map([], |r| {
+            let materials = |columns: std::ops::Range<usize>| -> rusqlite::Result<Vec<String>> {
+                columns.filter_map(|i| r.get(i).transpose()).collect()
+            };
             Ok(ClassInfo {
                 id: r.get(0)?,
                 name: r.get(1)?,
-                bones: [r.get(2)?, r.get(3)?],
-                forgemarks: [r.get(4)?, r.get(5)?, r.get(6)?],
+                category: r.get(2)?,
                 // SQLite only has signed integers.
-                fingerprint: r.get::<_, i64>(7)? as u64,
+                fingerprint: r.get::<_, i64>(3)? as u64,
+                bones: materials(4..6)?,
+                forgemarks: materials(6..9)?,
+            })
+        })
+        .and_then(Iterator::collect)
+        .map_err(self.err())
+    }
+
+    /// The base items of a class, in display order.
+    pub fn bases(&self, class: &str) -> Result<Vec<BaseItem>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT b.name, b.level, b.implicits, b.max_quality, b.max_prefixes, b.max_suffixes,
+                        b.unsupported
+                 FROM base_item b JOIN item_class c ON c.id = b.item_class_id
+                 WHERE c.name = ?1 ORDER BY b.position",
+            )
+            .map_err(self.err())?;
+        stmt.query_map([class], |r| {
+            Ok(BaseItem {
+                name: r.get(0)?,
+                level: r.get(1)?,
+                implicits: r.get::<_, String>(2)?.lines().map(String::from).collect(),
+                max_quality: r.get(3)?,
+                max_prefixes: r.get(4)?,
+                max_suffixes: r.get(5)?,
+                unsupported: r.get(6)?,
+            })
+        })
+        .and_then(Iterator::collect)
+        .map_err(self.err())
+    }
+
+    pub fn catalysts(&self) -> Result<Vec<CatalystInfo>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, tag FROM catalyst ORDER BY name")
+            .map_err(self.err())?;
+        stmt.query_map([], |r| {
+            Ok(CatalystInfo {
+                name: r.get(0)?,
+                tag: r.get(1)?,
             })
         })
         .and_then(Iterator::collect)
@@ -71,7 +141,7 @@ impl ModData {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT section, side, family, level, weight, name, stat FROM mods
+                "SELECT section, side, family, level, weight, name, stat, tags FROM mods
                  WHERE class = ?1 ORDER BY section <> 'normal', position",
             )
             .map_err(self.err())?;
@@ -85,6 +155,7 @@ impl ModData {
                     weight: r.get(4)?,
                     name: r.get(5)?,
                     stat: r.get(6)?,
+                    tags: split_tags(&r.get::<_, Option<String>>(7)?.unwrap_or_default()),
                 })
             })
             .and_then(Iterator::collect)

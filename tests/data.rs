@@ -17,43 +17,32 @@ fn normal(class: &str) -> Vec<ModRow> {
 #[test]
 fn unknown_weights_become_1000() {
     assert_eq!(UNKNOWN_WEIGHT, 1000.0);
-    let pool = real_pool(CROSSBOW);
-    let mut changed = 0;
-    for r in normal(CROSSBOW) {
-        let g = &pool.groups[pool.group_index(&r.family).unwrap()];
-        let t = g
-            .tiers
-            .iter()
-            .find(|t| t.level == r.level && t.name == r.name)
-            .unwrap();
-        let raw = r.weight;
-        assert_eq!(t.weight, if raw <= 1.0 { 1000.0 } else { raw }, "{r:?}");
-        if raw <= 1.0 {
-            assert_eq!(g.side, Side::Suffix);
-            changed += 1;
-        }
+    let text =
+        "side\tfamily\tlevel\tweight\tname\tstat\nprefix\tA\t1\t1\ta\tx\nprefix\tA\t2\t500\tb\tx\n";
+    let pool = ModPool::from_tsv(text).unwrap();
+    let weights: Vec<_> = pool.groups[0].tiers.iter().map(|t| t.weight).collect();
+    assert_eq!(weights, [1000.0, 500.0]);
+}
+
+/// With the weights of Craft of Exile, no normal pool has an unknown weight.
+#[test]
+fn normal_weights_are_known() {
+    for class in [CROSSBOW, QUIVER, BOOTS, AMULET] {
+        assert!(normal(class).iter().all(|r| r.weight > 1.0), "{class}");
     }
-    assert_eq!(changed, 11);
 }
 
 #[test]
 fn attack_speed_share_of_crossbow_suffix_rolls() {
-    let share = |weight: &dyn Fn(f64) -> f64| {
-        let suffixes: Vec<_> = normal(CROSSBOW)
-            .into_iter()
-            .filter(|r| r.side == "suffix" && r.level <= 82)
-            .collect();
-        let sum = |all: bool| {
-            suffixes
-                .iter()
-                .filter(|r| all || r.family == "IncreasedAttackSpeed")
-                .map(|r| weight(r.weight))
-                .sum::<f64>()
-        };
-        100.0 * sum(false) / sum(true)
+    let sum = |family: &str| {
+        normal(CROSSBOW)
+            .iter()
+            .filter(|r| r.side == "suffix" && r.level <= 82 && r.family.contains(family))
+            .map(|r| r.weight)
+            .sum::<f64>()
     };
-    let (raw, fixed) = (share(&|w| w), share(&|w| if w <= 1.0 { 1000.0 } else { w }));
-    assert_eq!(format!("{raw:.1} {fixed:.1}"), "7.8 6.4");
+    let share = 100.0 * sum("IncreasedAttackSpeed") / sum("");
+    assert_eq!(format!("{share:.1}"), "6.8");
 }
 
 #[test]
@@ -100,7 +89,7 @@ fn shared_families() {
         let m = real_model(class, &[]);
         m.clashes
             .iter()
-            .map(|c| (m.pool.groups[c.group].name.clone(), c.side, c.per_lich))
+            .map(|c| (m.pool.groups[c.groups[0]].name.clone(), c.side, c.per_lich))
             .collect::<Vec<_>>()
     };
     let s = String::from;
@@ -180,8 +169,8 @@ fn quiver_split(pool: ModPool) -> String {
     format!("{:.1} {:.1} {:.1}", pct[1], pct[2], pct[3])
 }
 
-/// 03_systems.md quotes the second line. The first is with PoE2DB's raw weights, before unknown weights
-/// (two quiver suffix tiers) were set to 1000.
+/// 03_systems.md quotes the second line. The first treats additional arrows as (almost) impossible, as
+/// PoE2DB does.
 #[test]
 fn quiver_reveal_split() {
     let pool = real_pool(QUIVER);
@@ -195,5 +184,27 @@ fn quiver_reveal_split() {
         t.weight = 1.0;
     }
     assert_eq!(quiver_split(raw), "82.2 17.2 0.6");
-    assert_eq!(quiver_split(pool), "82.7 16.7 0.6");
+    assert_eq!(quiver_split(pool), "82.4 17.0 0.6");
+}
+
+#[test]
+fn amulet_target_tiers() {
+    let pool = real_pool(AMULET);
+    let best = |family: &str| {
+        let t = pool.groups[pool.group_index(family).unwrap()]
+            .tiers
+            .last()
+            .unwrap();
+        (t.level, t.weight, t.stat.clone())
+    };
+    let s = String::from;
+    assert_eq!(
+        best("IncreasedLife"),
+        (60, 1000.0, s("+(140—159) to maximum Life"))
+    );
+    assert_eq!(
+        best("MaximumLifeIncreasePercent"),
+        (75, 300.0, s("(7—8)% increased maximum Life"))
+    );
+    assert_eq!(best("BaseSpirit"), (54, 400.0, s("+(47—50) to Spirit")));
 }

@@ -287,6 +287,34 @@ fn shared_families() {
     compare_items(&m, &items, &reforge_ops());
 }
 
+/// Desecration-only mods with two families, like "Strength and Dexterity" on amulets: one with a
+/// target and a junk mod, one with two junk mods.
+#[test]
+fn mods_with_two_families() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200)]),
+        ("prefix", "C", &[(1, 300)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "T", &[(1, 300)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(1, 250)]),
+        ("suffix", "W", &[(1, 120)]),
+    ]);
+    use poe_calc::data::Side::Suffix;
+    let e = exclusives(&[
+        (Suffix, 0, "S+T"),
+        (Suffix, 1, "T+U"),
+        (Suffix, 2, "T"),
+        (Suffix, 2, "X"),
+    ]);
+    let m = model(p, &[("A", 50), ("S", 46)], options([0; 3], [1, 1, 2], &[]))
+        .with_exclusive_families(&e)
+        .unwrap();
+    assert_eq!(m.clashes.len(), 3);
+    println!("{} comparisons", compare(&m, false, 7));
+}
+
 /// Forgemarks: every reforge on every item, then every other operation on a sample of the reforged
 /// items (which can have up to six fractured mods).
 fn reforge_pool(targets: &[(&str, u32)], cuts: &[u32], stride: usize) {
@@ -331,4 +359,100 @@ fn reforging() {
 #[test]
 fn reforging_with_one_target_per_side() {
     reforge_pool(&[("D", 55), ("V", 55)], &[], 37);
+}
+
+/// Two catalysts; C and D only differ from B in their tags, and only one tier of S has one.
+#[test]
+fn catalysing_exaltation() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60), (83, 500)]),
+        ("prefix", "B", &[(1, 200), (45, 70)]),
+        ("prefix", "C", &[(1, 200), (45, 70)]),
+        ("prefix", "D", &[(1, 200), (45, 70)]),
+        ("prefix", "E", &[(1, 200), (45, 70)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "T", &[(20, 150), (72, 30)]),
+        ("suffix", "U", &[(1, 250), (60, 90)]),
+        ("suffix", "V", &[(55, 120)]),
+    ]);
+    let p = tag(
+        p,
+        &[
+            ("A", 1, "life"),
+            ("C", 1, "life"),
+            ("D", 1, "mana"),
+            ("S", 46, "life"),
+            ("U", 1, "life"),
+            ("U", 1, "mana"),
+        ],
+    );
+    let o = with_catalysts(options([1, 0, 2], [2, 1, 0], &[]), &["life", "mana"]);
+    let m = model(p, &[("A", 50), ("S", 46)], o);
+    assert_eq!(m.classes.len(), 6); // B + E, C, D, T, U, V
+    let mut ops = Vec::new();
+    for level in [0, 35, 50] {
+        for side in SIDES {
+            for count in [1, 2] {
+                ops.push(exalt(level, side, count));
+                ops.extend([0, 1].map(|c| catalysed(level, side, count, c)));
+            }
+        }
+    }
+    let items: Vec<Item> = Oracle::new(&m)
+        .all_items()
+        .into_iter()
+        .step_by(19)
+        .collect();
+    println!("{} comparisons", compare_items(&m, &items, &ops));
+}
+
+/// Essence of the Breach (a fractured, crafted mod that raises the maximum quality) next to an
+/// ordinary essence, and catalyst qualities that need it.
+#[test]
+fn essence_of_the_breach() {
+    let mut p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200)]),
+        ("prefix", "C", &[(1, 300)]),
+        ("prefix", "Breach", &[(1, 9)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(1, 120)]),
+    ]);
+    let breach = &mut p.groups[3];
+    breach.source = poe_calc::data::Source::Essence;
+    breach.tiers[0].weight = 0.0;
+    breach.max_quality = 20;
+    let p = tag(p, &[("A", 1, "life"), ("U", 1, "life")]);
+    for base in [20, 40] {
+        let mut o = with_catalysts(options([1, 0, 1], [0, 1, 0], &[]), &["life"; 4]);
+        o.max_quality = base;
+        for (c, q) in o.catalysts.iter_mut().zip([20, 40, 50, 60]) {
+            c.quality = q;
+            c.factor = f64::from(q) / 4.0;
+        }
+        let targets = model(p.clone(), &[("A", 50), ("S", 46)], o.clone()).targets;
+        let m = Model::with_essences(p.clone(), 82, targets, o, &[3]);
+        let mut ops = all_ops(&m, false);
+        for side in SIDES {
+            ops.extend((0..4).map(|c| catalysed(35, side, 1, c)));
+            for (group, level) in [(3, 1), (0, 50), (4, 1)] {
+                ops.push(Op::PerfectEssence { group, level, side });
+            }
+        }
+        ops.retain(|op| !matches!(op, Op::Essence { group: 3, .. }));
+        let real = |it: &Item| {
+            it.mods.iter().all(|x| {
+                !matches!(x.kind, common::oracle::Kind::Regular(3, _))
+                    || x.crafted && x.fractured && it.rarity == Rarity::Rare
+            })
+        };
+        let items: Vec<Item> = Oracle::new(&m)
+            .all_items()
+            .into_iter()
+            .filter(real)
+            .collect();
+        let items: Vec<Item> = items.into_iter().step_by(5).collect();
+        println!("{} comparisons", compare_items(&m, &items, &ops));
+    }
 }

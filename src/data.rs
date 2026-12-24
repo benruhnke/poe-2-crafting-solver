@@ -24,6 +24,8 @@ pub struct Tier {
     pub weight: f64,
     pub name: String,
     pub stat: String,
+    /// Mod types, e.g. "life". A catalyst enhances one of them.
+    pub tags: Vec<String>,
 }
 
 /// Where the mods of a group come from.
@@ -48,6 +50,9 @@ pub struct Group {
     pub side: Side,
     /// Sorted by ascending level.
     pub tiers: Vec<Tier>,
+    /// By how much the mod raises the item's maximum quality. Such a mod (Essence of the Breach)
+    /// is always fractured.
+    pub max_quality: u32,
 }
 
 impl Group {
@@ -76,6 +81,13 @@ pub struct ModRow {
     /// For essences the currency.
     pub name: String,
     pub stat: String,
+    pub tags: Vec<String>,
+}
+
+/// Tags as in the source files, separated by '|'.
+pub fn split_tags(tags: &str) -> Vec<String> {
+    let tags = tags.split('|').filter(|t| !t.is_empty());
+    tags.map(String::from).collect()
 }
 
 impl ModRow {
@@ -109,6 +121,7 @@ impl ModPool {
                     source: Source::Normal,
                     side,
                     tiers: Vec::new(),
+                    max_quality: 0,
                 });
                 pool.groups.len() - 1
             });
@@ -125,6 +138,7 @@ impl ModPool {
                 },
                 name: r.name.clone(),
                 stat: r.stat.clone(),
+                tags: r.tags.clone(),
             });
         }
         for g in &mut pool.groups {
@@ -158,6 +172,7 @@ impl ModPool {
                     .map_err(|e| format!("line {}: weight: {e}", n + 1))?,
                 name: cols[4].into(),
                 stat: cols[5].into(),
+                tags: split_tags(cols.get(6).unwrap_or(&"")),
             });
         }
         Self::from_rows(&rows)

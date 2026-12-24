@@ -12,13 +12,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const API: &str = "https://poe.ninja/poe2/api/economy";
 /// The categories with everything the solver can use.
-const TYPES: [&str; 6] = [
+const TYPES: [&str; 7] = [
     "Currency",
     "Ritual",
     "Essences",
     "Abyss",
     "Forgemarks",
     "Runes",
+    "Breach",
 ];
 /// Asking again earlier gives the same prices.
 pub const MIN_AGE: Duration = Duration::from_secs(3600);
@@ -53,7 +54,10 @@ impl PriceSet {
     pub fn load(path: &Path) -> Result<PriceSet, String> {
         let err = |e: String| format!("{}: {e}", path.display());
         let text = std::fs::read_to_string(path).map_err(|e| err(e.to_string()))?;
-        serde_json::from_str(&text).map_err(|e| err(e.to_string()))
+        let mut set: PriceSet = serde_json::from_str(&text).map_err(|e| err(e.to_string()))?;
+        // A list saved by an earlier version may lack items that this version needs.
+        set.fill_gaps(&PriceSet::built_in())?;
+        Ok(set)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {

@@ -7,10 +7,10 @@
 use crate::data::{
     Exclusive, Group, ModPool, ModRow, Prices, Side, Source, Tier, exclusives_from_rows,
 };
-use crate::moddata::{ClassInfo, ModData};
+use crate::moddata::{BaseItem, CatalystInfo, ClassInfo, ModData};
 use crate::model::{
-    Action, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, Op, Rarity, Requirement,
-    State, TargetMod,
+    Action, Catalyst, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, Op, QUALITY_CAP,
+    Rarity, Requirement, State, TargetMod,
 };
 use crate::prices::PriceSet;
 use crate::solve::{Control, Mdp, Policy};
@@ -43,10 +43,16 @@ pub struct ItemClass {
     /// Group of each of the `exclusives`.
     pub exclusive_groups: Vec<usize>,
     pub essences: Vec<EssenceMod>,
-    /// Preserved and Ancient bone.
-    pub bones: [String; 2],
-    /// Forgemark material: basic, Greater, Perfect.
-    pub forgemarks: [String; 3],
+    /// To group the classes, e.g. "Boots".
+    pub category: String,
+    /// Preserved and Ancient bone. Empty if there is none for the class.
+    pub bones: Vec<String>,
+    /// Forgemark material: basic, Greater, Perfect. Empty if there is none for the class.
+    pub forgemarks: Vec<String>,
+    /// Empty for everything but rings and amulets.
+    pub catalysts: Vec<CatalystInfo>,
+    /// The base items the player can choose from.
+    pub bases: Vec<BaseItem>,
     /// Changes when any mod data of the class changes.
     pub fingerprint: u64,
 }
@@ -60,7 +66,7 @@ pub struct GameData {
 }
 
 impl GameData {
-    /// Every class of the modifier database that has its crafting materials listed.
+    /// Every class of the modifier database that the solver offers.
     pub fn load(db: &Path, prices: &PriceSet) -> Result<GameData, String> {
         let db = ModData::open(db)?;
         let classes = db
@@ -68,9 +74,14 @@ impl GameData {
             .into_iter()
             .map(|c| {
                 let rows = db.rows(&c.id)?;
-                ItemClass::from_rows(c, &rows)
+                let mut class = ItemClass::from_rows(c, &rows)?;
+                class.bases = db.bases(&class.id)?;
+                if takes_catalysts(&class.id) {
+                    class.catalysts = db.catalysts()?;
+                }
+                Ok(class)
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, String>>()?;
         Ok(GameData {
             classes,
             prices: prices.prices.clone(),
@@ -165,6 +176,7 @@ impl ItemClass {
         let ClassInfo {
             id,
             name,
+            category,
             bones,
             forgemarks,
             fingerprint,
@@ -181,11 +193,13 @@ impl ItemClass {
                         weight: 0.0,
                         name: String::new(),
                         stat: stat.to_string(),
+                        tags: Vec::new(),
                     }],
                     name,
                     families,
                     source,
                     side,
+                    max_quality: 0,
                 });
                 pool.groups.len() - 1
             };
@@ -234,11 +248,13 @@ impl ItemClass {
                                 weight: 0.0,
                                 name: String::new(),
                                 stat: r.stat.clone(),
+                                tags: r.tags.clone(),
                             }],
                             name,
                             families: r.families(),
                             source: Source::Essence,
                             side,
+                            max_quality: quality_bonus(&r.stat),
                         });
                         pool.groups.len() - 1
                     });
@@ -264,8 +280,11 @@ impl ItemClass {
             exclusives,
             exclusive_groups,
             essences,
+            category,
             bones,
             forgemarks,
+            catalysts: Vec::new(),
+            bases: Vec::new(),
             fingerprint,
         })
     }
@@ -294,6 +313,28 @@ pub fn fingerprint(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// Maximum quality of ordinary base items, in percent.
+pub const NORMAL_QUALITY: u32 = 20;
+
+/// Factor on the weights of the enhanced mods when an Omen of Catalysing Exaltation uses up this
+/// much quality (20% or more). 5 at 20% and 7.5 at 40% are confirmed; the line through them for
+/// other values is a guess.
+pub fn catalyst_factor(quality: u32) -> f64 {
+    5.0 + 0.125 * (f64::from(quality) - 20.0)
+}
+
+/// 20 for "+20% to Maximum Quality", 0 for all other mods.
+fn quality_bonus(stat: &str) -> u32 {
+    stat.strip_suffix("% to Maximum Quality")
+        .and_then(|x| x.trim_start_matches('+').parse().ok())
+        .unwrap_or(0)
+}
+
+/// Rings, amulets and the body armour that rolls ring mods.
+pub fn takes_catalysts(class: &str) -> bool {
+    ["amulet", "ring", "grasping_mail"].contains(&class)
 }
 
 // ----- the problem -----
@@ -326,6 +367,15 @@ pub struct Methods {
     pub fracturing: bool,
     /// Astrid's Creativity: a second crafted mod.
     pub rune: bool,
+    /// Catalysts with the Omen of Catalysing Exaltation; only for rings and amulets.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub catalysts: bool,
+}
+
+/// Leaves `catalysts` out of the cache key where it has no effect, so that solutions from before
+/// it existed stay valid.
+fn is_false(x: &bool) -> bool {
+    !x
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,6 +390,9 @@ pub enum Detail {
 pub struct Problem {
     pub class: String,
     pub ilvl: u32,
+    /// Name of the base item; None = any ordinary one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// Price of a fresh Normal base in Exalted Orbs.
     pub base_price: f64,
     pub lines: Vec<Line>,
@@ -364,6 +417,7 @@ impl Problem {
     /// Same problem, same text: lines and mods in a fixed order.
     pub fn normalized(&self) -> Problem {
         let mut p = self.clone();
+        p.methods.catalysts &= takes_catalysts(&self.class);
         let key = |w: &Wanted| (w.family.clone(), w.min_level);
         for l in &mut p.lines {
             l.mods.sort_by_key(key);
@@ -383,9 +437,18 @@ impl Problem {
             .collect();
         prices.sort();
         prices.dedup();
-        let problem = serde_json::to_string(&self.normalized()).map_err(|e| e.to_string())?;
+        // Of the base item only the maximum quality matters, and only with catalysts.
+        let quality = match self.max_quality(class)? {
+            q if q != NORMAL_QUALITY && !self.catalysts(class).is_empty() => {
+                format!("maximum quality {q}\n")
+            }
+            _ => String::new(),
+        };
+        let mut problem = self.normalized();
+        problem.base = None;
+        let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
         Ok(format!(
-            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{}",
+            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{}",
             class.fingerprint,
             prices.join("\n")
         ))
@@ -402,6 +465,7 @@ impl Problem {
         if self.lines.is_empty() {
             return Err("Add at least one target line.".into());
         }
+        self.max_quality(class)?;
         if !(self.base_price >= 0.0 && self.base_price.is_finite()) {
             return Err("The base price has to be a number of 0 or more.".into());
         }
@@ -632,6 +696,102 @@ impl Problem {
         }
     }
 
+    /// Maximum quality of the base item, in percent.
+    pub fn max_quality(&self, class: &ItemClass) -> Result<u32, String> {
+        let Some(name) = &self.base else {
+            return Ok(NORMAL_QUALITY);
+        };
+        let base = class.bases.iter().find(|b| b.name == *name);
+        base.map(|b| b.max_quality)
+            .ok_or_else(|| format!("{} has no base item '{name}'.", class.name))
+    }
+
+    /// The Essence of the Breach, if it can help: it raises the maximum quality for the Omen of
+    /// Catalysing Exaltation, but takes a prefix and the place of the crafted mod.
+    fn breach<'a>(
+        &self,
+        data: &GameData,
+        class: &'a ItemClass,
+    ) -> Result<Option<&'a EssenceMod>, String> {
+        let raises = |e: &&EssenceMod| class.pool.groups[e.group].max_quality > 0;
+        let Some(e) = class.essences.iter().find(raises) else {
+            return Ok(None);
+        };
+        let g = &class.pool.groups[e.group];
+        let mut needed = 0;
+        for l in &self.lines {
+            needed += match l.mods.first() {
+                Some(w) if class.pool.groups[class.pool.group_index(&w.family)?].side == g.side => {
+                    l.count
+                }
+                _ => 0,
+            };
+        }
+        let wanted = self
+            .lines
+            .iter()
+            .flat_map(|l| &l.mods)
+            .any(|w| w.family == g.name);
+        let useful = self.methods.essences
+            && !self.catalysts(class).is_empty()
+            && self.max_quality(class)? < QUALITY_CAP
+            && !wanted
+            && needed < Rarity::Rare.capacity()
+            && self.can_exist(class, 1, 0)?
+            && g.tiers[e.tier].level <= self.ilvl
+            && data.prices.get(&e.currency).is_ok();
+        Ok(useful.then_some(e))
+    }
+
+    /// Catalysts worth offering, each with the qualities worth reaching.
+    fn catalyst_uses(
+        &self,
+        data: &GameData,
+        class: &ItemClass,
+    ) -> Result<Vec<(String, Catalyst)>, String> {
+        let base = self.max_quality(class)?;
+        // Less than the maximum is cheaper. 40% has a known factor, too.
+        let mut qualities = vec![NORMAL_QUALITY, 40, base];
+        let target_raises = self.lines.iter().flat_map(|l| &l.mods).any(|w| {
+            let mut groups = class.pool.groups.iter();
+            groups.any(|g| g.name == w.family && g.max_quality > 0)
+        });
+        if target_raises || self.breach(data, class)?.is_some() {
+            qualities.push((base + 20).min(QUALITY_CAP));
+        }
+        let top = qualities[3..].first().copied().unwrap_or(base);
+        qualities.retain(|&q| q <= top);
+        qualities.sort_unstable();
+        qualities.dedup();
+        let catalysts = self.catalysts(class);
+        let all = catalysts.iter().flat_map(|c| {
+            qualities.iter().map(|&quality| {
+                let use_of = Catalyst {
+                    tag: c.tag.clone(),
+                    quality,
+                    factor: catalyst_factor(quality),
+                };
+                (c.name.clone(), use_of)
+            })
+        });
+        Ok(all.collect())
+    }
+
+    /// Catalysts worth offering: those that enhance a wanted mod.
+    pub fn catalysts<'a>(&self, class: &'a ItemClass) -> Vec<&'a CatalystInfo> {
+        let mut out: Vec<_> = class.catalysts.iter().collect();
+        out.retain(|c| {
+            let enhanced = |w: &Wanted| {
+                let groups = class.pool.groups.iter();
+                groups
+                    .filter(|g| g.name == w.family && g.source == Source::Normal)
+                    .any(|g| g.tiers.iter().any(|t| t.tags.contains(&c.tag)))
+            };
+            self.methods.catalysts && self.lines.iter().flat_map(|l| &l.mods).any(enhanced)
+        });
+        out
+    }
+
     pub fn build_model(&self, data: &GameData, tuning: &Tuning) -> Result<Model, String> {
         let class = data.class(&self.class)?;
         let essences = if self.methods.essences {
@@ -660,7 +820,7 @@ impl Problem {
                     .iter()
                     .copied()
                     .filter(|&b| {
-                        self.interchangeable(&pool, &targets[a], &targets[b])
+                        self.interchangeable(class, &pool, &targets[a], &targets[b])
                             && same_essences(
                                 &essences,
                                 &data.prices,
@@ -727,6 +887,10 @@ impl Problem {
             exclusive_suffix: count(Side::Suffix),
             exclusive_weight: 1000.0,
             level_cuts: vec![],
+            catalysts: (self.catalyst_uses(data, class)?.into_iter())
+                .map(|c| c.1)
+                .collect(),
+            max_quality: self.max_quality(class)?,
         };
         let special = |t: &TargetMod| pool.groups[t.group].source != Source::Normal;
         let clash = |t: &TargetMod| {
@@ -738,7 +902,8 @@ impl Problem {
                     .any(|o| special(o) && g.shares_family(&pool.groups[o.group].families))
         };
         twins.retain(|set| !set.iter().any(|&i| clash(&targets[i])));
-        let mut model = Model::new(pool, self.ilvl, targets, options);
+        let breach: Vec<usize> = self.breach(data, class)?.iter().map(|e| e.group).collect();
+        let mut model = Model::with_essences(pool, self.ilvl, targets, options, &breach);
         if self.methods.desecration {
             model = model.with_exclusive_families(&exclusives)?;
         }
@@ -757,13 +922,25 @@ impl Problem {
 
     /// Are the two targets the same up to their name, e.g. fire and cold resistance? Tier levels may
     /// differ by up to 2 (fire 48, cold 50), which is a tiny approximation (0.5% on the boots).
-    fn interchangeable(&self, pool: &ModPool, a: &TargetMod, b: &TargetMod) -> bool {
+    fn interchangeable(
+        &self,
+        class: &ItemClass,
+        pool: &ModPool,
+        a: &TargetMod,
+        b: &TargetMod,
+    ) -> bool {
         let (ta, tb) = (&pool.groups[a.group].tiers, &pool.groups[b.group].tiers);
+        let catalysts = self.catalysts(class);
+        let enhanced = |t: &Tier| -> Vec<bool> {
+            let tags = catalysts.iter().map(|c| t.tags.contains(&c.tag));
+            tags.collect()
+        };
         a.group == b.group
             || ta.len() == tb.len()
                 && ta.iter().zip(tb).all(|(x, y)| {
                     x.weight == y.weight
                         && x.level.abs_diff(y.level) <= 2
+                        && enhanced(x) == enhanced(y)
                         && (x.level >= a.min_level) == (y.level >= b.min_level)
                         && (x.level <= self.ilvl) == (y.level <= self.ilvl)
                 })
@@ -782,6 +959,7 @@ impl Problem {
         };
         let f = |lvl| LevelFilter::min(lvl, false);
         let sides = [None, Some(Side::Prefix), Some(Side::Suffix)];
+        let catalysts = self.catalyst_uses(data, class)?;
         // The omen for a side, or nothing.
         let omen = |side: Option<Side>, kind: &str| -> Vec<String> {
             side.iter()
@@ -817,26 +995,38 @@ impl Problem {
             for side in sides {
                 let ex = format!("{pre}Exalted Orb");
                 let o = omen(side, "Exaltation");
-                r.add_omens(
-                    &format!("{pre}Exalt"),
-                    Op::Exalt {
-                        filter: f(r_lvl),
-                        side,
-                        count: 1,
-                    },
-                    vec![ex.clone()],
-                    o.clone(),
-                )?;
-                r.add_omens(
-                    &format!("{pre}Exalt"),
-                    Op::Exalt {
-                        filter: f(r_lvl),
-                        side,
-                        count: 2,
-                    },
-                    vec![ex.clone(), ex],
-                    [s("Omen of Greater Exaltation"), o].concat(),
-                )?;
+                for catalyst in std::iter::once(None).chain((0..catalysts.len()).map(Some)) {
+                    // The omen uses up all quality, so each time costs a full set of catalysts.
+                    let name = catalyst.map_or("Exalt".into(), |c| {
+                        format!("Exalt + {}% {}", catalysts[c].1.quality, catalysts[c].0)
+                    });
+                    let quality = catalyst.map_or(vec![], |c| {
+                        // 1% each.
+                        vec![catalysts[c].0.clone(); catalysts[c].1.quality as usize]
+                    });
+                    let o = [
+                        catalyst.map_or(vec![], |_| s("Omen of Catalysing Exaltation")),
+                        o.clone(),
+                    ]
+                    .concat();
+                    for count in [1, 2] {
+                        let greater = if count == 2 {
+                            s("Omen of Greater Exaltation")
+                        } else {
+                            vec![]
+                        };
+                        r.add_omens(
+                            &format!("{pre}{name}"),
+                            Op::Exalt {
+                                filter: f(r_lvl).with_catalyst(catalyst),
+                                side,
+                                count: count as u8,
+                            },
+                            [vec![ex.clone(); count], quality.clone()].concat(),
+                            [greater, o.clone()].concat(),
+                        )?;
+                    }
+                }
                 r.add_omens(
                     &format!("{pre}Chaos"),
                     Op::Chaos {
@@ -883,7 +1073,9 @@ impl Problem {
         if self.methods.essences {
             let chosen = self.essences(data, tuning)?;
             crafted += self.crafted_sources(class, &chosen)?;
-            for e in chosen {
+            let breach = self.breach(data, class)?.cloned();
+            crafted += usize::from(breach.is_some());
+            for e in chosen.into_iter().chain(breach) {
                 let level = class.pool.groups[e.group].tiers[e.tier].level;
                 if e.perfect {
                     for side in sides {
@@ -1365,7 +1557,7 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
             filter,
             side: None,
             count: 1,
-        } if filter.min_level == 0 => "exalt",
+        } if filter.min_level == 0 && filter.catalyst.is_none() => "exalt",
         Op::Essence { group, .. } if model.pool.groups[group].source == Source::Essence => {
             "essence"
         }

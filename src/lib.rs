@@ -48,6 +48,8 @@ mod tests {
                 exclusive_suffix: [1, 0, 0],
                 exclusive_weight: 1000.0,
                 level_cuts: vec![],
+                catalysts: vec![],
+                max_quality: 20,
             },
         )
     }
@@ -254,6 +256,8 @@ mod tests {
             exclusive_suffix: [0; 3],
             exclusive_weight: 1000.0,
             level_cuts: vec![],
+            catalysts: vec![],
+            max_quality: 20,
         };
         let m = Model::new(
             pool,
@@ -292,6 +296,8 @@ mod tests {
             exclusive_suffix: [1, 0, 0],
             exclusive_weight: 1000.0,
             level_cuts: vec![2, 50],
+            catalysts: vec![],
+            max_quality: 20,
         };
         Model::new(
             pool,

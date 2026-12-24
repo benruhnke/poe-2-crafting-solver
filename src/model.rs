@@ -15,31 +15,41 @@
 //! `ModelOptions::lump_suffix_junk` merges all suffix junk classes into one class with averaged
 //! weights: an *approximate* lumping that makes the state space much smaller.
 
-use crate::data::{Exclusive, ModPool, Side, Source};
+use crate::data::{Exclusive, Group, ModPool, Side, Source, Tier};
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Minimum modifier level imposed by Greater/Perfect currency, bones and the Abyssal Mark.
+/// Which modifiers can be drawn, and which are more likely: the minimum modifier level imposed by
+/// Greater/Perfect currency, bones and the Abyssal Mark, and the catalyst quality that an Omen of
+/// Catalysing Exaltation uses up.
 #[derive(Clone, Copy, Debug)]
 pub struct LevelFilter {
     pub min_level: u32,
     /// If true, a group's best tier (at this item level) is allowed even when it is below
     /// `min_level`. True for desecration reveals (wiki), false for Greater/Perfect orbs (Ben).
     pub top_tier_exempt: bool,
+    /// Index into `ModelOptions::catalysts`.
+    pub catalyst: Option<usize>,
 }
 
 impl LevelFilter {
     pub const NONE: LevelFilter = LevelFilter {
         min_level: 0,
         top_tier_exempt: false,
+        catalyst: None,
     };
     pub fn min(min_level: u32, top_tier_exempt: bool) -> Self {
         LevelFilter {
             min_level,
             top_tier_exempt,
+            catalyst: None,
         }
+    }
+    /// The same with the weights of `ModelOptions::catalysts[catalyst]`.
+    pub fn with_catalyst(self, catalyst: Option<usize>) -> Self {
+        LevelFilter { catalyst, ..self }
     }
 }
 
@@ -284,6 +294,30 @@ pub struct ModelOptions {
     /// Empty = levels not tracked. Mods in the same bucket count as tied (approximation unless
     /// every distinct tier level is a cut).
     pub level_cuts: Vec<u32>,
+    /// Catalyst qualities that an Omen of Catalysing Exaltation can use up.
+    pub catalysts: Vec<Catalyst>,
+    /// Maximum quality of the base item in percent.
+    pub max_quality: u32,
+}
+
+/// Catalyst quality on an item, together with the Omen of Catalysing Exaltation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Catalyst {
+    /// Mods with this tag become more likely.
+    pub tag: String,
+    /// Quality in percent. The item's maximum has to allow it.
+    pub quality: u32,
+    /// Factor on their weights.
+    pub factor: f64,
+}
+
+/// No item can have more quality than this, in percent.
+pub const QUALITY_CAP: u32 = 50;
+
+impl Catalyst {
+    fn enhances(&self, t: &Tier) -> bool {
+        t.tags.contains(&self.tag)
+    }
 }
 
 /// Expected remaining cost of a state, if known.
@@ -320,13 +354,15 @@ pub struct Model {
 
 /// Minimum levels of all implemented currencies and bones; the Abyssal Mark adds one per item level.
 const FILTER_LEVELS: [u32; 6] = [0, 35, 40, 44, 50, 70];
+/// Number of level filters: each level, and the Mark's, with and without the exemption.
+const N_FILTERS: usize = 2 * (FILTER_LEVELS.len() + 1);
 
-/// Desecration-only mods of one side that share a family with a regular group (of either side), so
-/// that the two exclude each other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Desecration-only mods of one side that share a family with the same regular groups (of either
+/// side), so that they exclude each other.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FamilyClash {
-    /// Regular group.
-    pub group: usize,
+    /// Regular groups; several for a mod like "Strength and Dexterity".
+    pub groups: Vec<usize>,
     /// Side of the desecration-only mods.
     pub side: Side,
     /// Their number per Lich.
@@ -351,7 +387,8 @@ impl Model {
 
     /// Like `new`, for models that use essences for non-target mods. Each group in
     /// `essence_groups` gets a junk class of its own (also with junk lumping), so that the state
-    /// shows whether the essence's mod is already on the item. Target groups may be listed too.
+    /// shows whether the essence's mod is already on the item. Target groups may be listed too, and
+    /// groups that only an essence gives.
     pub fn with_essences(
         pool: ModPool,
         ilvl: u32,
@@ -361,7 +398,7 @@ impl Model {
     ) -> Self {
         let mut classes: Vec<JunkClass> = Vec::new();
         // Key per class; None = class of a single essence group, never shared.
-        let mut sigs: Vec<Option<(Side, Vec<(u32, u64)>)>> = Vec::new();
+        let mut sigs: Vec<Option<(Side, Vec<(u32, u64, Vec<bool>)>)>> = Vec::new();
         let mut slot_of_group = Vec::with_capacity(pool.groups.len());
         let is_target = |g: usize| targets.iter().any(|t| t.group == g);
         let special_target = |g: usize| pool.groups[g].source != Source::Normal && is_target(g);
@@ -384,18 +421,27 @@ impl Model {
                 slot_of_group.push(Slot::Target(ti));
                 continue;
             }
-            let sig: Vec<(u32, u64)> = g
+            // Catalysts that enhance the tier.
+            let enhanced = |t: &Tier| -> Vec<bool> {
+                options.catalysts.iter().map(|c| c.enhances(t)).collect()
+            };
+            let sig: Vec<(u32, u64, Vec<bool>)> = g
                 .tiers
                 .iter()
                 .filter(|t| t.level <= ilvl)
-                .map(|t| (t.level, t.weight.to_bits()))
+                .map(|t| (t.level, t.weight.to_bits(), enhanced(t)))
                 .collect();
-            if sig.is_empty() || g.source != Source::Normal {
+            let used = g.source == Source::Normal || essence_groups.contains(&gi);
+            if sig.is_empty() || !used {
                 // Cannot roll at this item level, or an unwanted special mod; never appears.
                 slot_of_group.push(Slot::Class(usize::MAX));
                 continue;
             }
-            // With suffix lumping, every suffix junk group gets the same key.
+            // With suffix lumping, every suffix junk group that the same catalysts enhance gets
+            // the same key.
+            let any_tier = (0..options.catalysts.len())
+                .map(|c| sig.iter().any(|t| t.2[c]))
+                .collect();
             let lump = match g.side {
                 Side::Suffix => options.lump_suffix_junk,
                 Side::Prefix => options.lump_prefix_junk,
@@ -403,7 +449,7 @@ impl Model {
             let key = if essence_groups.contains(&gi) || conflicts.iter().any(|c| c.0 == gi) {
                 None
             } else if lump {
-                Some((g.side, Vec::new()))
+                Some((g.side, vec![(0, 0, any_tier)]))
             } else {
                 Some((g.side, sig))
             };
@@ -444,7 +490,7 @@ impl Model {
             slot_of_group,
             free_weights: Vec::new(),
         };
-        let filters: Vec<LevelFilter> = (0..=2 * FILTER_LEVELS.len() + 1)
+        let filters: Vec<LevelFilter> = (0..(1 + m.options.catalysts.len()) * N_FILTERS)
             .map(|k| m.filter_at(k))
             .collect();
         m.free_weights = (0..m.classes.len())
@@ -473,6 +519,7 @@ impl Model {
     }
 
     fn filter_at(&self, k: usize) -> LevelFilter {
+        let (catalyst, k) = ((k / N_FILTERS).checked_sub(1), k % N_FILTERS);
         LevelFilter::min(
             FILTER_LEVELS
                 .get(k / 2)
@@ -480,6 +527,7 @@ impl Model {
                 .unwrap_or_else(|| self.mark_min_level()),
             k % 2 == 1,
         )
+        .with_catalyst(catalyst)
     }
 
     fn filter_index(&self, f: LevelFilter) -> Option<usize> {
@@ -487,7 +535,8 @@ impl Model {
             .iter()
             .position(|&l| l == f.min_level)
             .or((f.min_level == self.mark_min_level()).then_some(FILTER_LEVELS.len()))?;
-        Some(2 * k + usize::from(f.top_tier_exempt))
+        let catalyst = f.catalyst.map_or(0, |c| c + 1);
+        Some(catalyst * N_FILTERS + 2 * k + usize::from(f.top_tier_exempt))
     }
 
     /// Replace the default "all targets" goal, e.g. by "any 2 of 3".
@@ -522,10 +571,13 @@ impl Model {
     pub fn with_interchangeable(mut self, set: Vec<usize>) -> Result<Self, String> {
         let sig = |i: usize| {
             let t = &self.targets[i];
-            let tiers: Vec<(usize, u64)> = self.pool.groups[t.group]
+            let tiers: Vec<(usize, u64, Vec<bool>)> = self.pool.groups[t.group]
                 .tiers
                 .iter()
-                .map(|x| (self.bucket(x.level), x.weight.to_bits()))
+                .map(|x| {
+                    let enhanced = self.options.catalysts.iter().map(|c| c.enhances(x));
+                    (self.bucket(x.level), x.weight.to_bits(), enhanced.collect())
+                })
                 .collect();
             // Weight that survives each level filter in use (Mark, bone, orbs).
             let w: Vec<u64> = [0, (self.ilvl * 2).div_ceil(5), 35, 40, 44, 50, 70]
@@ -555,9 +607,8 @@ impl Model {
             return Err("a target from outside the normal pool, or in a family with one, is not interchangeable".into());
         }
         if set.iter().any(|&i| {
-            self.clashes
-                .iter()
-                .any(|c| c.group == self.targets[i].group)
+            let group = self.targets[i].group;
+            self.clashes.iter().any(|c| c.groups.contains(&group))
         }) {
             return Err(
                 "a target that shares a family with a desecration-only mod is not interchangeable"
@@ -606,22 +657,15 @@ impl Model {
             let hits: Vec<usize> = (0..self.pool.groups.len())
                 .filter(|&g| self.pool.groups[g].shares_family(&e.families) && exists(g))
                 .collect();
-            let group = match hits[..] {
-                [] => continue,
-                [g] => g,
-                _ => {
-                    return Err(format!(
-                        "{:?} clashes with several regular groups (not supported)",
-                        e.families
-                    ));
-                }
-            };
+            if hits.is_empty() {
+                continue;
+            }
             let k = clashes
                 .iter()
-                .position(|c| c.group == group && c.side == e.side)
+                .position(|c| c.groups == hits && c.side == e.side)
                 .unwrap_or_else(|| {
                     clashes.push(FamilyClash {
-                        group,
+                        groups: hits,
                         side: e.side,
                         per_lich: [0; 3],
                     });
@@ -636,7 +680,7 @@ impl Model {
             .filter(|c| c.groups.len() == 1)
             .map(|c| c.groups[0])
             .collect();
-        own.extend(clashes.iter().map(|c| c.group));
+        own.extend(clashes.iter().flat_map(|c| &c.groups));
         let m = Self::with_essences(self.pool, self.ilvl, self.targets, self.options, &own);
         Ok(Model {
             classes: m.classes,
@@ -660,9 +704,22 @@ impl Model {
         }
     }
 
-    /// Is the regular group of a clash on the item?
+    /// Highest quality the item can have, in percent.
+    pub fn max_quality(&self, s: &State) -> u32 {
+        let bonus = |(g, x): (usize, &Group)| {
+            if x.max_quality > 0 && self.group_present(s, g) {
+                x.max_quality
+            } else {
+                0
+            }
+        };
+        let raised: u32 = self.pool.groups.iter().enumerate().map(bonus).sum();
+        (self.options.max_quality + raised).min(QUALITY_CAP)
+    }
+
+    /// Is a regular group of a clash on the item?
     fn clash_present(&self, s: &State, c: &FamilyClash) -> bool {
-        self.group_present(s, c.group)
+        c.groups.iter().any(|&g| self.group_present(s, g))
     }
 
     /// Groups that can't be added because the item has another mod of their family. Such a group
@@ -670,7 +727,7 @@ impl Model {
     fn blocked_groups(&self, s: &State) -> SmallVec<[usize; 4]> {
         let mut out = SmallVec::new();
         if let Abyss::ExclusiveFamily(_, k) = self.abyss(s) {
-            out.push(self.clashes[k].group);
+            out.extend_from_slice(&self.clashes[k].groups);
         }
         for (g, others) in &self.conflicts {
             if others.iter().any(|&o| self.group_present(s, o)) {
@@ -922,8 +979,8 @@ impl Model {
             }
             let key = (t.level >= min_level, self.bucket(t.level));
             match out.iter_mut().find(|x| (x.0, x.1) == key) {
-                Some(x) => x.2 += t.weight,
-                None => out.push((key.0, key.1, t.weight)),
+                Some(x) => x.2 += self.tier_weight(t, f),
+                None => out.push((key.0, key.1, self.tier_weight(t, f))),
             }
         }
         out
@@ -935,7 +992,7 @@ impl Model {
         for &gi in &self.classes[ci].groups {
             for (ti, t) in self.pool.groups[gi].tiers.iter().enumerate() {
                 if self.tier_allowed(gi, ti, f) {
-                    v[self.bucket(t.level)] += t.weight;
+                    v[self.bucket(t.level)] += self.tier_weight(t, f);
                 }
             }
         }
@@ -1215,6 +1272,14 @@ impl Model {
         false
     }
 
+    /// Weight of a tier, with the catalyst's factor if there is one.
+    pub fn tier_weight(&self, t: &Tier, f: LevelFilter) -> f64 {
+        match f.catalyst.map(|c| &self.options.catalysts[c]) {
+            Some(c) if c.enhances(t) => t.weight * c.factor,
+            _ => t.weight,
+        }
+    }
+
     /// Filtered weight of a group, split by tier level threshold: (>= threshold, < threshold).
     fn split_weight(&self, group: usize, f: LevelFilter, threshold: u32) -> (f64, f64) {
         let mut hi = 0.0;
@@ -1224,9 +1289,9 @@ impl Model {
                 continue;
             }
             if t.level >= threshold {
-                hi += t.weight;
+                hi += self.tier_weight(t, f);
             } else {
-                lo += t.weight;
+                lo += self.tier_weight(t, f);
             }
         }
         (hi, lo)
@@ -1535,7 +1600,7 @@ impl Model {
                     .targets
                     .iter()
                     .enumerate()
-                    .any(|(i, t)| t.group == self.clashes[k].group && needed(i)) =>
+                    .any(|(i, t)| self.clashes[k].groups.contains(&t.group) && needed(i)) =>
             {
                 (1, 1.0)
             }
@@ -1780,6 +1845,19 @@ impl Model {
         merge(d)
     }
 
+    /// Fracture a mod that is on the item; `code` = target, or number of targets + junk class.
+    fn lock(&self, s: &mut State, code: usize) {
+        if s.locked.is_empty() {
+            s.locked = smallvec![0; self.targets.len() + self.classes.len()];
+            if s.frac != NO_FRACTURE {
+                s.locked[s.frac as usize - 1] = 1;
+                s.frac = NO_FRACTURE;
+            }
+        }
+        s.locked[code] += 1;
+        self.normalize_locked(s);
+    }
+
     /// A single fractured mod is stored in `frac`, however it was fractured.
     fn normalize_locked(&self, s: &mut State) {
         if s.locked.iter().sum::<u8>() == 1 {
@@ -1907,6 +1985,12 @@ impl Model {
                     None => 2 * cap - self.total_mods(s),
                 };
                 if room < *count as usize {
+                    return None;
+                }
+                if filter
+                    .catalyst
+                    .is_some_and(|c| self.options.catalysts[c].quality > self.max_quality(s))
+                {
                     return None;
                 }
                 let first = self.add_dist(s, *filter, *side);
@@ -2087,30 +2171,46 @@ impl Model {
                 d
             }
             Op::PerfectEssence { group, level, side } => {
-                let Slot::Target(i) = self.slot_of_group[*group] else {
-                    return None;
-                };
+                let slot = self.slot_of_group[*group];
                 if s.rarity != Rarity::Rare
-                    || s.tgt[i] != ABSENT
+                    || matches!(slot, Slot::Class(usize::MAX))
+                    || self.group_present(s, *group)
                     || self.blocked_groups(s).contains(group)
                     || self.crafted_blocked(s)
                 {
                     return None;
                 }
-                let own = self.target_side(i);
+                let own = self.pool.groups[*group].side;
                 let full = self.count(s, own) >= cap;
                 if full && side.is_some_and(|x| x != own) {
                     return None;
                 }
+                let fractured = self.pool.groups[*group].max_quality > 0;
                 let mut d = self.remove_dist(s, if full { Some(own) } else { *side }, false);
                 for (n, _) in &mut d {
-                    n.tgt[i] = if *level >= self.targets[i].min_level {
-                        GOOD
-                    } else {
-                        BAD
+                    let code = match slot {
+                        Slot::Target(i) => {
+                            n.tgt[i] = if *level >= self.targets[i].min_level {
+                                GOOD
+                            } else {
+                                BAD
+                            };
+                            n.tgt_lvl[i] = self.bucket(*level) as u8;
+                            i
+                        }
+                        Slot::Class(ci) => {
+                            n.junk[ci] += 1;
+                            if !fractured {
+                                let h = self.hidx(own, self.bucket(*level));
+                                n.hist[h] += 1;
+                            }
+                            self.targets.len() + ci
+                        }
                     };
-                    n.tgt_lvl[i] = self.bucket(*level) as u8;
-                    self.set_crafted(n, 1 + i);
+                    self.set_crafted(n, 1 + code);
+                    if fractured {
+                        self.lock(n, code);
+                    }
                 }
                 d
             }
@@ -2340,7 +2440,7 @@ impl Model {
             Abyss::ExclusiveFamily(x, k) => parts.push(format!(
                 "desecration-only {} ({})",
                 Self::side_name(x),
-                self.pool.groups[self.clashes[k].group].name
+                self.pool.groups[self.clashes[k].groups[0]].name
             )),
             Abyss::Mark(x) => parts.push(format!("Abyssal Mark {}", Self::side_name(x))),
         }

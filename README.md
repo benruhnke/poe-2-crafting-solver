@@ -30,9 +30,13 @@ cargo run --release --bin moddb -- --help
 
 `build` replaces `data/mods.sqlite` (or the file given with `--db`). The source files are not in this repository; the folder can be anywhere. It needs:
 
-- `<class>_mods_poe2db.tsv`: the normal pool.
-- `<class>_special_mods_poe2db.tsv`: optional, with desecrated, essence, perfect_essence and corrupted mods.
-- `item_classes.tsv`: the classes the app offers, with their bones and Forgemarks.
+- `item_classes.tsv`: all item classes, with their category, bones and Forgemarks, and whether the app offers them.
+- `coe.json`: the data export of Craft of Exile. It has the base items, and the modifiers of every class without files of its own.
+- `<class>_mods_poe2db.tsv` (normal pool) and `<class>_special_mods_poe2db.tsv` (desecrated, essence, perfect_essence and corrupted mods): optional, used instead of the export.
+- `desecrated_lich.tsv` and `extra_mods.tsv`: optional, fill gaps in the export.
+- `catalysts.tsv`: the modifier tag that each jewellery catalyst enhances.
+
+`moddb bases <class>` lists the base items. A base that crafts differently from what the solver assumes has the reason in the column `unsupported`.
 
 ## Tests
 

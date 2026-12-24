@@ -17,6 +17,7 @@ const ALL: Methods = Methods {
     forgemarks: true,
     fracturing: true,
     rune: false,
+    catalysts: true,
 };
 
 fn data() -> &'static GameData {
@@ -42,6 +43,7 @@ fn problem(class: &str, methods: Methods, lines: &[(usize, &[(&str, u32)])]) -> 
     Problem {
         class: class.into(),
         ilvl: 82,
+        base: None,
         base_price: 1.0,
         lines,
         methods,
@@ -163,15 +165,21 @@ fn problems() -> Vec<Problem> {
                 (1, &[("IncreasedLife", 38)]),
             ],
         ),
+        // Catalysts, and special mods that share a family with two normal ones.
+        problem(
+            "amulet",
+            ALL,
+            &[(1, &[("IncreasedLife", 33)]), (1, &[("Strength", 22)])],
+        ),
     ]
 }
 
 /// A bench whose model tells all mods apart, so that its odds can be compared exactly.
 fn exact_bench(p: &Problem) -> Bench {
-    let normal = if p.class == "boots_str" {
-        "MovementVelocity"
-    } else {
-        "IncreasedAttackSpeed"
+    let normal = match p.class.as_str() {
+        "boots_str" => "MovementVelocity",
+        "amulet" => "IncreasedLife",
+        _ => "IncreasedAttackSpeed",
     };
     let mut b = bench(&problem(
         &p.class,
@@ -181,6 +189,7 @@ fn exact_bench(p: &Problem) -> Bench {
             forgemarks: false,
             fracturing: false,
             rune: false,
+            catalysts: false,
         },
         &[(1, &[(normal, 1)])],
     ));
