@@ -5,7 +5,7 @@ use crate::style::{self, money, muted, number};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::side_name;
 use poe_calc::data::{Group, Side, Source};
-use poe_calc::model::Op;
+use poe_calc::model::{NORMAL_AFFIXES, Op};
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
     Detail, GameData, ItemClass, Line, Methods, NORMAL_QUALITY, Problem, Wanted, group_label,
@@ -284,6 +284,13 @@ impl TargetScreen {
             if b.max_quality != NORMAL_QUALITY {
                 facts.push(format!("Maximum quality {}%", b.max_quality));
             }
+            let [prefixes, suffixes] = b.max_affixes();
+            if [prefixes, suffixes] != NORMAL_AFFIXES {
+                let [p, s] = [prefixes, suffixes].map(|n| n.saturating_sub(2));
+                facts.push(format!(
+                    "Prefixes + suffixes: {p} + {s} when Magic, {prefixes} + {suffixes} when Rare"
+                ));
+            }
             if !facts.is_empty() {
                 muted(ui, facts.join("; "));
             }
@@ -315,6 +322,7 @@ impl TargetScreen {
             .iter()
             .flat_map(|l| l.mods.iter().map(|w| w.family.clone()))
             .collect();
+        let room = self.problem.max_affixes(class).unwrap_or(NORMAL_AFFIXES)[side as usize];
         let needed: usize = self
             .problem
             .lines
@@ -331,7 +339,7 @@ impl TargetScreen {
                     "Suffixes"
                 },
             );
-            muted(ui, format!("{needed} of 3 slots needed"));
+            muted(ui, format!("{needed} of {room} slots needed"));
         });
         let ilvl = self.problem.ilvl;
         let new_mod = |used: &[String]| -> Option<Wanted> {
@@ -358,7 +366,7 @@ impl TargetScreen {
                 if line.mods.len() > 1 {
                     ui.horizontal(|ui| {
                         ui.label("At least");
-                        let most = line.mods.len().min(3);
+                        let most = line.mods.len().min(room).max(1);
                         ui.add(
                             egui::DragValue::new(&mut line.count)
                                 .range(1..=most)
@@ -405,7 +413,7 @@ impl TargetScreen {
             self.problem.lines.remove(li);
         }
         ui.separator();
-        if needed < 3
+        if needed < room
             && ui
                 .horizontal(|ui| ui.button(format!("+ Add a {}", side_name(side))))
                 .inner
@@ -627,6 +635,10 @@ fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut O
                     let mut notes = vec![format!("level {}", b.level)];
                     if b.max_quality != NORMAL_QUALITY {
                         notes.push(format!("quality {}%", b.max_quality));
+                    }
+                    if b.max_affixes() != NORMAL_AFFIXES {
+                        let [prefixes, suffixes] = b.max_affixes();
+                        notes.push(format!("{prefixes} + {suffixes} affixes"));
                     }
                     if b.unsupported.is_some() {
                         notes.push("not supported".into());

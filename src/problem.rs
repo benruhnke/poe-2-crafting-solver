@@ -9,8 +9,8 @@ use crate::data::{
 };
 use crate::moddata::{BaseItem, CatalystInfo, ClassInfo, ModData};
 use crate::model::{
-    Action, Catalyst, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, Op, QUALITY_CAP,
-    Rarity, Requirement, State, TargetMod,
+    Action, Catalyst, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, NORMAL_AFFIXES, Op,
+    QUALITY_CAP, Rarity, Requirement, State, TargetMod,
 };
 use crate::prices::PriceSet;
 use crate::solve::{Control, Mdp, Policy};
@@ -438,12 +438,18 @@ impl Problem {
             .collect();
         prices.sort();
         prices.dedup();
-        // Of the base item only the maximum quality matters, and only with catalysts.
+        // Of the base item only the affix limits matter, and with catalysts the maximum quality.
         let quality = match self.max_quality(class)? {
             q if q != NORMAL_QUALITY && !self.catalysts(class).is_empty() => {
                 format!("maximum quality {q}\n")
             }
             _ => String::new(),
+        };
+        let [prefixes, suffixes] = self.max_affixes(class)?;
+        let affixes = if [prefixes, suffixes] != NORMAL_AFFIXES {
+            format!("affixes {prefixes} {suffixes}\n")
+        } else {
+            String::new()
         };
         // Solutions from before this limit was known are out of date.
         let limit = if self.methods.forgemarks
@@ -458,7 +464,7 @@ impl Problem {
         problem.base = None;
         let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
         Ok(format!(
-            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{limit}{}",
+            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{limit}{}",
             class.fingerprint,
             prices.join("\n")
         ))
@@ -547,14 +553,16 @@ impl Problem {
             }
             needed[class.pool.groups[first].side as usize] += l.count;
         }
-        for (n, side) in needed.iter().zip(["prefixes", "suffixes"]) {
-            if *n > 3 {
+        let max = self.max_affixes(class)?;
+        for (i, side) in ["prefixes", "suffixes"].into_iter().enumerate() {
+            if needed[i] > max[i] {
                 return Err(format!(
-                    "The target needs {n} {side}, but an item only has room for 3."
+                    "The target needs {} {side}, but the item only has room for {}.",
+                    needed[i], max[i]
                 ));
             }
         }
-        if !self.can_exist(class, 3, 6)? {
+        if !self.can_exist(class, 6, 6)? {
             return Err(
                 "Two of the wanted mods belong to one family, so they can't be on the same item."
                     .into(),
@@ -702,11 +710,23 @@ impl Problem {
 
     /// Maximum quality of the base item, in percent.
     pub fn max_quality(&self, class: &ItemClass) -> Result<u32, String> {
+        let base = self.base_item(class)?;
+        Ok(base.map_or(NORMAL_QUALITY, |b| b.max_quality))
+    }
+
+    /// Prefixes and suffixes a Rare item has room for.
+    pub fn max_affixes(&self, class: &ItemClass) -> Result<[usize; 2], String> {
+        let base = self.base_item(class)?;
+        Ok(base.map_or(NORMAL_AFFIXES, BaseItem::max_affixes))
+    }
+
+    /// The base item; `None` for any ordinary one.
+    fn base_item<'a>(&self, class: &'a ItemClass) -> Result<Option<&'a BaseItem>, String> {
         let Some(name) = &self.base else {
-            return Ok(NORMAL_QUALITY);
+            return Ok(None);
         };
         let base = class.bases.iter().find(|b| b.name == *name);
-        base.map(|b| b.max_quality)
+        base.map(Some)
             .ok_or_else(|| format!("{} has no base item '{name}'.", class.name))
     }
 
@@ -740,7 +760,7 @@ impl Problem {
             && !self.catalysts(class).is_empty()
             && self.max_quality(class)? < QUALITY_CAP
             && !wanted
-            && needed < Rarity::Rare.capacity()
+            && needed < self.max_affixes(class)?[g.side as usize]
             && self.can_exist(class, 1, 0)?
             && g.tiers[e.tier].level <= self.ilvl
             && data.prices.get(&e.currency).is_ok();
@@ -895,6 +915,7 @@ impl Problem {
                 .map(|c| c.1)
                 .collect(),
             max_quality: self.max_quality(class)?,
+            max_affixes: self.max_affixes(class)?,
         };
         let special = |t: &TargetMod| pool.groups[t.group].source != Source::Normal;
         let clash = |t: &TargetMod| {
@@ -1165,18 +1186,23 @@ impl Problem {
                 needed[class.pool.groups[class.pool.group_index(&l.mods[0].family)?].side
                     as usize] += l.count;
             }
+            let max = self.max_affixes(class)?;
             let mut marks = vec![(Marks::NONE, String::new())];
             for (item, min_level) in class.forgemarks.iter().zip([0, 35, 50]) {
                 if min_level == 0 && !self.takes_normal_forgemarks() {
                     continue;
                 }
-                marks.extend((1..=3).map(|count| (Marks { count, min_level }, item.clone())));
+                marks.extend(
+                    (1..=max[0].max(max[1]) as u8)
+                        .map(|count| (Marks { count, min_level }, item.clone())),
+                );
             }
             for (prefix, pi) in &marks {
                 for (suffix, si) in &marks {
-                    let hits = (prefix.count as usize + needed[0]).saturating_sub(3)
-                        + (suffix.count as usize + needed[1]).saturating_sub(3);
-                    if prefix.count + suffix.count == 0 || hits > 3 {
+                    let hits = (prefix.count as usize + needed[0]).saturating_sub(max[0])
+                        + (suffix.count as usize + needed[1]).saturating_sub(max[1]);
+                    let too_many = prefix.count as usize > max[0] || suffix.count as usize > max[1];
+                    if prefix.count + suffix.count == 0 || too_many || hits > 3 {
                         continue;
                     }
                     let parts: Vec<String> = [(prefix, pi, "prefix"), (suffix, si, "suffix")]
@@ -1508,14 +1534,16 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
                         }
                 })
         };
+        let room: usize = model.options.max_affixes.iter().sum();
         if model.is_dead(s) {
             return vec!["restart"];
         }
         match s.rarity {
-            Rarity::Normal => vec!["transmute"],
+            // On some bases a Magic item has no room for mods.
+            Rarity::Normal => vec!["transmute", "alchemy"],
             Rarity::Magic if missing(true) => vec!["essence", "regal"],
             Rarity::Magic => vec!["regal"],
-            Rarity::Rare if model.total_mods(s) < 6 => vec!["exalt", "restart"],
+            Rarity::Rare if model.total_mods(s) < room => vec!["exalt", "restart"],
             Rarity::Rare if missing(true) => vec![
                 "perfect essence",
                 "rune",
@@ -1529,6 +1557,7 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
     let kind = |op: &Op| match *op {
         Op::Restart => "restart",
         Op::Transmute(f) if f.min_level == 0 => "transmute",
+        Op::Alchemy => "alchemy",
         Op::Regal(f) if f.min_level == 0 => "regal",
         Op::Exalt {
             filter,

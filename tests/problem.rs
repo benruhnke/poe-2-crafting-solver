@@ -898,3 +898,65 @@ fn maximum_quality() {
     assert_eq!(cost("High", false), 8333.0);
     assert_eq!(cost("High", true), 7741.0);
 }
+
+/// Bases that allow more or fewer prefixes and suffixes.
+#[test]
+fn other_affix_limits() {
+    let d = data("");
+    let methods = Methods {
+        essences: true,
+        desecration: true,
+        forgemarks: true,
+        fracturing: true,
+        ..NONE
+    };
+    let ring = |base: Option<&str>, families: &[(&str, u32)]| Problem {
+        class: "ring".into(),
+        ilvl: 82,
+        base: base.map(String::from),
+        base_price: 1.0,
+        lines: families.iter().map(|&f| line(1, &[f])).collect(),
+        methods,
+        detail: Detail::Fast,
+    };
+    let life = ("IncreasedLife", 38);
+    let mana = ("IncreasedMana", 60);
+    let fire = ("FireResistance", 60);
+    let cold = ("ColdResistance", 60);
+    let cost = |base, families: &[(&str, u32)]| {
+        let s = solve(&d, &ring(base, families), Arc::new(Control::default())).unwrap();
+        s.cost()
+    };
+    // More room on the wanted side makes the item cheaper, less room dearer.
+    let prefixes = [life, mana];
+    let [gloam, normal, penumbra] =
+        [Some("Gloam Ring"), None, Some("Penumbra Ring")].map(|b| cost(b, &prefixes));
+    println!("two prefixes: {gloam:.1} {normal:.1} {penumbra:.1}");
+    assert!(gloam > normal && normal > penumbra);
+    // No room for a mod on a Magic item: the plan starts with an Orb of Alchemy.
+    let amulet = |base: Option<&str>| Problem {
+        class: "amulet".into(),
+        ..ring(base, &[life, fire])
+    };
+    let s = solve(
+        &d,
+        &amulet(Some("Distorted Amulet")),
+        Arc::new(Control::default()),
+    )
+    .unwrap();
+    let first = s.mdp.choices[s.mdp.start][s.policy[s.mdp.start]].action;
+    assert_eq!(s.recipes[first].action.name, "Alchemy");
+
+    // The limits belong to the target check and the key.
+    let check = |base, families: &[(&str, u32)]| ring(base, families).check(&d);
+    assert!(check(None, &[fire, cold]).is_ok());
+    let e = check(Some("Penumbra Ring"), &[fire, cold]).unwrap_err();
+    assert_eq!(
+        e,
+        "The target needs 2 suffixes, but the item only has room for 1."
+    );
+    let key = |base| ring(base, &prefixes).key(&d).unwrap();
+    assert_eq!(key(None), key(Some("Iron Ring")));
+    assert_ne!(key(None), key(Some("Penumbra Ring")));
+    assert_ne!(key(Some("Dusk Ring")), key(Some("Penumbra Ring")));
+}

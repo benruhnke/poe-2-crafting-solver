@@ -39,6 +39,12 @@ pub struct BaseItem {
     pub unsupported: Option<String>,
 }
 
+impl BaseItem {
+    pub fn max_affixes(&self) -> [usize; 2] {
+        [self.max_prefixes, self.max_suffixes].map(|n| n as usize)
+    }
+}
+
 /// A catalyst for rings and amulets.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CatalystInfo {

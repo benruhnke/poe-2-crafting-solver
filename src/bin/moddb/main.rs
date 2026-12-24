@@ -619,8 +619,8 @@ mod tests {
         assert_eq!(limits("Iron Ring"), (20, (3, 3), false));
         assert_eq!(limits("Breach Ring"), (40, (3, 3), false));
         assert_eq!(limits("Refined Breach Ring"), (45, (3, 3), false));
-        assert_eq!(limits("Penumbra Ring"), (20, (5, 1), true));
-        assert_eq!(limits("Tenebrous Ring"), (20, (1, 5), true));
+        assert_eq!(limits("Penumbra Ring"), (20, (5, 1), false));
+        assert_eq!(limits("Tenebrous Ring"), (20, (1, 5), false));
     }
 
     /// Flesh Catalysts enhance both life prefixes of amulets. Spirit has no tag, so no catalyst does.

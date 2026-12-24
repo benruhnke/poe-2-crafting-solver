@@ -285,11 +285,7 @@ impl CraftScreen {
             .map_or(Vec::new(), |p| p.answers.picked.clone());
         let mut clicked = None;
         for side in [Side::Prefix, Side::Suffix] {
-            let cap = match item.rarity {
-                ItemRarity::Normal => 0,
-                ItemRarity::Magic => 1,
-                ItemRarity::Rare => 3,
-            };
+            let cap = self.bench.capacity(item.rarity, side);
             let here: Vec<usize> = (0..item.mods.len())
                 .filter(|&i| self.bench.side(item.mods[i].kind) == side)
                 .collect();
@@ -871,25 +867,27 @@ impl CraftScreen {
         mod_rows(ui, b, self.divine, "all mods", options.iter(), &mut chosen);
         item.mods.extend(chosen);
         // The rarity the mods need at least.
-        let most = b.count(item, Side::Prefix).max(b.count(item, Side::Suffix));
-        if most > 1 {
-            item.rarity = ItemRarity::Rare;
-        } else if most == 1 && item.rarity == ItemRarity::Normal {
-            item.rarity = ItemRarity::Magic;
+        let fits = |r| {
+            [Side::Prefix, Side::Suffix]
+                .iter()
+                .all(|&s| b.count(item, s) <= b.capacity(r, s))
+        };
+        if !fits(item.rarity) {
+            item.rarity = if fits(ItemRarity::Magic) {
+                ItemRarity::Magic
+            } else {
+                ItemRarity::Rare
+            };
         }
     }
 
     /// Why an item can't exist, as far as the solver cares.
     fn item_problem(&self, it: &Item) -> Option<String> {
-        let cap = match it.rarity {
-            ItemRarity::Normal => 0,
-            ItemRarity::Magic => 1,
-            ItemRarity::Rare => 3,
-        };
         for side in [Side::Prefix, Side::Suffix] {
+            let cap = self.bench.capacity(it.rarity, side);
             if self.bench.count(it, side) > cap {
                 return Some(format!(
-                    "A {:?} item has room for {cap} {}.",
+                    "This {:?} item has room for {cap} {}.",
                     it.rarity,
                     if side == Side::Prefix {
                         "prefixes"

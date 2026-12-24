@@ -7,8 +7,8 @@
 use poe_calc::data::{ModPool, ModRow, Prices, Side, exclusives_from_rows};
 use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::{
-    ABSENT, Action, BAD, GOOD, LevelFilter, Marks, Model, ModelOptions, NO_FRACTURE, Op, Rarity,
-    State, TargetMod,
+    ABSENT, Action, BAD, GOOD, LevelFilter, Marks, Model, ModelOptions, NO_FRACTURE,
+    NORMAL_AFFIXES, Op, Rarity, State, TargetMod,
 };
 use poe_calc::solve::{Choice, Mdp};
 use std::collections::BTreeMap;
@@ -396,6 +396,7 @@ fn main() -> Result<(), String> {
             },
             catalysts: vec![],
             max_quality: 20,
+            max_affixes: NORMAL_AFFIXES,
         };
         let mut model = Model::new(pool.clone(), 82, targets, options);
         if sc.desecrate {
@@ -1135,6 +1136,7 @@ mod tests {
             level_cuts: LEVEL_CUTS.to_vec(),
             catalysts: vec![],
             max_quality: 20,
+            max_affixes: NORMAL_AFFIXES,
         };
         let model = Model::new(
             pool,

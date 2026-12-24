@@ -75,7 +75,11 @@ fn build_finds_every_reachable_state_once() {
         assert_eq!(mdp.index[s], si);
         assert_eq!(mdp.terminal[si], m.is_success(s));
         for side in [Side::Prefix, Side::Suffix] {
-            assert!(m.count(s, side) <= s.rarity.capacity(), "{}", m.describe(s));
+            assert!(
+                m.count(s, side) <= m.capacity(s.rarity, side),
+                "{}",
+                m.describe(s)
+            );
         }
         if mdp.terminal[si] {
             continue;

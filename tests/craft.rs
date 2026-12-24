@@ -169,6 +169,19 @@ fn problems() -> Vec<Problem> {
             ALL,
             &[(1, &[("IncreasedLife", 33)]), (1, &[("Strength", 22)])],
         ),
+        // Room for 5 prefixes and 1 suffix; for 2 and 2, and for none on a Magic item.
+        Problem {
+            base: Some("Penumbra Ring".into()),
+            ..problem(
+                "ring",
+                ALL,
+                &[(1, &[("IncreasedLife", 38)]), (1, &[("IncreasedMana", 60)])],
+            )
+        },
+        Problem {
+            base: Some("Distorted Amulet".into()),
+            ..problem("amulet", ALL, &[(1, &[("IncreasedLife", 33)])])
+        },
     ]
 }
 
@@ -176,7 +189,7 @@ fn problems() -> Vec<Problem> {
 fn exact_bench(p: &Problem) -> Bench {
     let normal = match p.class.as_str() {
         "boots_str" => "MovementVelocity",
-        "amulet" => "IncreasedLife",
+        "amulet" | "ring" => "IncreasedLife",
         _ => "IncreasedAttackSpeed",
     };
     let mut b = bench(&problem(
@@ -341,8 +354,15 @@ fn concrete_results_match_the_modeler() {
                         it = next;
                     }
                 }
+                // Without room for mods, no action uses a Magic item.
+                let magic = |side| b.capacity(ItemRarity::Magic, side);
+                let least = if magic(Side::Prefix) + magic(Side::Suffix) > 0 {
+                    9
+                } else {
+                    7
+                };
                 assert!(
-                    compared.len() >= 9,
+                    compared.len() >= least,
                     "{}: only {} kinds of actions compared",
                     p.class,
                     compared.len()
@@ -736,4 +756,31 @@ fn magic_starts_break_even_at_their_price() {
             check(&[(state(vec![a, speed]), 1.0)], pair.unwrap().price);
         }
     }
+}
+
+/// How many mods a Magic item has room for depends on the base.
+#[test]
+fn magic_starts_fit_the_base() {
+    let lines: [(usize, &[(&str, u32)]); 3] = [
+        (1, &[("IncreasedLife", 38)]),
+        (1, &[("IncreasedMana", 60)]),
+        (1, &[("FireResistance", 48)]),
+    ];
+    let starts = |base: &str| {
+        let p = Problem {
+            base: Some(base.into()),
+            ..problem("ring", ALL, &lines)
+        };
+        let mut mods: Vec<usize> = bench(&p)
+            .magic_starts()
+            .iter()
+            .map(|s| s.mods.len())
+            .collect();
+        mods.sort_unstable();
+        mods
+    };
+    // Life, Mana, fire; Life or Mana with fire.
+    assert_eq!(starts("Iron Ring"), [1, 1, 1, 2, 2]);
+    // Three prefixes, no suffix.
+    assert_eq!(starts("Penumbra Ring"), [1, 1, 2]);
 }

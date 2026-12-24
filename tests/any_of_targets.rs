@@ -40,6 +40,7 @@ fn model(symmetric: bool) -> Model {
         level_cuts: vec![],
         catalysts: vec![],
         max_quality: 20,
+        max_affixes: NORMAL_AFFIXES,
     };
     let m = Model::new(pool, 82, targets, options)
         .with_requirements(vec![
@@ -123,6 +124,7 @@ fn bad_requirements_are_rejected() {
             level_cuts: vec![],
             catalysts: vec![],
             max_quality: 20,
+            max_affixes: NORMAL_AFFIXES,
         };
         Model::new(pool, 82, targets, options).with_requirements(reqs)
     };

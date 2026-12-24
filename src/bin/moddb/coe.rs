@@ -412,7 +412,6 @@ fn base_item(name: &str, level: u32, implicits: Vec<String>, known_weights: bool
         max_suffixes: 3,
         unsupported: None,
     };
-    let mut slots = Vec::new();
     for text in &item.implicits {
         let Some((number, what)) = text.split_once(' ') else {
             continue;
@@ -429,20 +428,9 @@ fn base_item(name: &str, level: u32, implicits: Vec<String>, known_weights: bool
         };
         if let Ok(change) = number.parse::<i32>() {
             *limit = limit.saturating_add_signed(change);
-            slots.push(text.clone());
         }
     }
-    let mut problems = Vec::new();
-    if !slots.is_empty() {
-        problems.push(format!(
-            "{}. The solver assumes 3 prefixes and 3 suffixes.",
-            slots.join(", ")
-        ));
-    }
-    if !known_weights {
-        problems.push(UNKNOWN_WEIGHTS.to_string());
-    }
-    item.unsupported = (!problems.is_empty()).then(|| problems.join(" "));
+    item.unsupported = (!known_weights).then(|| UNKNOWN_WEIGHTS.to_string());
     item
 }
 
@@ -529,7 +517,6 @@ mod tests {
         assert_eq!(limits(&bases[0]), (20, 3, 3));
         assert_eq!(bases[0].unsupported, None);
         assert_eq!(limits(&bases[2]), (20, 5, 2));
-        assert!(bases[2].unsupported.is_some());
         assert_eq!(limits(&bases[3]), (40, 3, 3));
         assert_eq!(bases[3].implicits, ["+20% to Maximum Quality", "5% less"]);
         assert_eq!(bases[3].unsupported, None);

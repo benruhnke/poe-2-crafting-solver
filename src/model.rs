@@ -77,16 +77,8 @@ pub enum Rarity {
     Rare,
 }
 
-impl Rarity {
-    /// Affix slots per side.
-    pub fn capacity(self) -> usize {
-        match self {
-            Rarity::Normal => 0,
-            Rarity::Magic => 1,
-            Rarity::Rare => 3,
-        }
-    }
-}
+/// Prefixes and suffixes a Rare item has room for, unless its base changes that.
+pub const NORMAL_AFFIXES: [usize; 2] = [3, 3];
 
 /// Short list of small numbers, stored inline: states are copied millions of times.
 pub type Counts = SmallVec<[u8; 24]>;
@@ -295,6 +287,9 @@ pub struct ModelOptions {
     pub catalysts: Vec<Catalyst>,
     /// Maximum quality of the base item in percent.
     pub max_quality: u32,
+    /// Prefixes and suffixes a Rare item of this base has room for: `NORMAL_AFFIXES`, or more or
+    /// less if the base says so.
+    pub max_affixes: [usize; 2],
 }
 
 /// Catalyst quality on an item, together with the Omen of Catalysing Exaltation.
@@ -346,7 +341,7 @@ pub struct Model {
     pick_values: Option<PickValues>,
     slot_of_group: Vec<Slot>,
     /// `compute_free_weight` for the level filters in use: [class][filter][number present].
-    free_weights: Vec<Vec<[f64; 4]>>,
+    free_weights: Vec<Vec<[f64; 6]>>,
 }
 
 /// Minimum levels of all implemented currencies and bones; the Abyssal Mark adds one per item level.
@@ -496,7 +491,7 @@ impl Model {
                 filters
                     .iter()
                     .map(|&f| {
-                        [0, 1, 2, 3].map(|k| {
+                        [0, 1, 2, 3, 4, 5].map(|k| {
                             if k <= most {
                                 m.compute_free_weight(ci, f, k)
                             } else {
@@ -1162,6 +1157,23 @@ impl Model {
     }
 
     /// Does the item have any fractured mod? Then it can be neither fractured nor Forgemarked.
+    /// Affix slots on a side. What the base adds or takes away applies to the limit of each rarity:
+    /// with +2 prefixes and -2 suffixes, a Magic item has 3 and 0, a Rare one 5 and 1.
+    pub fn capacity(&self, rarity: Rarity, side: Side) -> usize {
+        let rare = self.options.max_affixes[side as usize];
+        match rarity {
+            Rarity::Normal => 0,
+            Rarity::Magic => (1 + rare).saturating_sub(NORMAL_AFFIXES[side as usize]),
+            Rarity::Rare => rare,
+        }
+    }
+
+    /// Free affix slots on a side.
+    fn room(&self, s: &State, side: Side) -> usize {
+        self.capacity(s.rarity, side)
+            .saturating_sub(self.count(s, side))
+    }
+
     pub fn has_fracture(&self, s: &State) -> bool {
         s.frac != NO_FRACTURE || !s.locked.is_empty()
     }
@@ -1188,7 +1200,7 @@ impl Model {
         for (ci, c) in self.classes.iter().enumerate() {
             wasted[c.side as usize] += self.class_locked(s, ci) as usize;
         }
-        (0..2).any(|side| needed[side] + wasted[side] > Rarity::Rare.capacity())
+        (0..2).any(|side| needed[side] + wasted[side] > self.options.max_affixes[side])
     }
 
     /// Junk class of a group; `None` for targets and for groups that can't roll at this item level.
@@ -1207,7 +1219,7 @@ impl Model {
             .map(|set| &set[..])
     }
 
-    /// A Magic item with target `i` at the lowest good tier and an unwanted mod on the other side.
+    /// A Magic item with target `i` at the lowest good tier and one unwanted mod.
     pub fn magic_with_unwanted(&self, i: usize) -> Option<Dist> {
         let t = &self.targets[i];
         let tiers = &self.pool.groups[t.group].tiers;
@@ -1216,12 +1228,7 @@ impl Model {
         m.rarity = Rarity::Magic;
         m.tgt[i] = GOOD;
         m.tgt_lvl[i] = self.bucket(good.level) as u8;
-        let other = if self.target_side(i) == Side::Prefix {
-            Side::Suffix
-        } else {
-            Side::Prefix
-        };
-        let mut d = self.add_dist(&m, LevelFilter::NONE, Some(other));
+        let mut d = self.add_dist(&m, LevelFilter::NONE, None);
         d.retain(|(x, _)| x.tgt == m.tgt);
         if d.is_empty() {
             return None;
@@ -1320,7 +1327,7 @@ impl Model {
     /// `compute_free_weight`, looked up if possible.
     fn class_free_weight(&self, ci: usize, f: LevelFilter, present: usize) -> f64 {
         match self.filter_index(f) {
-            Some(k) if present < 4 => self.free_weights[ci][k][present],
+            Some(k) if present < 6 => self.free_weights[ci][k][present],
             _ => self.compute_free_weight(ci, f, present),
         }
     }
@@ -1390,7 +1397,7 @@ impl Model {
 
     /// ADD one random mod (weighted draw over the filtered pool). Empty if nothing can be added.
     pub fn add_dist(&self, s: &State, f: LevelFilter, side: Option<Side>) -> Dist {
-        let cap = s.rarity.capacity();
+        let full = [Side::Prefix, Side::Suffix].map(|x| self.room(s, x) == 0);
         let mut out: Dist = Vec::new();
         let blocked = self.blocked_groups(s);
         for (i, t) in self.targets.iter().enumerate() {
@@ -1399,7 +1406,7 @@ impl Model {
                 || self.is_special(i)
                 || blocked.contains(&t.group)
                 || side.is_some_and(|x| x != gside)
-                || self.count(s, gside) >= cap
+                || full[gside as usize]
             {
                 continue;
             }
@@ -1415,7 +1422,7 @@ impl Model {
             if free == 0
                 || self.class_blocked(&blocked, ci)
                 || side.is_some_and(|x| x != c.side)
-                || self.count(s, c.side) >= cap
+                || full[c.side as usize]
             {
                 continue;
             }
@@ -1899,7 +1906,6 @@ impl Model {
         if self.is_dead(s) && !matches!(op, Op::Restart) {
             return None;
         }
-        let cap = Rarity::Rare.capacity();
         let dist = match op {
             Op::Transmute(f) => {
                 if s.rarity != Rarity::Normal {
@@ -1954,9 +1960,7 @@ impl Model {
                 let mut r = s.clone();
                 r.rarity = Rarity::Rare;
                 let side = self.pool.groups[*group].side;
-                if self.count(&r, side) >= r.rarity.capacity()
-                    || self.blocked_groups(s).contains(group)
-                {
+                if self.room(&r, side) == 0 || self.blocked_groups(s).contains(group) {
                     return None;
                 }
                 match self.slot_of_group[*group] {
@@ -2001,8 +2005,8 @@ impl Model {
                 // The game refuses the orb unless there is room for all adds: two with Greater
                 // Exaltation, on the omen's side if there is a side omen (Ben).
                 let room = match side {
-                    Some(sd) => cap - self.count(s, *sd),
-                    None => 2 * cap - self.total_mods(s),
+                    Some(sd) => self.room(s, *sd),
+                    None => self.room(s, Side::Prefix) + self.room(s, Side::Suffix),
                 };
                 if room < *count as usize {
                     return None;
@@ -2115,9 +2119,9 @@ impl Model {
                         let f = LevelFilter::min(*min_level, true);
                         // Where does the unrevealed mod go? (state before reveal, side)
                         let mut slots: Vec<(State, Side, f64)> = Vec::new();
-                        if self.total_mods(s) >= 2 * cap {
+                        if self.room(s, Side::Prefix) + self.room(s, Side::Suffix) == 0 {
                             for (n, p) in self.remove_dist(s, *side, false) {
-                                let sd = if self.count(&n, Side::Prefix) < cap {
+                                let sd = if self.room(&n, Side::Prefix) > 0 {
                                     Side::Prefix
                                 } else {
                                     Side::Suffix
@@ -2127,7 +2131,7 @@ impl Model {
                         } else {
                             let open: Vec<Side> = [Side::Prefix, Side::Suffix]
                                 .into_iter()
-                                .filter(|&x| self.count(s, x) < cap)
+                                .filter(|&x| self.room(s, x) > 0)
                                 .collect();
                             let open: Vec<Side> = match side {
                                 Some(x) if open.contains(x) => vec![*x],
@@ -2179,7 +2183,7 @@ impl Model {
                 for (n, p) in removed {
                     let open: Vec<Side> = [Side::Prefix, Side::Suffix]
                         .into_iter()
-                        .filter(|&x| self.count(&n, x) < cap)
+                        .filter(|&x| self.room(&n, x) > 0)
                         .collect();
                     let k = open.len() as f64;
                     for sd in open {
@@ -2201,7 +2205,7 @@ impl Model {
                     return None;
                 }
                 let own = self.pool.groups[*group].side;
-                let full = self.count(s, own) >= cap;
+                let full = self.room(s, own) == 0;
                 if full && side.is_some_and(|x| x != own) {
                     return None;
                 }
