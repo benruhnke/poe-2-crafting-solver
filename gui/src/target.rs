@@ -8,8 +8,8 @@ use poe_calc::data::{Group, Side, Source};
 use poe_calc::model::Op;
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
-    Detail, GameData, ItemClass, Line, Methods, Problem, Wanted, group_label, is_mixed_family,
-    takes_catalysts,
+    Detail, GameData, ItemClass, Line, Methods, NORMAL_QUALITY, Problem, Wanted, group_label,
+    is_mixed_family, takes_catalysts,
 };
 use poe_calc::solution::Cache;
 use poe_calc::solve::Progress;
@@ -56,7 +56,6 @@ fn examples() -> Vec<(&'static str, Problem)> {
     };
     let make = |class: &str, lines: Vec<(usize, Vec<Wanted>)>| Problem {
         class: class.into(),
-        base: None,
         ilvl: 82,
         base: None,
         base_price: 1.0,
@@ -280,7 +279,7 @@ impl TargetScreen {
             .and_then(|(c, name)| c.bases.iter().find(|b| b.name == *name));
         if let Some(b) = base {
             let mut facts = b.implicits.clone();
-            if b.max_quality != ORDINARY_QUALITY {
+            if b.max_quality != NORMAL_QUALITY {
                 facts.push(format!("Maximum quality {}%", b.max_quality));
             }
             if !facts.is_empty() {
@@ -428,7 +427,7 @@ impl TargetScreen {
             ui.checkbox(&mut m.essences, "Essences").on_hover_text("Essences that add one of the wanted mods.");
             ui.checkbox(&mut m.fracturing, "Fracturing Orb").on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
             if jewellery {
-                ui.checkbox(&mut m.catalysts, "Catalysts").on_hover_text("Omen of Catalysing Exaltation: uses up 20% catalyst quality to make the wanted mods about 5 times as likely.");
+                ui.checkbox(&mut m.catalysts, "Catalysts").on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
             }
             ui.checkbox(&mut m.rune, "Astrid's Creativity").on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
         });
@@ -555,9 +554,6 @@ fn prices(ui: &mut Ui, market: &Market) -> bool {
     clicked
 }
 
-/// Maximum quality of most bases.
-pub const ORDINARY_QUALITY: u32 = 20;
-
 /// All item types by category. Returns a newly chosen one.
 fn class_picker(ui: &mut Ui, data: &GameData, current: &str) -> Option<String> {
     let name = data.class(current).map_or("", |c| c.name.as_str());
@@ -618,7 +614,7 @@ fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut O
                 let clicked = ui.horizontal(|ui| {
                     let r = ui.selectable_label(selected, label);
                     let mut notes = vec![format!("level {}", b.level)];
-                    if b.max_quality != ORDINARY_QUALITY {
+                    if b.max_quality != NORMAL_QUALITY {
                         notes.push(format!("quality {}%", b.max_quality));
                     }
                     if b.unsupported.is_some() {

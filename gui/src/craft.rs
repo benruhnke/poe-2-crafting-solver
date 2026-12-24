@@ -832,6 +832,8 @@ impl CraftScreen {
                     ItemMod {
                         desecrated: matches!(k, Kind::Special(_)),
                         crafted: from_essence(k),
+                        // The Essence of the Breach.
+                        fractured: b.group_data(k).is_some_and(|g| g.max_quality > 0),
                         ..ItemMod::new(k)
                     },
                     None,

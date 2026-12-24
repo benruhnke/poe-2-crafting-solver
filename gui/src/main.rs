@@ -13,7 +13,7 @@ use craft::CraftScreen;
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::data::Source;
 use poe_calc::prices::{MAX_AGE, PriceSet};
-use poe_calc::problem::{GameData, ItemClass, Problem, group_label, solve};
+use poe_calc::problem::{GameData, ItemClass, NORMAL_QUALITY, Problem, group_label, solve};
 use poe_calc::solution::{Cache, Entry, Solution, Status};
 use poe_calc::solve::{CANCELLED, Control};
 use std::path::{Path, PathBuf};
@@ -199,7 +199,7 @@ fn base_name(class: &ItemClass, p: &Problem) -> String {
     let differs = class
         .bases
         .iter()
-        .find(|b| Some(&b.name) == p.base.as_ref() && b.max_quality != target::ORDINARY_QUALITY);
+        .find(|b| Some(&b.name) == p.base.as_ref() && b.max_quality != NORMAL_QUALITY);
     differs.map_or(&class.name, |b| &b.name).clone()
 }
 
