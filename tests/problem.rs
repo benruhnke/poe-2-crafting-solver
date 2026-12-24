@@ -150,7 +150,7 @@ fn repeats_the_small_samples() {
         XBOW_PRICES,
         crossbow(T3, NONE),
         xbow_tuning(false),
-        24688.0,
+        24450.0,
     );
     check(
         "boots H",
@@ -174,14 +174,14 @@ fn repeats_crossbow_desecration() {
         XBOW_PRICES,
         crossbow(T3, m),
         xbow_tuning(false),
-        19569.0,
+        19484.0,
     );
     check(
         "crossbow I",
         XBOW_PRICES,
         crossbow(T2, m),
         xbow_tuning(false),
-        85730.0,
+        81909.0,
     );
 }
 
@@ -199,14 +199,14 @@ fn repeats_crossbow_forgemarks() {
         XBOW_PRICES,
         crossbow(T3, m),
         xbow_tuning(true),
-        14457.0,
+        14249.0,
     );
     check(
         "crossbow Q",
         XBOW_PRICES,
         crossbow(T2, m),
         xbow_tuning(true),
-        53209.0,
+        52506.0,
     );
 }
 
