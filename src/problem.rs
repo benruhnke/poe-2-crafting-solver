@@ -43,10 +43,12 @@ pub struct ItemClass {
     /// Group of each of the `exclusives`.
     pub exclusive_groups: Vec<usize>,
     pub essences: Vec<EssenceMod>,
-    /// Preserved and Ancient bone.
-    pub bones: [String; 2],
-    /// Forgemark material: basic, Greater, Perfect.
-    pub forgemarks: [String; 3],
+    /// To group the classes, e.g. "Boots".
+    pub category: String,
+    /// Preserved and Ancient bone. Empty if there is none for the class.
+    pub bones: Vec<String>,
+    /// Forgemark material: basic, Greater, Perfect. Empty if there is none for the class.
+    pub forgemarks: Vec<String>,
     /// Empty for everything but rings and amulets.
     pub catalysts: Vec<CatalystInfo>,
     /// The base items the player can choose from.
@@ -64,7 +66,7 @@ pub struct GameData {
 }
 
 impl GameData {
-    /// Every class of the modifier database that has its crafting materials listed.
+    /// Every class of the modifier database that the solver offers.
     pub fn load(db: &Path, prices: &PriceSet) -> Result<GameData, String> {
         let db = ModData::open(db)?;
         let classes = db
@@ -73,6 +75,7 @@ impl GameData {
             .map(|c| {
                 let rows = db.rows(&c.id)?;
                 let mut class = ItemClass::from_rows(c, &rows)?;
+                class.bases = db.bases(&class.id)?;
                 if takes_catalysts(&class.id) {
                     class.catalysts = db.catalysts()?;
                 }
@@ -173,6 +176,7 @@ impl ItemClass {
         let ClassInfo {
             id,
             name,
+            category,
             bones,
             forgemarks,
             fingerprint,
@@ -276,6 +280,7 @@ impl ItemClass {
             exclusives,
             exclusive_groups,
             essences,
+            category,
             bones,
             forgemarks,
             catalysts: Vec::new(),

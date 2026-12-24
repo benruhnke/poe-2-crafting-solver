@@ -1,10 +1,13 @@
-//! Builds the SQLite database from a folder with TSV files.
+//! Builds the SQLite database from a folder with source files.
 //!
-//! `<class>_mods_poe2db.tsv` holds the normal pool, `<class>_special_mods_poe2db.tsv` the other
-//! sections (it has an extra `section` column). Columns are found by header name.
-//! `item_classes.tsv` lists the classes the solver offers, with their crafting materials,
-//! and `catalysts.tsv` the modifier tag that each jewellery catalyst enhances.
+//! `item_classes.tsv` lists the item classes, with their crafting materials. The modifiers of a
+//! class come from `<class>_mods_poe2db.tsv` (the normal pool) and `<class>_special_mods_poe2db.tsv`
+//! (the other sections, in an extra `section` column) if there are such files, and otherwise from
+//! `coe.json`, the export of Craft of Exile (`coe.rs`). All base items come from `coe.json`.
+//! `desecrated_lich.tsv` and `extra_mods.tsv` fill gaps of that export. `catalysts.tsv` has the
+//! modifier tag that each jewellery catalyst enhances. Columns of modifiers are found by name.
 
+use super::coe::Export;
 use poe_calc::problem::fingerprint;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::HashMap;
@@ -14,6 +17,9 @@ use std::path::Path;
 const SUFFIX: &str = "_mods_poe2db.tsv";
 const CLASSES: &str = "item_classes.tsv";
 const CATALYSTS: &str = "catalysts.tsv";
+const EXPORT: &str = "coe.json";
+const LICHES: &str = "desecrated_lich.tsv";
+const EXTRA: &str = "extra_mods.tsv";
 const SECTIONS: [&str; 5] = [
     "normal",
     "desecrated",
@@ -27,17 +33,49 @@ pub struct Report {
     pub warnings: Vec<String>,
 }
 
+/// The lines of a table without comments, empty lines and the header.
+pub fn table_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+        .skip(1)
+}
+
 /// Rebuild the database. The old file is only replaced if the whole import succeeds.
 pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
-    let mut files: Vec<String> = std::fs::read_dir(source)
-        .map_err(|e| format!("{}: {e}", source.display()))?
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|f| f.ends_with(SUFFIX))
-        .collect();
-    files.sort();
-    if files.is_empty() {
-        return Err(format!("no *{SUFFIX} files in {}", source.display()).into());
+    let read = |file: &str| {
+        std::fs::read_to_string(source.join(file))
+            .map(|t| t.replace('\r', ""))
+            .map_err(|e| format!("{}: {e}", source.join(file).display()))
+    };
+    // Only needed if a class refers to the export.
+    let read_optional = |file: &str| {
+        if source.join(file).exists() {
+            read(file)
+        } else {
+            Ok(String::new())
+        }
+    };
+    let class_list = read(CLASSES)?;
+    let classes: Vec<ItemClass> = table_lines(&class_list)
+        .map(ItemClass::parse)
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("{CLASSES}: {e}"))?;
+    for entry in std::fs::read_dir(source)? {
+        let file = entry?.file_name().to_string_lossy().into_owned();
+        if let Some(stem) = file.strip_suffix(SUFFIX) {
+            let class = stem.strip_suffix("_special").unwrap_or(stem);
+            if !classes.iter().any(|c| c.name == class) {
+                return Err(format!("{file}: no class '{class}' in {CLASSES}").into());
+            }
+        }
     }
+    let export = if source.join(EXPORT).exists() {
+        let export = Export::read(&source.join(EXPORT), &read_optional(LICHES)?);
+        Some(export?)
+    } else {
+        None
+    };
+    let extra = read_optional(EXTRA)?;
 
     let tmp = db.with_extension("sqlite.tmp");
     if tmp.exists() {
@@ -50,38 +88,62 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
     let mut conn = Connection::open(&tmp)?;
     create_schema(&conn)?;
     let tx = conn.transaction()?;
-    for file in &files {
-        let stem = file.strip_suffix(SUFFIX).unwrap();
-        let class = stem.strip_suffix("_special").unwrap_or(stem);
-        let text = std::fs::read_to_string(source.join(file))?;
-        import(&tx, class, file, &text, &mut report).map_err(|e| format!("{file}: {e}"))?;
-    }
-    let read = |file: &str| {
-        std::fs::read_to_string(source.join(file))
-            .map(|t| t.replace('\r', ""))
-            .map_err(|e| format!("{}: {e}", source.join(file).display()))
-    };
-    solver_classes(&tx, &read(CLASSES)?).map_err(|e| format!("{CLASSES}: {e}"))?;
-    catalysts(&tx, &read(CATALYSTS)?).map_err(|e| format!("{CATALYSTS}: {e}"))?;
-    let classes: Vec<String> = tx
-        .prepare("SELECT name FROM item_class")?
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<_, _>>()?;
-    for class in classes {
-        let part = |suffix: &str| {
-            let file = format!("{class}{suffix}");
-            if files.contains(&file) {
-                read(&file)
-            } else {
-                Ok(String::new())
+    for class in &classes {
+        class.insert(&tx)?;
+        let mut texts = Vec::new();
+        for file in [
+            format!("{}{SUFFIX}", class.name),
+            format!("{}_special{SUFFIX}", class.name),
+        ] {
+            if source.join(&file).exists() {
+                texts.push((read(&file)?, file));
             }
+        }
+        // The way the texts are joined must not change, or cached solutions become invalid.
+        let mut hashed = match texts.as_slice() {
+            [(normal, _), (special, _)] => format!("{normal}\n{special}"),
+            [(only, _)] => format!("{only}\n"),
+            _ => String::new(),
         };
-        let text = format!("{}\n{}", part(SUFFIX)?, part(&format!("_special{SUFFIX}"))?);
+        if texts.is_empty() {
+            let (Some(export), Some(id)) = (&export, class.coe) else {
+                return Err(format!(
+                    "no modifiers for '{}': neither {}{SUFFIX} nor {EXPORT}",
+                    class.name, class.name
+                )
+                .into());
+            };
+            let mut warnings = Vec::new();
+            let text = export
+                .mods_tsv(id, &mut warnings)
+                .map_err(|e| format!("{}: {e}", class.name))?;
+            let more = extra_mods(&extra, class.name)?;
+            // An extra row replaces what the export lacks.
+            warnings.retain(|w| {
+                let essence = w.split(':').next().unwrap_or(w);
+                !more.lines().any(|l| l.split('\t').any(|c| c == essence))
+            });
+            let warnings = warnings.iter().map(|w| format!("{}: {w}", class.name));
+            report.warnings.extend(warnings);
+            hashed = format!("{text}{more}");
+            texts.push((text, format!("{EXPORT} ({})", class.label)));
+            if !more.is_empty() {
+                texts.push((more, format!("{EXTRA} ({})", class.label)));
+            }
+        }
+        for (text, file) in &texts {
+            import(&tx, class.name, file, text, &mut report).map_err(|e| format!("{file}: {e}"))?;
+        }
         tx.execute(
             "UPDATE item_class SET fingerprint = ?1 WHERE name = ?2",
-            params![fingerprint(&text) as i64, class],
+            params![fingerprint(&hashed) as i64, class.name],
         )?;
+        if let (Some(export), Some(id)) = (&export, class.coe) {
+            base_items(&tx, class.name, export, id)
+                .map_err(|e| format!("base items of {}: {e}", class.name))?;
+        }
     }
+    catalysts(&tx, &read(CATALYSTS)?).map_err(|e| format!("{CATALYSTS}: {e}"))?;
     tx.commit()?;
     conn.close().map_err(|(_, e)| e)?;
     std::fs::rename(&tmp, db).map_err(|e| {
@@ -93,37 +155,120 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
     Ok(report)
 }
 
+/// The rows of one class in `extra_mods.tsv`, without the class column and with a header. Empty if
+/// there are none.
+fn extra_mods(text: &str, class: &str) -> Result<String, String> {
+    let lines = text.lines().filter(|l| !l.starts_with('#'));
+    let mut lines = lines.filter_map(|l| l.split_once('\t'));
+    let Some((_, header)) = lines.next() else {
+        return Ok(String::new());
+    };
+    let rows: Vec<&str> = lines.filter(|(c, _)| *c == class).map(|x| x.1).collect();
+    if rows.is_empty() {
+        return Ok(String::new());
+    }
+    let notes: Vec<&str> = text.lines().filter(|l| l.starts_with('#')).collect();
+    Ok(format!(
+        "{}\n{header}\n{}\n",
+        notes.join("\n"),
+        rows.join("\n")
+    ))
+}
+
 pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(include_str!("schema.sql"))
 }
 
-/// `class  name  bone  ancient_bone  forgemark  greater_forgemark  perfect_forgemark`
-fn solver_classes(tx: &Transaction, text: &str) -> Result<(), Box<dyn Error>> {
-    let lines = text
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
-    for (i, line) in lines.skip(1).enumerate() {
-        let [class, label, b0, b1, f0, f1, f2] =
-            <[&str; 7]>::try_from(line.split('\t').collect::<Vec<_>>())
-                .map_err(|_| format!("expected 7 columns in '{line}'"))?;
-        let added = tx.execute(
-            "INSERT INTO solver_class SELECT ?1, id, ?3, ?4, ?5, ?6, ?7, ?8 FROM item_class WHERE name = ?2",
-            params![i as i64, class, label, b0, b1, f0, f1, f2],
+/// A line of `item_classes.tsv`.
+struct ItemClass<'a> {
+    name: &'a str,
+    /// `id_base` in the export of Craft of Exile.
+    coe: Option<&'a str>,
+    label: &'a str,
+    category: &'a str,
+    solver: bool,
+    /// Preserved and Ancient bone, then the three Forgemark materials.
+    materials: [Option<&'a str>; 5],
+}
+
+impl<'a> ItemClass<'a> {
+    /// `class  coe  name  category  solver  bone  ancient_bone  forgemark  greater_forgemark  perfect_forgemark`
+    fn parse(line: &'a str) -> Result<Self, String> {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let [name, coe, label, category, solver, b0, b1, f0, f1, f2] =
+            <[&str; 10]>::try_from(cells)
+                .map_err(|_| format!("expected 10 columns in '{line}'"))?;
+        let optional = |s: &'a str| (!s.is_empty()).then_some(s);
+        Ok(ItemClass {
+            name,
+            coe: optional(coe),
+            label,
+            category,
+            solver: match solver {
+                "yes" => true,
+                "no" => false,
+                _ => return Err(format!("solver must be yes or no in '{line}'")),
+            },
+            materials: [b0, b1, f0, f1, f2].map(optional),
+        })
+    }
+
+    fn insert(&self, tx: &Transaction) -> rusqlite::Result<()> {
+        let [b0, b1, f0, f1, f2] = self.materials;
+        tx.execute(
+            "INSERT INTO item_class (name, label, category, solver, bone, ancient_bone, forgemark,
+                                     greater_forgemark, perfect_forgemark)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                self.name,
+                self.label,
+                self.category,
+                self.solver,
+                b0,
+                b1,
+                f0,
+                f1,
+                f2
+            ],
         )?;
-        if added == 0 {
-            return Err(format!("no file with the mods of '{class}'").into());
-        }
+        Ok(())
+    }
+}
+
+fn base_items(
+    tx: &Transaction,
+    class: &str,
+    export: &Export,
+    id: &str,
+) -> Result<(), Box<dyn Error>> {
+    let known_weights: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM mods WHERE class = ?1 AND section = 'normal' AND weight_known)",
+        [class],
+        |r| r.get(0),
+    )?;
+    for (i, b) in export.bases(id, known_weights)?.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO base_item SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM item_class WHERE name = ?1",
+            params![
+                class,
+                i as i64,
+                b.name,
+                b.level,
+                b.implicits.join("\n"),
+                b.max_quality,
+                b.max_prefixes,
+                b.max_suffixes,
+                b.unsupported
+            ],
+        )?;
     }
     Ok(())
 }
 
 /// `catalyst  tag`. A tag that no modifier has is a typo, and would make the catalyst useless.
 pub fn catalysts(tx: &Transaction, text: &str) -> Result<(), Box<dyn Error>> {
-    let lines = text
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
-    for line in lines.skip(1) {
+    for line in table_lines(text) {
         let (name, tag) = line
             .split_once('\t')
             .ok_or_else(|| format!("expected 2 columns in '{line}'"))?;

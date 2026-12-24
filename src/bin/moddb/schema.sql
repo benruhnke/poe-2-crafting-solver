@@ -6,32 +6,44 @@ CREATE TABLE source (
     notes  TEXT NOT NULL            -- the comment lines at the top of the file (origin, fetch date, caveats)
 );
 
+-- From item_classes.tsv. Crafting materials are NULL if there is none for the class.
 CREATE TABLE item_class (
-    id     INTEGER PRIMARY KEY,
-    name   TEXT NOT NULL UNIQUE,    -- from the file name, e.g. 'crossbow'
-    fingerprint INTEGER NOT NULL DEFAULT 0 -- hash of the source files; part of the key of cached solutions
+    id                INTEGER PRIMARY KEY,  -- also the display order
+    name              TEXT NOT NULL UNIQUE, -- e.g. 'boots_str'
+    label             TEXT NOT NULL DEFAULT '',
+    category          TEXT NOT NULL DEFAULT '', -- e.g. 'Boots', to group the classes
+    solver            INTEGER NOT NULL DEFAULT 0, -- 1 = the solver offers the class
+    bone              TEXT,
+    ancient_bone      TEXT,
+    forgemark         TEXT,
+    greater_forgemark TEXT,
+    perfect_forgemark TEXT,
+    fingerprint       INTEGER NOT NULL DEFAULT 0 -- hash of the modifier data; part of the key of cached solutions
 );
 
--- Classes the solver offers, with their crafting materials. From item_classes.tsv.
-CREATE TABLE solver_class (
-    position          INTEGER PRIMARY KEY,
-    item_class_id     INTEGER NOT NULL UNIQUE REFERENCES item_class(id),
-    label             TEXT NOT NULL,
-    bone              TEXT NOT NULL,
-    ancient_bone      TEXT NOT NULL,
-    forgemark         TEXT NOT NULL,
-    greater_forgemark TEXT NOT NULL,
-    perfect_forgemark TEXT NOT NULL
-);
+-- The base items of each class, from the Craft of Exile export.
+CREATE TABLE base_item (
+    item_class_id INTEGER NOT NULL REFERENCES item_class(id),
+    position      INTEGER NOT NULL, -- display order
+    name          TEXT NOT NULL,
+    level         INTEGER NOT NULL, -- lowest item level it drops with
+    implicits     TEXT NOT NULL,    -- one per line
+    max_quality   INTEGER NOT NULL, -- 20, or more if an implicit says so
+    max_prefixes  INTEGER NOT NULL, -- 3, unless an implicit changes it
+    max_suffixes  INTEGER NOT NULL,
+    unsupported   TEXT,             -- why the solver's result does not fit this base
+    PRIMARY KEY (item_class_id, position),
+    UNIQUE (item_class_id, name)
+) WITHOUT ROWID;
 
 -- One modifier tier. Rows are shared between item classes when everything but the weight is identical.
 CREATE TABLE modifier (
     id       INTEGER PRIMARY KEY,
-    section  TEXT NOT NULL,         -- PoE2DB section: normal, desecrated, essence, perfect_essence, corrupted
+    section  TEXT NOT NULL,         -- section: normal, desecrated, essence, perfect_essence, corrupted
     side     TEXT NOT NULL CHECK (side IN ('prefix', 'suffix', 'implicit')),
     family   TEXT NOT NULL,         -- as on PoE2DB; several families are joined with '+'
     level    INTEGER NOT NULL,      -- modifier level
-    name     TEXT NOT NULL,         -- affix name; for essences the currency, for corruptions the internal id
+    name     TEXT NOT NULL,         -- affix name (empty if unknown); for essences the currency, for corruptions the internal id
     stat     TEXT NOT NULL,
     lich     TEXT,                  -- desecrated only: Amanamu, Kurgal or Ulaman
     UNIQUE (section, side, family, level, name, stat)
