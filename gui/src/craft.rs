@@ -3,7 +3,8 @@
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, Color32, RichText, Ui};
 use poe_calc::craft::{
-    Advice, Answers, Bench, Item, ItemMod, ItemRarity, Kind, Outcome, SideRef, Step, side_name,
+    Advice, Answers, Bench, Item, ItemMod, ItemRarity, Kind, MagicStart, Outcome, SideRef, Step,
+    side_name,
 };
 use poe_calc::data::{Side, Source};
 use poe_calc::model::Op;
@@ -36,6 +37,10 @@ pub struct CraftScreen {
     session: Session,
     view: View,
     editing: Option<Item>,
+    /// Price of the item in `editing`, if it was bought.
+    paid: f64,
+    /// Magic items to buy instead of a Normal base, and the price limits.
+    pub starts: Vec<MagicStart>,
     search: String,
     error: Option<String>,
 }
@@ -88,6 +93,11 @@ impl View {
     }
 }
 
+/// Is there a price at which anyone would sell this item?
+pub fn worth_buying(s: &MagicStart) -> bool {
+    s.price.max(s.price_with_unwanted.unwrap_or(0.0)) >= 0.1
+}
+
 impl CraftScreen {
     pub fn new(data: &GameData, solution: Arc<Solution>, file: PathBuf) -> Result<Self, String> {
         let p = &solution.header.problem;
@@ -117,6 +127,7 @@ impl CraftScreen {
             history: Vec::new(),
         });
         let view = View::new(&bench, &session.item);
+        let starts = bench.magic_starts();
         Ok(CraftScreen {
             bench,
             file,
@@ -124,6 +135,8 @@ impl CraftScreen {
             session,
             view,
             editing: None,
+            paid: 0.0,
+            starts,
             search: String::new(),
             error: None,
         })
@@ -254,6 +267,7 @@ impl CraftScreen {
                         .clicked()
                 {
                     self.editing = Some(item.clone());
+                    self.paid = 0.0;
                 }
             });
         });
@@ -345,7 +359,6 @@ impl CraftScreen {
         let bench = self.bench.clone();
         let r = &bench.recipes[action];
         let restart = bench.is_restart(action);
-        let buy = matches!(r.action.op, Op::Buy { .. });
         muted(ui, "Best next step");
         let name = if restart {
             "Discard it and start over"
@@ -353,12 +366,7 @@ impl CraftScreen {
             &r.action.name
         };
         ui.label(RichText::new(name).size(22.0).strong().color(style::GOLD));
-        // If the plan begins with a bought Magic item, starting over needs no Normal base.
-        let nothing = restart && bench.starts_with_buy();
         ui.horizontal_wrapped(|ui| {
-            if nothing {
-                return;
-            }
             let items: Vec<String> = r
                 .items
                 .iter()
@@ -394,8 +402,6 @@ impl CraftScreen {
             ui,
             if restart {
                 "I discarded it"
-            } else if buy {
-                "I bought one"
             } else {
                 "I did this"
             },
@@ -407,7 +413,7 @@ impl CraftScreen {
             self.record(action, Answers::default());
             return;
         }
-        if !restart && !buy {
+        if !restart {
             ui.add_space(4.0);
             egui::Grid::new("odds")
                 .num_columns(4)
@@ -447,7 +453,13 @@ impl CraftScreen {
                 );
             }
         }
-        if self.session.item.mods.is_empty() && !buy {
+        if self.session.item == Item::base() && self.starts.iter().any(worth_buying) {
+            muted(
+                ui,
+                "A cheap Magic item can be a better start: the Overview lists what to pay at most. Enter a bought one with \"Set item...\".",
+            );
+        }
+        if self.session.item.mods.is_empty() {
             muted(
                 ui,
                 "Making many bases at once? Skip the failures and enter the first one worth keeping with \"Set item...\".",
@@ -534,7 +546,6 @@ impl CraftScreen {
         });
         let mut chosen: Option<ItemMod> = None;
         let mut cancel = false;
-        let mut no_more = false;
         match &p.step {
             Step::Pick { question, from } => {
                 style::title(ui, question);
@@ -548,15 +559,9 @@ impl CraftScreen {
                 );
             }
             Step::Add {
-                question,
-                reveal,
-                optional,
-                ..
+                question, reveal, ..
             } => {
                 style::title(ui, question);
-                if *optional && ui.button(RichText::new("No other mod").strong()).clicked() {
-                    no_more = true;
-                }
                 let (b, divine) = (&self.bench, self.divine);
                 if let Some(r) = reveal {
                     ui.label("Take the highest one in this list that the Well of Souls offers.");
@@ -625,14 +630,13 @@ impl CraftScreen {
         }
         if cancel {
             self.view.pending = None;
-        } else if chosen.is_some() || no_more {
+        } else if chosen.is_some() {
             let mut answers = self
                 .view
                 .pending
                 .as_ref()
                 .map_or(Answers::default(), |p| p.answers.clone());
             answers.added.extend(chosen);
-            answers.no_more = no_more;
             self.record(action, answers);
         }
     }
@@ -744,11 +748,33 @@ impl CraftScreen {
         }
         let problem = self.item_problem(&item);
         ui.horizontal(|ui| {
+            ui.label("Bought for");
+            ui.add(
+                egui::DragValue::new(&mut self.paid)
+                    .range(0.0..=1_000_000.0)
+                    .speed(0.5)
+                    .max_decimals(1)
+                    .suffix(" Ex"),
+            )
+            .on_hover_text("Counts as spent. Leave it at 0 if you didn't buy the item.");
+        });
+        ui.horizontal(|ui| {
             if style::main_button(ui, "Use this item", problem.is_none()).clicked() {
                 let before = std::mem::replace(&mut self.session.item, item.clone());
+                let (action, cost) = if self.paid > 0.0 {
+                    // It replaces an unused Normal base, which is already counted.
+                    let unused = before == Item::base();
+                    let base = self.bench.solution.header.problem.base_price;
+                    (
+                        format!("Bought an item for {}", self.money(self.paid)),
+                        self.paid - if unused { base } else { 0.0 },
+                    )
+                } else {
+                    ("Item set by hand".into(), 0.0)
+                };
                 self.session.history.push(Record {
-                    action: "Item set by hand".into(),
-                    cost: 0.0,
+                    action,
+                    cost,
                     before,
                     fresh_base: false,
                 });

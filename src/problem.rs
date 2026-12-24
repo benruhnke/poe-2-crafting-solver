@@ -349,9 +349,6 @@ pub struct Wanted {
     /// Name of the group.
     pub family: String,
     pub min_level: u32,
-    /// Price of a Magic item with this mod, if buying one is an option.
-    #[serde(default)]
-    pub buy: Option<f64>,
 }
 
 /// "At least `count` of these mods". All are prefixes or all are suffixes.
@@ -516,17 +513,6 @@ impl Problem {
                 {
                     return Err(format!(
                         "{} needs a higher item level at the wanted tier.",
-                        group_label(g)
-                    ));
-                }
-                if w.buy.is_some_and(|p| !(p >= 0.0 && p.is_finite())) {
-                    return Err(
-                        "The price of an item to buy has to be a number of 0 or more.".into(),
-                    );
-                }
-                if w.buy.is_some() && g.source != Source::Normal {
-                    return Err(format!(
-                        "A Magic item can't have this mod: {}",
                         group_label(g)
                     ));
                 }
@@ -1214,36 +1200,6 @@ impl Problem {
                 }
             }
         }
-        for w in self.lines.iter().flat_map(|l| &l.mods) {
-            if let Some(price) = w.buy {
-                let group = class.pool.group_index(&w.family)?;
-                let g = &class.pool.groups[group];
-                let tier = g
-                    .tiers
-                    .iter()
-                    .position(|t| t.level >= w.min_level)
-                    .ok_or("no such tier")?;
-                let n = g.tiers.len() - tier;
-                let item = format!(
-                    "Magic base with {} T{n}{}",
-                    group_label(g),
-                    if n > 1 { "+" } else { "" }
-                );
-                // It takes the place of a Normal base, which a Restart has already paid for.
-                r.list.push(Recipe {
-                    action: Action {
-                        name: format!("Buy a {item}"),
-                        op: Op::Buy { group },
-                        cost: price - self.base_price,
-                    },
-                    items: vec![Consumed {
-                        item,
-                        count: 1,
-                        price,
-                    }],
-                });
-            }
-        }
         Ok(r.list)
     }
 
@@ -1379,7 +1335,7 @@ pub struct Recipe {
 }
 
 impl Recipe {
-    /// What the player pays now. Only for `Op::Buy` it differs from the action's cost.
+    /// What the player pays now.
     pub fn price(&self) -> f64 {
         self.items
             .iter()

@@ -203,14 +203,6 @@ fn base_name(class: &ItemClass, p: &Problem) -> String {
     differs.map_or(&class.name, |b| &b.name).clone()
 }
 
-fn label(data: &GameData, class: &str, family: &str) -> String {
-    let group = data
-        .class(class)
-        .ok()
-        .and_then(|c| c.pool.groups.iter().find(|g| g.name == family));
-    group.map_or(family.to_string(), group_label)
-}
-
 impl App {
     fn new(ctx: &egui::Context) -> App {
         let dir = project_dir();
@@ -364,21 +356,8 @@ impl App {
                             .wrap()
                             .min_size(egui::vec2(ui.available_width(), 0.0)),
                     );
-                    let bought: String = h
-                        .problem
-                        .lines
-                        .iter()
-                        .flat_map(|l| &l.mods)
-                        .filter_map(|w| {
-                            Some(format!(
-                                "\nMagic base with {} for {} Ex",
-                                label(data, &h.problem.class, &w.family),
-                                w.buy?
-                            ))
-                        })
-                        .collect();
                     let r = r.on_hover_text(format!(
-                        "Item level {}, base {} Ex{bought}\nWith {}\nPrices: {}",
+                        "Item level {}, base {} Ex\nWith {}\nPrices: {}",
                         h.problem.ilvl,
                         h.problem.base_price,
                         methods.join(", "),
@@ -488,7 +467,10 @@ impl eframe::App for App {
             .default_size(240.0)
             .show(ui, |ui| self.solved_list(ui, &data));
         egui::CentralPanel::default().show(ui, |ui| match (self.tab, &mut self.open) {
-            (Tab::Overview, Some(o)) => overview::ui(ui, &o.solution.header),
+            (Tab::Overview, Some(o)) => {
+                let starts = o.craft.as_ref().map_or(&[][..], |c| &c.starts);
+                overview::ui(ui, &o.solution.header, starts)
+            }
             (Tab::Craft, Some(o)) => match &mut o.craft {
                 Ok(c) => c.ui(ui),
                 Err(e) => {

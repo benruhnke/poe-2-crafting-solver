@@ -7,7 +7,7 @@ use poe_calc::model::{Op, State};
 use poe_calc::prices::PriceSet;
 use poe_calc::problem::*;
 use poe_calc::solution::{Cache, Solution, Status};
-use poe_calc::solve::Control;
+use poe_calc::solve::{Choice, Control};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -35,7 +35,6 @@ fn problem(class: &str, methods: Methods, lines: &[(usize, &[(&str, u32)])]) -> 
                 .map(|m| Wanted {
                     family: m.0.into(),
                     min_level: m.1,
-                    buy: None,
                 })
                 .collect(),
         })
@@ -75,11 +74,11 @@ impl Rng {
     }
 }
 
-/// Small targets, one per class, with every kind of requirement; then targets with special mods
-/// and Magic items to buy.
+/// Small targets, one per class, with every kind of requirement; then targets with special
+/// mods.
 fn problems() -> Vec<Problem> {
     let chain = "Desecrated: Attacks Chain 1 additional times";
-    let mut buy = problem(
+    let mut chained = problem(
         "crossbow",
         ALL,
         &[
@@ -88,8 +87,7 @@ fn problems() -> Vec<Problem> {
             (1, &[("IncreasedAttackSpeed", 22)]),
         ],
     );
-    buy.lines[0].mods[0].buy = Some(30.0);
-    buy.detail = Detail::Fine; // Fast says 3% too much here.
+    chained.detail = Detail::Fine; // Fast says 3% too much here.
     let onslaught = "Perfect Essence of Haste: (20—25)% chance to gain Onslaught on Killing Hits with this Weapon";
     let flames = "Perfect Essence of Flames: Gain (25—33)% of Damage as Extra Fire Damage";
     let close = "Desecrated: Projectiles have (27—38)% increased Critical Damage Bonus against Enemies within 2m";
@@ -132,7 +130,7 @@ fn problems() -> Vec<Problem> {
                 ),
             ],
         ),
-        buy,
+        chained,
         // A special mod that shares its family with a normal one.
         problem(
             "crossbow",
@@ -273,11 +271,7 @@ fn concrete_results_match_the_modeler() {
                     for _ in 0..14 {
                         let usable: Vec<usize> = (0..b.recipes.len())
                             .filter(|&a| {
-                                b.usable(&it, a)
-                                    && !matches!(
-                                        b.recipes[a].action.op,
-                                        Op::Restart | Op::Buy { .. }
-                                    )
+                                b.usable(&it, a) && !matches!(b.recipes[a].action.op, Op::Restart)
                             })
                             .collect();
                         if usable.is_empty() {
@@ -508,28 +502,9 @@ fn following_the_advice_costs_what_the_solver_says() {
                                                     ans.picked.push(from[rng.below(from.len())])
                                                 }
                                                 Step::Add { options, .. } => {
-                                                    // The bought item has an unwanted second mod.
-                                                    let buy = matches!(
-                                                        b.recipes[a].action.op,
-                                                        Op::Buy { .. }
-                                                    );
                                                     let odds: Vec<f64> = options
                                                         .iter()
-                                                        .map(|o| match o.new.kind {
-                                                            Kind::Regular { group, tier }
-                                                                if buy
-                                                                    && (ans.added.is_empty()
-                                                                        || b.wanted(
-                                                                            o.new.kind,
-                                                                        )
-                                                                        .is_none()) =>
-                                                            {
-                                                                b.model.pool.groups[group].tiers
-                                                                    [tier]
-                                                                    .weight
-                                                            }
-                                                            _ => o.chance.unwrap_or(0.0),
-                                                        })
+                                                        .map(|o| o.chance.unwrap_or(0.0))
                                                         .collect();
                                                     let mut u =
                                                         rng.next() * odds.iter().sum::<f64>();
@@ -671,4 +646,94 @@ fn a_solution_outlives_its_prices() {
     };
     assert_eq!(names(&header.data(&new)), header.actions);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The break-even prices, against solving again with the Magic item on offer at the start, a little
+/// cheaper and a little dearer than that.
+#[test]
+fn magic_starts_break_even_at_their_price() {
+    let methods = Methods { rune: false, ..ALL };
+    let lines: [(usize, &[(&str, u32)]); 3] = [
+        (1, &[("PhysicalDamage", 60)]),
+        (1, &[("LocalPhysicalDamagePercent", 60)]),
+        (1, &[("IncreasedAttackSpeed", 30)]),
+    ];
+    let p = problem("crossbow", methods, &lines);
+    let b = bench(&p);
+    let fresh = b.solution.header.overview.expected;
+    let starts = b.magic_starts();
+    // Three single mods, and each prefix with the suffix.
+    assert_eq!(starts.len(), 5, "{starts:#?}");
+    assert!(starts.is_sorted_by(|x, y| x.price >= y.price));
+
+    let mut solved = solve(data(), &p, Arc::new(Control::default())).unwrap();
+    let start = solved.mdp.start;
+    let transitions = solved.mdp.next_state.len();
+    // Is the item bought at this price, and what does an item cost then?
+    let mut offer = |dist: &[(State, f64)], price: f64| {
+        let mdp = &mut solved.mdp;
+        mdp.next_state.truncate(transitions);
+        mdp.next_prob.truncate(transitions);
+        for (s, p) in dist {
+            mdp.next_state.push(mdp.index[s] as u32);
+            mdp.next_prob.push(*p as f32);
+        }
+        let choice = Choice {
+            action: 0,
+            cost: price - p.base_price, // instead of the Normal base
+            start: transitions,
+            end: mdp.next_state.len(),
+        };
+        mdp.choices[start].push(choice);
+        let (policy, values, _) = mdp.optimize(solved.policy.clone()).unwrap();
+        mdp.choices[start].pop();
+        let bought = policy[start] == mdp.choices[start].len();
+        (bought, values[start] + p.base_price)
+    };
+    let mut check = |dist: &[(State, f64)], price: f64| {
+        let (bought, cost) = offer(dist, 0.99 * price);
+        assert!(bought && cost < fresh, "{cost} instead of {fresh}");
+        let (bought, cost) = offer(dist, 1.01 * price);
+        assert!(!bought && (cost / fresh - 1.0).abs() < 1e-6);
+    };
+    for (family, level, name) in [
+        ("PhysicalDamage", 60, "Adds Physical Damage T3+"),
+        (
+            "LocalPhysicalDamagePercent",
+            60,
+            "increased Physical Damage T3+",
+        ),
+        ("IncreasedAttackSpeed", 30, "increased Attack Speed T2+"),
+    ] {
+        let wanted = |family: &str, level: u32| {
+            let group = b.class.pool.group_index(family).unwrap();
+            let tiers = &b.class.pool.groups[group].tiers;
+            let tier = tiers.iter().position(|t| t.level >= level).unwrap();
+            ItemMod::new(Kind::Regular { group, tier })
+        };
+        let state = |mods: Vec<ItemMod>| {
+            b.state(&Item {
+                rarity: ItemRarity::Magic,
+                mods,
+                rune: false,
+            })
+        };
+        let a = wanted(family, level);
+        let Kind::Regular { group, .. } = a.kind else {
+            unreachable!()
+        };
+        let single = starts.iter().find(|s| s.mods == [name]).unwrap();
+        check(&[(state(vec![a]), 1.0)], single.price);
+        let spoiled = b
+            .model
+            .magic_with_unwanted(b.model.target_of_group(group).unwrap());
+        check(&spoiled.unwrap(), single.price_with_unwanted.unwrap());
+        if family != "IncreasedAttackSpeed" {
+            let pair = starts
+                .iter()
+                .find(|s| s.mods.len() == 2 && s.mods[0] == name);
+            let speed = wanted("IncreasedAttackSpeed", 30);
+            check(&[(state(vec![a, speed]), 1.0)], pair.unwrap().price);
+        }
+    }
 }

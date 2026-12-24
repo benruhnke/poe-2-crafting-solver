@@ -261,9 +261,6 @@ pub enum Op {
     CraftedRune,
     /// Abandon the item and start again from a fresh base.
     Restart,
-    /// Instead of using the Normal base: buy a Magic item that has this target at a good tier. The
-    /// buyer rarely finds one without a second mod, so it has an unwanted one on the other side.
-    Buy { group: usize },
 }
 
 /// An action = operation + total price of everything consumed (currency + omens).
@@ -1208,6 +1205,29 @@ impl Model {
             .iter()
             .find(|set| set.contains(&i))
             .map(|set| &set[..])
+    }
+
+    /// A Magic item with target `i` at the lowest good tier and an unwanted mod on the other side.
+    pub fn magic_with_unwanted(&self, i: usize) -> Option<Dist> {
+        let t = &self.targets[i];
+        let tiers = &self.pool.groups[t.group].tiers;
+        let good = tiers.iter().find(|x| x.level >= t.min_level)?;
+        let mut m = self.start();
+        m.rarity = Rarity::Magic;
+        m.tgt[i] = GOOD;
+        m.tgt_lvl[i] = self.bucket(good.level) as u8;
+        let other = if self.target_side(i) == Side::Prefix {
+            Side::Suffix
+        } else {
+            Side::Prefix
+        };
+        let mut d = self.add_dist(&m, LevelFilter::NONE, Some(other));
+        d.retain(|(x, _)| x.tgt == m.tgt);
+        if d.is_empty() {
+            return None;
+        }
+        let d = normalize(d).into_iter();
+        Some(merge(d.map(|(x, p)| (self.project(x), p)).collect()))
     }
 
     pub fn target_of_group(&self, group: usize) -> Option<usize> {
@@ -2280,35 +2300,6 @@ impl Model {
                 d
             }
             Op::Restart => vec![(self.start(), 1.0)],
-            Op::Buy { group } => {
-                let Slot::Target(i) = self.slot_of_group[*group] else {
-                    return None;
-                };
-                if s.rarity != Rarity::Normal {
-                    return None;
-                }
-                let mut m = self.start();
-                m.rarity = Rarity::Magic;
-                m.tgt[i] = GOOD;
-                let t = &self.targets[i];
-                let good = self.pool.groups[*group]
-                    .tiers
-                    .iter()
-                    .find(|x| x.level >= t.min_level)?;
-                m.tgt_lvl[i] = self.bucket(good.level) as u8;
-                let other = if self.target_side(i) == Side::Prefix {
-                    Side::Suffix
-                } else {
-                    Side::Prefix
-                };
-                let mut d = self.add_dist(&m, LevelFilter::NONE, Some(other));
-                d.retain(|(x, _)| x.tgt == m.tgt);
-                if d.is_empty() {
-                    vec![(m, 1.0)]
-                } else {
-                    normalize(d)
-                }
-            }
         };
         if dist.is_empty() {
             return None;

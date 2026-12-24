@@ -386,18 +386,6 @@ fn overview(solved: &Solved) -> Overview {
     let action = |s: usize| mdp.choices[s][policy[s]].action;
     let is_restart = |s: usize| matches!(recipes[action(s)].action.op, Op::Restart);
 
-    // A plan that begins with buying a Magic item never uses a Normal base. Its Restart action
-    // pays for one, and the Buy action takes that price off again; show neither.
-    let base = solved.problem.base_price;
-    let buys = matches!(recipes[action(mdp.start)].action.op, Op::Buy { .. });
-    let price = |a: usize| {
-        if buys && matches!(recipes[a].action.op, Op::Restart) {
-            0.0
-        } else {
-            recipes[a].price()
-        }
-    };
-
     let mut shopping: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
     for (r, uses) in recipes.iter().zip(&sim.action_uses).filter(|x| *x.1 > 0.0) {
         for i in &r.items {
@@ -406,8 +394,8 @@ fn overview(solved: &Solved) -> Overview {
         }
     }
     // The first base, which the solver takes for granted.
-    let bases = shopping.entry(BASE_ITEM).or_insert((0.0, base));
-    bases.0 = if buys { 0.0 } else { bases.0 + 1.0 };
+    let base = solved.problem.base_price;
+    shopping.entry(BASE_ITEM).or_insert((0.0, base)).0 += 1.0;
     shopping.retain(|_, x| x.0 > 0.0);
     let mut shopping: Vec<Purchase> = shopping
         .into_iter()
@@ -433,7 +421,7 @@ fn overview(solved: &Solved) -> Overview {
     for s in (0..mdp.states.len()).filter(|&s| sim.visits[s] > 0.0 && !mdp.terminal[s]) {
         let (state, visits) = (&mdp.states[s], sim.visits[s]);
         let stage = &mut stages[done_count(model, state)];
-        stage.spend += visits * price(action(s));
+        stage.spend += visits * recipes[action(s)].price();
         if is_restart(s) {
             stage.discards += visits;
             *discards.entry(describe_discard(model, state)).or_default() += visits;
@@ -450,13 +438,11 @@ fn overview(solved: &Solved) -> Overview {
             item,
             action: r.name.clone(),
             uses,
-            spend: uses * price(a),
+            spend: uses * recipes[a].price(),
             remaining: value / uses,
         });
     }
-    if !buys {
-        stages[0].spend += base;
-    }
+    stages[0].spend += base;
     for s in &mut stages {
         s.situations.sort_by(|a, b| b.spend.total_cmp(&a.spend));
         s.situations.truncate(40);

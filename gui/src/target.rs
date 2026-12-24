@@ -39,7 +39,6 @@ fn wanted(mods: &[(&str, u32)]) -> Vec<Wanted> {
         .map(|m| Wanted {
             family: m.0.into(),
             min_level: m.1,
-            buy: None,
         })
         .collect()
 }
@@ -382,7 +381,6 @@ impl TargetScreen {
                             }
                         });
                         tier_picker(ui, class, ilvl, w);
-                        buy_price(ui, class, w);
                     });
                 }
                 if let Some(wi) = drop {
@@ -684,7 +682,6 @@ fn best_tier(class: &ItemClass, gi: usize, g: &Group, ilvl: u32) -> Wanted {
     Wanted {
         family: g.name.clone(),
         min_level: g.tiers[tier].level,
-        buy: None,
     }
 }
 
@@ -842,28 +839,4 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
                 .color(style::LOW),
         );
     }
-}
-
-/// The price of a Magic item that already has the mod, as another way to start.
-fn buy_price(ui: &mut Ui, class: &ItemClass, w: &mut Wanted) {
-    if !class
-        .pool
-        .groups
-        .iter()
-        .any(|g| g.name == w.family && g.source == Source::Normal)
-    {
-        return;
-    }
-    ui.horizontal(|ui| {
-        let mut on = w.buy.is_some();
-        let hint = "The solver may then start from a bought Magic item with this mod (this tier or better) instead of a Normal base, if that is cheaper.\n\
-                    It assumes that the item also has an unwanted mod on the other side.";
-        if ui.checkbox(&mut on, RichText::new("Buy a Magic base with it").color(style::MUTED)).on_hover_text(hint).changed() {
-            w.buy = on.then_some(20.0);
-        }
-        if let Some(price) = &mut w.buy {
-            muted(ui, "for");
-            ui.add(egui::DragValue::new(price).range(0.0..=1_000_000.0).speed(0.5).max_decimals(1).suffix(" Ex"));
-        }
-    });
 }
