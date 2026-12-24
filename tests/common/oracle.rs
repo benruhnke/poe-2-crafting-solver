@@ -7,7 +7,7 @@
 
 use poe_calc::data::{ModPool, Side};
 use poe_calc::model::{
-    Abyss, BAD, Fractured, GOOD, LevelFilter, Model, Op, Rarity, State, TWO_CRAFTED,
+    Abyss, BAD, Catalyst, Fractured, GOOD, LevelFilter, Model, Op, Rarity, State, TWO_CRAFTED,
 };
 use std::collections::HashMap;
 
@@ -15,8 +15,9 @@ use std::collections::HashMap;
 pub enum Kind {
     /// (group, tier) of the normal pool.
     Regular(usize, usize),
-    /// Desecration-only mod: true = prefix, and the regular group of the same family, if any.
-    Exclusive(bool, Option<usize>),
+    /// Desecration-only mod: true = prefix, and the regular group of the same family, if any (two for
+    /// a mod with two families, else the same one twice).
+    Exclusive(bool, Families),
     /// Mark of the Abyssal Lord; true = prefix.
     Mark(bool),
 }
@@ -39,15 +40,18 @@ pub struct Item {
     pub rune: bool,
 }
 
+/// Regular groups that share a family with a desecration-only mod: two, or one twice.
+type Families = Option<(usize, usize)>;
 type Dist = Vec<(Item, f64)>;
 
 pub struct Oracle {
+    catalysts: Vec<Catalyst>,
     pub pool: ModPool,
     pub ilvl: u32,
     /// (group, min level)
     pub targets: Vec<(usize, u32)>,
-    /// Every desecration-only mod: (prefix?, Lich, regular group of the same family).
-    pub exclusive: Vec<(bool, usize, Option<usize>)>,
+    /// Every desecration-only mod: (prefix?, Lich, regular groups of the same families).
+    pub exclusive: Vec<(bool, usize, Families)>,
     /// Junk class of each group, for choosing which mods to Forgemark.
     pub classes: Vec<Vec<usize>>,
 }
@@ -91,7 +95,10 @@ impl Oracle {
                     .clashes
                     .iter()
                     .filter(|c| is(c.side, prefix))
-                    .flat_map(|c| vec![Some(c.group); c.per_lich[lich]]);
+                    .flat_map(|c| {
+                        let pair = (c.groups[0], *c.groups.last().unwrap());
+                        vec![Some(pair); c.per_lich[lich]]
+                    });
                 let of_lich: Vec<_> = clashes
                     .chain(std::iter::repeat(None))
                     .take(per_lich[lich])
@@ -101,6 +108,7 @@ impl Oracle {
         }
         Oracle {
             pool: m.pool.clone(),
+            catalysts: m.options.catalysts.clone(),
             ilvl: m.ilvl,
             targets: m.targets.iter().map(|t| (t.group, t.min_level)).collect(),
             exclusive,
@@ -146,16 +154,18 @@ impl Oracle {
     fn has_family(&self, it: &Item, g: usize) -> bool {
         it.mods.iter().any(|m| {
             matches!(m.kind, Kind::Regular(x, _) if x == g)
-                || matches!(m.kind, Kind::Exclusive(_, Some(x)) if x == g)
+                || matches!(m.kind, Kind::Exclusive(_, Some(x)) if x.0 == g || x.1 == g)
         })
     }
 
     /// Desecration-only mods that a reveal can offer.
-    fn exclusives(&self, it: &Item, prefix: bool, lich: Option<usize>) -> Vec<Option<usize>> {
-        let ok = |x: &&(bool, usize, Option<usize>)| {
+    fn exclusives(&self, it: &Item, prefix: bool, lich: Option<usize>) -> Vec<Families> {
+        let ok = |x: &&(bool, usize, Families)| {
             x.0 == prefix
                 && lich.is_none_or(|l| l == x.1)
-                && !x.2.is_some_and(|g| self.has_family(it, g))
+                && !x
+                    .2
+                    .is_some_and(|g| self.has_family(it, g.0) || self.has_family(it, g.1))
         };
         self.exclusive.iter().filter(ok).map(|x| x.2).collect()
     }
@@ -175,7 +185,15 @@ impl Oracle {
             for &t in &rollable {
                 let best = Some(&t) == rollable.last();
                 if group.tiers[t].level >= f.min_level || (f.top_tier_exempt && best) {
-                    out.push((g, t, group.tiers[t].weight));
+                    let enhanced = f
+                        .catalyst
+                        .is_some_and(|c| group.tiers[t].tags.contains(&self.catalysts[c].tag));
+                    let factor = if enhanced {
+                        self.catalysts[f.catalyst.unwrap()].factor
+                    } else {
+                        1.0
+                    };
+                    out.push((g, t, group.tiers[t].weight * factor));
                 }
             }
         }
@@ -214,7 +232,7 @@ impl Oracle {
         &self,
         prefix: bool,
         reg: &[(usize, usize, f64)],
-        excl: &[Option<usize>],
+        excl: &[Families],
         left: usize,
         offered: &mut Vec<Kind>,
         p: f64,
@@ -246,8 +264,8 @@ impl Oracle {
     }
 
     /// Each different kind of desecration-only mod, how many there are, and what is left without one.
-    fn take_one(excl: &[Option<usize>]) -> Vec<(Option<usize>, f64, Vec<Option<usize>>)> {
-        let mut kinds: Vec<Option<usize>> = excl.to_vec();
+    fn take_one(excl: &[Families]) -> Vec<(Families, f64, Vec<Families>)> {
+        let mut kinds: Vec<Families> = excl.to_vec();
         kinds.sort();
         kinds.dedup();
         let without = |g| {
@@ -312,7 +330,7 @@ impl Oracle {
                 .copied()
                 .filter(|k| matches!(k, Kind::Exclusive(..)))
                 .collect();
-            let harmless = |k: &&Kind| !matches!(k, Kind::Exclusive(_, Some(g)) if self.targets.iter().any(|t| t.0 == *g));
+            let harmless = |k: &&Kind| !matches!(k, Kind::Exclusive(_, Some(g)) if self.targets.iter().any(|t| t.0 == g.0 || t.0 == g.1));
             let pick = pick
                 .or(special.iter().find(harmless).copied())
                 .or(special.first().copied());
@@ -757,7 +775,11 @@ impl Oracle {
                         let k = m
                             .clashes
                             .iter()
-                            .position(|c| c.group == g && is(c.side, p))
+                            .position(|c| {
+                                c.groups[0] == g.0
+                                    && *c.groups.last().unwrap() == g.1
+                                    && is(c.side, p)
+                            })
                             .unwrap();
                         Abyss::ExclusiveFamily(m.clashes[k].side, k)
                     }

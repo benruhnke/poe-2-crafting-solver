@@ -337,6 +337,7 @@ impl App {
                         (m.desecration, "bones"),
                         (m.essences, "essences"),
                         (m.fracturing, "Fracturing"),
+                        (m.catalysts, "catalysts"),
                         (m.rune, "rune"),
                     ]
                     .iter()

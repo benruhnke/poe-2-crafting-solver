@@ -1,6 +1,6 @@
 //! Reads the modifier database `data/mods.sqlite`, which `moddb build` makes.
 
-use crate::data::ModRow;
+use crate::data::{ModRow, split_tags};
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,14 @@ pub struct ClassInfo {
     pub forgemarks: [String; 3],
     /// Changes when the source data of the class changes.
     pub fingerprint: u64,
+}
+
+/// A catalyst for rings and amulets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalystInfo {
+    pub name: String,
+    /// Mods with this tag are enhanced.
+    pub tag: String,
 }
 
 pub struct ModData {
@@ -66,12 +74,27 @@ impl ModData {
         .map_err(self.err())
     }
 
+    pub fn catalysts(&self) -> Result<Vec<CatalystInfo>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name, tag FROM catalyst ORDER BY name")
+            .map_err(self.err())?;
+        stmt.query_map([], |r| {
+            Ok(CatalystInfo {
+                name: r.get(0)?,
+                tag: r.get(1)?,
+            })
+        })
+        .and_then(Iterator::collect)
+        .map_err(self.err())
+    }
+
     /// All modifiers of a class: the normal pool, then the other sections, each in source order.
     pub fn rows(&self, class: &str) -> Result<Vec<ModRow>, String> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT section, side, family, level, weight, name, stat FROM mods
+                "SELECT section, side, family, level, weight, name, stat, tags FROM mods
                  WHERE class = ?1 ORDER BY section <> 'normal', position",
             )
             .map_err(self.err())?;
@@ -85,6 +108,7 @@ impl ModData {
                     weight: r.get(4)?,
                     name: r.get(5)?,
                     stat: r.get(6)?,
+                    tags: split_tags(&r.get::<_, Option<String>>(7)?.unwrap_or_default()),
                 })
             })
             .and_then(Iterator::collect)

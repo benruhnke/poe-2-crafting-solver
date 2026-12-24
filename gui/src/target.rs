@@ -9,6 +9,7 @@ use poe_calc::model::Op;
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
     Detail, GameData, ItemClass, Line, Methods, Problem, Wanted, group_label, is_mixed_family,
+    takes_catalysts,
 };
 use poe_calc::solution::Cache;
 use poe_calc::solve::Progress;
@@ -49,6 +50,7 @@ fn examples() -> Vec<(&'static str, Problem)> {
         forgemarks: true,
         fracturing: false,
         rune: false,
+        catalysts: true,
     };
     let make = |class: &str, lines: Vec<(usize, Vec<Wanted>)>| Problem {
         class: class.into(),
@@ -96,6 +98,17 @@ fn examples() -> Vec<(&'static str, Problem)> {
                             ("CriticalStrikeChanceIncrease", 58),
                         ]),
                     ),
+                ],
+            ),
+        ),
+        (
+            "Amulet, life and Spirit",
+            make(
+                "amulet",
+                vec![
+                    (1, wanted(&[("IncreasedLife", 60)])),
+                    (1, wanted(&[("MaximumLifeIncreasePercent", 75)])),
+                    (1, wanted(&[("BaseSpirit", 54)])),
                 ],
             ),
         ),
@@ -390,12 +403,16 @@ impl TargetScreen {
             ui,
             "Orbs, Exaltation, Annulment and Erasure omens are always allowed.",
         );
+        let jewellery = takes_catalysts(&self.problem.class);
         let m = &mut self.problem.methods;
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut m.forgemarks, "Forgemarks").on_hover_text("Mark mods and reforge. Usually the biggest saving, but slower to solve.");
             ui.checkbox(&mut m.desecration, "Desecration").on_hover_text("Bones, their omens, and Essence of the Abyss.");
             ui.checkbox(&mut m.essences, "Essences").on_hover_text("Essences that add one of the wanted mods.");
             ui.checkbox(&mut m.fracturing, "Fracturing Orb").on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
+            if jewellery {
+                ui.checkbox(&mut m.catalysts, "Catalysts").on_hover_text("Omen of Catalysing Exaltation: uses up 20% catalyst quality to make the wanted mods about 5 times as likely.");
+            }
             ui.checkbox(&mut m.rune, "Astrid's Creativity").on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
         });
         if self.problem.methods.essences {

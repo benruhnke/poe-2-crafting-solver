@@ -287,6 +287,34 @@ fn shared_families() {
     compare_items(&m, &items, &reforge_ops());
 }
 
+/// Desecration-only mods with two families, like "Strength and Dexterity" on amulets: one with a
+/// target and a junk mod, one with two junk mods.
+#[test]
+fn mods_with_two_families() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200)]),
+        ("prefix", "C", &[(1, 300)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "T", &[(1, 300)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(1, 250)]),
+        ("suffix", "W", &[(1, 120)]),
+    ]);
+    use poe_calc::data::Side::Suffix;
+    let e = exclusives(&[
+        (Suffix, 0, "S+T"),
+        (Suffix, 1, "T+U"),
+        (Suffix, 2, "T"),
+        (Suffix, 2, "X"),
+    ]);
+    let m = model(p, &[("A", 50), ("S", 46)], options([0; 3], [1, 1, 2], &[]))
+        .with_exclusive_families(&e)
+        .unwrap();
+    assert_eq!(m.clashes.len(), 3);
+    println!("{} comparisons", compare(&m, false, 7));
+}
+
 /// Forgemarks: every reforge on every item, then every other operation on a sample of the reforged
 /// items (which can have up to six fractured mods).
 fn reforge_pool(targets: &[(&str, u32)], cuts: &[u32], stride: usize) {
@@ -331,4 +359,49 @@ fn reforging() {
 #[test]
 fn reforging_with_one_target_per_side() {
     reforge_pool(&[("D", 55), ("V", 55)], &[], 37);
+}
+
+/// Two catalysts; C and D only differ from B in their tags, and only one tier of S has one.
+#[test]
+fn catalysing_exaltation() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60), (83, 500)]),
+        ("prefix", "B", &[(1, 200), (45, 70)]),
+        ("prefix", "C", &[(1, 200), (45, 70)]),
+        ("prefix", "D", &[(1, 200), (45, 70)]),
+        ("prefix", "E", &[(1, 200), (45, 70)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "T", &[(20, 150), (72, 30)]),
+        ("suffix", "U", &[(1, 250), (60, 90)]),
+        ("suffix", "V", &[(55, 120)]),
+    ]);
+    let p = tag(
+        p,
+        &[
+            ("A", 1, "life"),
+            ("C", 1, "life"),
+            ("D", 1, "mana"),
+            ("S", 46, "life"),
+            ("U", 1, "life"),
+            ("U", 1, "mana"),
+        ],
+    );
+    let o = with_catalysts(options([1, 0, 2], [2, 1, 0], &[]), &["life", "mana"]);
+    let m = model(p, &[("A", 50), ("S", 46)], o);
+    assert_eq!(m.classes.len(), 6); // B + E, C, D, T, U, V
+    let mut ops = Vec::new();
+    for level in [0, 35, 50] {
+        for side in SIDES {
+            for count in [1, 2] {
+                ops.push(exalt(level, side, count));
+                ops.extend([0, 1].map(|c| catalysed(level, side, count, c)));
+            }
+        }
+    }
+    let items: Vec<Item> = Oracle::new(&m)
+        .all_items()
+        .into_iter()
+        .step_by(19)
+        .collect();
+    println!("{} comparisons", compare_items(&m, &items, &ops));
 }

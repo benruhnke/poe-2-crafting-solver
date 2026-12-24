@@ -311,9 +311,14 @@ impl Bench {
                 Kind::Mark(side) => s.abyss = m.encode_abyss(Abyss::Mark(side.into())),
                 Kind::Special(i) if self.wanted(x.kind).is_none() => {
                     let e = &self.class.exclusives[i];
-                    let clash = m.clashes.iter().position(|c| {
-                        c.side == e.side && m.pool.groups[c.group].shares_family(&e.families)
-                    });
+                    let shared = |g: &usize| m.pool.groups[*g].shares_family(&e.families);
+                    // The largest one: "Strength and Dexterity" is not the same as "Strength".
+                    let clash = (0..m.clashes.len())
+                        .filter(|&k| {
+                            let c = &m.clashes[k];
+                            c.side == e.side && c.groups.iter().all(shared)
+                        })
+                        .max_by_key(|&k| m.clashes[k].groups.len());
                     s.abyss = m.encode_abyss(clash.map_or(Abyss::Exclusive(e.side), |k| {
                         Abyss::ExclusiveFamily(e.side, k)
                     }));
@@ -1009,7 +1014,12 @@ impl Bench {
                 out.extend(
                     (0..g.tiers.len())
                         .filter(|&t| m.tier_allowed(group, t, slot.filter))
-                        .map(|tier| (Kind::Regular { group, tier }, g.tiers[tier].weight)),
+                        .map(|tier| {
+                            (
+                                Kind::Regular { group, tier },
+                                m.tier_weight(&g.tiers[tier], slot.filter),
+                            )
+                        }),
                 );
             }
         }

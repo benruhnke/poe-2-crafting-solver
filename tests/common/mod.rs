@@ -48,6 +48,7 @@ pub fn options(prefix: [usize; 3], suffix: [usize; 3], cuts: &[u32]) -> ModelOpt
         exclusive_suffix: suffix,
         exclusive_weight: 1000.0,
         level_cuts: cuts.to_vec(),
+        catalysts: vec![],
     }
 }
 
@@ -69,7 +70,7 @@ pub fn exclusives(mods: &[(Side, usize, &str)]) -> Vec<Exclusive> {
         .map(|&(side, lich, f)| Exclusive {
             side,
             lich,
-            families: vec![f.to_string()],
+            families: f.split('+').map(String::from).collect(),
             stat: String::new(),
         })
         .collect()
@@ -232,4 +233,37 @@ pub fn prob(m: &Model, s: &State, op: &Op, f: impl Fn(&State) -> bool) -> f64 {
 
 pub fn assert_close(got: f64, want: f64) {
     assert!((got - want).abs() < EPS, "got {got}, want {want}");
+}
+
+/// The same options with catalysts of these types, each with factor 5.
+pub fn with_catalysts(options: ModelOptions, tags: &[&str]) -> ModelOptions {
+    let catalysts = tags.iter().map(|t| Catalyst {
+        tag: t.to_string(),
+        factor: 5.0,
+    });
+    ModelOptions {
+        catalysts: catalysts.collect(),
+        ..options
+    }
+}
+
+/// Give the tiers of these families from this level on a tag.
+pub fn tag(mut pool: ModPool, tags: &[(&str, u32, &str)]) -> ModPool {
+    for (family, level, tag) in tags {
+        let g = pool.group_index(family).unwrap();
+        let tiers = pool.groups[g].tiers.iter_mut();
+        tiers
+            .filter(|t| t.level >= *level)
+            .for_each(|t| t.tags.push(tag.to_string()));
+    }
+    pool
+}
+
+/// An Exalt with Omen of Catalysing Exaltation.
+pub fn catalysed(level: u32, side: Option<Side>, count: u8, catalyst: usize) -> Op {
+    Op::Exalt {
+        filter: min(level).with_catalyst(Some(catalyst)),
+        side,
+        count,
+    }
 }

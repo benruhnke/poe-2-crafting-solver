@@ -7,10 +7,10 @@
 use crate::data::{
     Exclusive, Group, ModPool, ModRow, Prices, Side, Source, Tier, exclusives_from_rows,
 };
-use crate::moddata::{ClassInfo, ModData};
+use crate::moddata::{CatalystInfo, ClassInfo, ModData};
 use crate::model::{
-    Action, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, Op, Rarity, Requirement,
-    State, TargetMod,
+    Action, Catalyst, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, Op, Rarity,
+    Requirement, State, TargetMod,
 };
 use crate::prices::PriceSet;
 use crate::solve::{Control, Mdp, Policy};
@@ -47,6 +47,8 @@ pub struct ItemClass {
     pub bones: [String; 2],
     /// Forgemark material: basic, Greater, Perfect.
     pub forgemarks: [String; 3],
+    /// Empty for everything but rings and amulets.
+    pub catalysts: Vec<CatalystInfo>,
     /// Changes when any mod data of the class changes.
     pub fingerprint: u64,
 }
@@ -68,9 +70,13 @@ impl GameData {
             .into_iter()
             .map(|c| {
                 let rows = db.rows(&c.id)?;
-                ItemClass::from_rows(c, &rows)
+                let mut class = ItemClass::from_rows(c, &rows)?;
+                if takes_catalysts(&class.id) {
+                    class.catalysts = db.catalysts()?;
+                }
+                Ok(class)
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, String>>()?;
         Ok(GameData {
             classes,
             prices: prices.prices.clone(),
@@ -181,6 +187,7 @@ impl ItemClass {
                         weight: 0.0,
                         name: String::new(),
                         stat: stat.to_string(),
+                        tags: Vec::new(),
                     }],
                     name,
                     families,
@@ -234,6 +241,7 @@ impl ItemClass {
                                 weight: 0.0,
                                 name: String::new(),
                                 stat: r.stat.clone(),
+                                tags: r.tags.clone(),
                             }],
                             name,
                             families: r.families(),
@@ -266,6 +274,7 @@ impl ItemClass {
             essences,
             bones,
             forgemarks,
+            catalysts: Vec::new(),
             fingerprint,
         })
     }
@@ -294,6 +303,17 @@ pub fn fingerprint(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+/// Catalysts for the highest normal quality, 20%, at 1% each.
+pub const CATALYSTS_NEEDED: usize = 20;
+/// Factor on the weights of the enhanced mods when an Omen of Catalysing Exaltation uses up 20%
+/// quality (community tests in 0.4.0, about 5).
+pub const CATALYST_FACTOR: f64 = 5.0;
+
+/// Rings and amulets.
+pub fn takes_catalysts(class: &str) -> bool {
+    ["amulet", "ring"].contains(&class)
 }
 
 // ----- the problem -----
@@ -326,6 +346,15 @@ pub struct Methods {
     pub fracturing: bool,
     /// Astrid's Creativity: a second crafted mod.
     pub rune: bool,
+    /// Catalysts with the Omen of Catalysing Exaltation; only for rings and amulets.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub catalysts: bool,
+}
+
+/// Leaves `catalysts` out of the cache key where it has no effect, so that solutions from before
+/// it existed stay valid.
+fn is_false(x: &bool) -> bool {
+    !x
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,12 +387,15 @@ pub struct Tuning {
     pub refine_picks: bool,
     /// Use only these essences.
     pub only_essences: Option<Vec<&'static str>>,
+    /// Factor on the weights of mods that 20% catalyst quality enhances.
+    pub catalyst_factor: f64,
 }
 
 impl Problem {
     /// Same problem, same text: lines and mods in a fixed order.
     pub fn normalized(&self) -> Problem {
         let mut p = self.clone();
+        p.methods.catalysts &= takes_catalysts(&self.class);
         let key = |w: &Wanted| (w.family.clone(), w.min_level);
         for l in &mut p.lines {
             l.mods.sort_by_key(key);
@@ -629,7 +661,23 @@ impl Problem {
             all_families: self.detail == Detail::Fine,
             refine_picks: true,
             only_essences: None,
+            catalyst_factor: CATALYST_FACTOR,
         }
+    }
+
+    /// Catalysts worth offering: those that enhance a wanted mod.
+    pub fn catalysts<'a>(&self, class: &'a ItemClass) -> Vec<&'a CatalystInfo> {
+        let mut out: Vec<_> = class.catalysts.iter().collect();
+        out.retain(|c| {
+            let enhanced = |w: &Wanted| {
+                let groups = class.pool.groups.iter();
+                groups
+                    .filter(|g| g.name == w.family && g.source == Source::Normal)
+                    .any(|g| g.tiers.iter().any(|t| t.tags.contains(&c.tag)))
+            };
+            self.methods.catalysts && self.lines.iter().flat_map(|l| &l.mods).any(enhanced)
+        });
+        out
     }
 
     pub fn build_model(&self, data: &GameData, tuning: &Tuning) -> Result<Model, String> {
@@ -660,7 +708,7 @@ impl Problem {
                     .iter()
                     .copied()
                     .filter(|&b| {
-                        self.interchangeable(&pool, &targets[a], &targets[b])
+                        self.interchangeable(class, &pool, &targets[a], &targets[b])
                             && same_essences(
                                 &essences,
                                 &data.prices,
@@ -727,6 +775,14 @@ impl Problem {
             exclusive_suffix: count(Side::Suffix),
             exclusive_weight: 1000.0,
             level_cuts: vec![],
+            catalysts: self
+                .catalysts(class)
+                .iter()
+                .map(|c| Catalyst {
+                    tag: c.tag.clone(),
+                    factor: tuning.catalyst_factor,
+                })
+                .collect(),
         };
         let special = |t: &TargetMod| pool.groups[t.group].source != Source::Normal;
         let clash = |t: &TargetMod| {
@@ -757,13 +813,25 @@ impl Problem {
 
     /// Are the two targets the same up to their name, e.g. fire and cold resistance? Tier levels may
     /// differ by up to 2 (fire 48, cold 50), which is a tiny approximation (0.5% on the boots).
-    fn interchangeable(&self, pool: &ModPool, a: &TargetMod, b: &TargetMod) -> bool {
+    fn interchangeable(
+        &self,
+        class: &ItemClass,
+        pool: &ModPool,
+        a: &TargetMod,
+        b: &TargetMod,
+    ) -> bool {
         let (ta, tb) = (&pool.groups[a.group].tiers, &pool.groups[b.group].tiers);
+        let catalysts = self.catalysts(class);
+        let enhanced = |t: &Tier| -> Vec<bool> {
+            let tags = catalysts.iter().map(|c| t.tags.contains(&c.tag));
+            tags.collect()
+        };
         a.group == b.group
             || ta.len() == tb.len()
                 && ta.iter().zip(tb).all(|(x, y)| {
                     x.weight == y.weight
                         && x.level.abs_diff(y.level) <= 2
+                        && enhanced(x) == enhanced(y)
                         && (x.level >= a.min_level) == (y.level >= b.min_level)
                         && (x.level <= self.ilvl) == (y.level <= self.ilvl)
                 })
@@ -782,6 +850,7 @@ impl Problem {
         };
         let f = |lvl| LevelFilter::min(lvl, false);
         let sides = [None, Some(Side::Prefix), Some(Side::Suffix)];
+        let catalysts = self.catalysts(class);
         // The omen for a side, or nothing.
         let omen = |side: Option<Side>, kind: &str| -> Vec<String> {
             side.iter()
@@ -817,26 +886,37 @@ impl Problem {
             for side in sides {
                 let ex = format!("{pre}Exalted Orb");
                 let o = omen(side, "Exaltation");
-                r.add_omens(
-                    &format!("{pre}Exalt"),
-                    Op::Exalt {
-                        filter: f(r_lvl),
-                        side,
-                        count: 1,
-                    },
-                    vec![ex.clone()],
-                    o.clone(),
-                )?;
-                r.add_omens(
-                    &format!("{pre}Exalt"),
-                    Op::Exalt {
-                        filter: f(r_lvl),
-                        side,
-                        count: 2,
-                    },
-                    vec![ex.clone(), ex],
-                    [s("Omen of Greater Exaltation"), o].concat(),
-                )?;
+                for catalyst in std::iter::once(None).chain((0..catalysts.len()).map(Some)) {
+                    // The omen uses up all quality, so each time costs a full set of catalysts.
+                    let name = catalyst.map_or("Exalt".into(), |c| {
+                        format!("Exalt + 20% {}", catalysts[c].name)
+                    });
+                    let quality = catalyst.map_or(vec![], |c| {
+                        vec![catalysts[c].name.to_string(); CATALYSTS_NEEDED]
+                    });
+                    let o = [
+                        catalyst.map_or(vec![], |_| s("Omen of Catalysing Exaltation")),
+                        o.clone(),
+                    ]
+                    .concat();
+                    for count in [1, 2] {
+                        let greater = if count == 2 {
+                            s("Omen of Greater Exaltation")
+                        } else {
+                            vec![]
+                        };
+                        r.add_omens(
+                            &format!("{pre}{name}"),
+                            Op::Exalt {
+                                filter: f(r_lvl).with_catalyst(catalyst),
+                                side,
+                                count: count as u8,
+                            },
+                            [vec![ex.clone(); count], quality.clone()].concat(),
+                            [greater, o.clone()].concat(),
+                        )?;
+                    }
+                }
                 r.add_omens(
                     &format!("{pre}Chaos"),
                     Op::Chaos {
@@ -1365,7 +1445,7 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
             filter,
             side: None,
             count: 1,
-        } if filter.min_level == 0 => "exalt",
+        } if filter.min_level == 0 && filter.catalyst.is_none() => "exalt",
         Op::Essence { group, .. } if model.pool.groups[group].source == Source::Essence => {
             "essence"
         }

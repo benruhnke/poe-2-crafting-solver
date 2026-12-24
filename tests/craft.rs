@@ -17,6 +17,7 @@ const ALL: Methods = Methods {
     forgemarks: true,
     fracturing: true,
     rune: false,
+    catalysts: true,
 };
 
 fn data() -> &'static GameData {
@@ -163,15 +164,24 @@ fn problems() -> Vec<Problem> {
                 (1, &[("IncreasedLife", 38)]),
             ],
         ),
+        // Catalysts, and special mods that share a family with two normal ones.
+        problem(
+            "amulet",
+            ALL,
+            &[
+                (1, &[("IncreasedLife", 60)]),
+                (1, &[("Strength", 55), ("Dexterity", 55)]),
+            ],
+        ),
     ]
 }
 
 /// A bench whose model tells all mods apart, so that its odds can be compared exactly.
 fn exact_bench(p: &Problem) -> Bench {
-    let normal = if p.class == "boots_str" {
-        "MovementVelocity"
-    } else {
-        "IncreasedAttackSpeed"
+    let normal = match p.class.as_str() {
+        "boots_str" => "MovementVelocity",
+        "amulet" => "IncreasedLife",
+        _ => "IncreasedAttackSpeed",
     };
     let mut b = bench(&problem(
         &p.class,
@@ -181,6 +191,7 @@ fn exact_bench(p: &Problem) -> Bench {
             forgemarks: false,
             fracturing: false,
             rune: false,
+            catalysts: false,
         },
         &[(1, &[(normal, 1)])],
     ));
@@ -190,6 +201,7 @@ fn exact_bench(p: &Problem) -> Bench {
         all_families: true,
         refine_picks: false,
         only_essences: None,
+        catalyst_factor: CATALYST_FACTOR,
     };
     b.model = Arc::new(p.build_model(data(), &tuning).unwrap());
     b.recipes = Arc::new(p.recipes(data()).unwrap());

@@ -43,6 +43,7 @@ const NONE: Methods = Methods {
     forgemarks: false,
     fracturing: false,
     rune: false,
+    catalysts: false,
 };
 
 fn crossbow(levels: [u32; 3], methods: Methods) -> Problem {
@@ -128,6 +129,7 @@ fn xbow_tuning(lump_prefix: bool) -> Tuning {
         all_families: true,
         refine_picks: false,
         only_essences: Some(vec!["Greater Essence of Haste"]),
+        catalyst_factor: CATALYST_FACTOR,
     }
 }
 fn boots_tuning() -> Tuning {
@@ -137,6 +139,7 @@ fn boots_tuning() -> Tuning {
         all_families: false,
         refine_picks: true,
         only_essences: None,
+        catalyst_factor: CATALYST_FACTOR,
     }
 }
 
@@ -523,6 +526,7 @@ fn impossible_special_targets_are_explained() {
         forgemarks: true,
         fracturing: false,
         rune: false,
+        catalysts: false,
     };
     let error = |methods, lines| {
         Problem {
@@ -666,6 +670,7 @@ fn cost_of_a_recipe_is_the_sum_of_its_items() {
         forgemarks: true,
         fracturing: true,
         rune: true,
+        catalysts: false,
     };
     for p in [crossbow(T3, all), boots(all)] {
         let list = p.recipes(&d).unwrap();
@@ -705,4 +710,80 @@ fn labels_are_readable() {
             );
         }
     }
+}
+
+/// Catalysts are only offered where they can enhance a wanted mod, and cost a full set each time.
+#[test]
+fn catalysts_for_amulets() {
+    let on = Methods {
+        catalysts: true,
+        ..NONE
+    };
+    let amulet = |family: &str, methods| Problem {
+        class: "amulet".into(),
+        ilvl: 82,
+        base_price: 1.0,
+        lines: vec![line(1, &[(family, 1)])],
+        methods,
+        detail: Detail::Fast,
+    };
+    let d = data("");
+    let life = amulet("IncreasedLife", on);
+    let recipes = life.recipes(&d).unwrap();
+    let extra = recipes.len() - amulet("IncreasedLife", NONE).recipes(&d).unwrap().len();
+    assert_eq!(extra, 18); // 3 grades, 3 sides, 1 or 2 mods
+    let name = "Greater Exalt + 20% Flesh Catalyst + Catalysing Exaltation + Sinistral Exaltation";
+    let r = recipes.iter().find(|r| r.action.name == name).unwrap();
+    let p = |x| d.prices.get(x).unwrap();
+    let cost = p("Greater Exalted Orb")
+        + 20.0 * p("Flesh Catalyst")
+        + p("Omen of Catalysing Exaltation")
+        + p("Omen of Sinistral Exaltation");
+    assert!((r.action.cost - cost).abs() < 1e-9);
+    // Spirit has no tag, and crossbows take no catalysts: then the switch changes nothing.
+    let n = |x: Problem| x.recipes(&d).unwrap().len();
+    assert_eq!(n(amulet("BaseSpirit", on)), n(amulet("BaseSpirit", NONE)));
+    let [a, b] = [on, NONE].map(|m| crossbow([1; 3], m).key(&d).unwrap());
+    assert_eq!(a, b);
+    assert!(!b.contains("catalysts"));
+}
+
+/// The numbers in `research/amulet_sample.md`: T1 life, T1 % life and T1 Spirit.
+#[test]
+fn amulet_sample() {
+    let d = data("");
+    let problem = |catalysts, detail| {
+        let t = |family, level| line(1, &[(family, level)]);
+        Problem {
+            class: "amulet".into(),
+            ilvl: 82,
+            base_price: 1.0,
+            lines: vec![
+                t("IncreasedLife", 60),
+                t("MaximumLifeIncreasePercent", 75),
+                t("BaseSpirit", 54),
+            ],
+            methods: Methods {
+                desecration: true,
+                forgemarks: true,
+                catalysts,
+                ..NONE
+            },
+            detail,
+        }
+    };
+    let cost = |catalysts, detail| {
+        let p = problem(catalysts, detail);
+        let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
+        (s.cost() / 306.0 * 10.0).round() / 10.0
+    };
+    assert_eq!(cost(false, Detail::Fast), 77.1);
+    assert_eq!(cost(true, Detail::Fast), 47.8);
+    // Mods for two attributes, whose families this setting tracks. Solving it takes minutes.
+    let mut p = problem(true, Detail::Fine);
+    p.lines.truncate(1);
+    assert!(
+        p.build_model(&d, &p.tuning(d.class("amulet").unwrap()))
+            .is_ok()
+    );
 }

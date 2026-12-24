@@ -100,7 +100,7 @@ fn shared_families() {
         let m = real_model(class, &[]);
         m.clashes
             .iter()
-            .map(|c| (m.pool.groups[c.group].name.clone(), c.side, c.per_lich))
+            .map(|c| (m.pool.groups[c.groups[0]].name.clone(), c.side, c.per_lich))
             .collect::<Vec<_>>()
     };
     let s = String::from;
