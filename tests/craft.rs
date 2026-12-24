@@ -163,6 +163,24 @@ fn problems() -> Vec<Problem> {
                 (1, &[("IncreasedLife", 38)]),
             ],
         ),
+        // A bloodforged mod or a normal one. An unwanted one shares its family with a normal mod.
+        problem(
+            "amulet",
+            Methods {
+                catalysts: false,
+                ..ALL
+            },
+            &[
+                (1, &[("IncreasedLife", 33)]),
+                (
+                    1,
+                    &[
+                        ("Bloodforged: Grants Skill: Spellslinger", 1),
+                        ("IncreaseSocketedGemLevel", 41),
+                    ],
+                ),
+            ],
+        ),
         // Catalysts, and special mods that share a family with two normal ones.
         problem(
             "amulet",
@@ -324,7 +342,11 @@ fn concrete_results_match_the_modeler() {
                             b.kernel(&it, a).unwrap().into_iter().collect();
                         let adds = match op {
                             Op::Alchemy | Op::Desecrate { .. } => 9,
-                            Op::Reforge { prefix, suffix } => prefix.count + suffix.count,
+                            Op::Reforge {
+                                prefix,
+                                suffix,
+                                bloodmark,
+                            } => prefix.count + suffix.count + u8::from(!bloodmark.is_empty()),
                             _ => 1,
                         };
                         if adds <= 1 {

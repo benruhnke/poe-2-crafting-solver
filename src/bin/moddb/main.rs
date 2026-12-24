@@ -111,6 +111,8 @@ enum Section {
     #[value(name = "perfect_essence")]
     PerfectEssence,
     Corrupted,
+    /// From Bloodmarks
+    Bloodforged,
     All,
 }
 
@@ -162,6 +164,7 @@ fn run(cli: &Cli) -> Res<()> {
                         count(*) FILTER (WHERE section='essence') AS essence,
                         count(*) FILTER (WHERE section='perfect_essence') AS perfect_essence,
                         count(*) FILTER (WHERE section='corrupted') AS corrupted,
+                        count(*) FILTER (WHERE section='bloodforged') AS bloodforged,
                         (SELECT count(*) FROM base_item b WHERE b.item_class_id = c.id) AS bases,
                         CASE c.solver WHEN 1 THEN 'yes' ELSE 'no' END AS solver
                  FROM mods JOIN item_class c ON c.name = class GROUP BY c.id ORDER BY c.id",

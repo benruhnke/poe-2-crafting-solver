@@ -37,11 +37,20 @@ pub struct EssenceMod {
     pub tier: usize,
 }
 
+/// Currency that puts a Bloodmark in place of a suffix.
+#[derive(Clone, Debug)]
+pub struct Bloodvial {
+    pub name: String,
+    /// Groups of the bloodforged mods it can give.
+    pub groups: Vec<usize>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ItemClass {
     pub id: String,
     pub name: String,
-    /// Normal groups first, then one group per special mod (desecration-only or essence-only).
+    /// Normal groups first, then one group per special mod (desecration-only, essence-only or
+    /// bloodforged).
     pub pool: ModPool,
     pub exclusives: Vec<Exclusive>,
     /// Group of each of the `exclusives`.
@@ -53,6 +62,8 @@ pub struct ItemClass {
     pub bones: Vec<String>,
     /// Forgemark material: basic, Greater, Perfect. Empty if there is none for the class.
     pub forgemarks: Vec<String>,
+    /// Empty if there is none for the class, or if no modifiers are known.
+    pub bloodvials: Vec<Bloodvial>,
     /// Empty for everything but rings and amulets.
     pub catalysts: Vec<CatalystInfo>,
     /// The base items the player can choose from.
@@ -277,6 +288,35 @@ impl ItemClass {
                 });
             }
         }
+        let mut bloodvials: Vec<Bloodvial> = Vec::new();
+        for r in rows.iter().filter(|r| r.section == "bloodforged") {
+            let name = format!("Bloodforged: {}", r.stat);
+            let side = r.side()?;
+            let group = pool.group_index(&name).unwrap_or_else(|_| {
+                pool.groups.push(Group {
+                    tiers: vec![Tier {
+                        level: r.level,
+                        weight: 0.0,
+                        name: String::new(),
+                        stat: r.stat.clone(),
+                        tags: r.tags.clone(),
+                    }],
+                    name,
+                    families: r.families(),
+                    source: Source::Bloodforged,
+                    side,
+                    max_quality: 0,
+                });
+                pool.groups.len() - 1
+            });
+            match bloodvials.iter_mut().find(|v| v.name == r.name) {
+                Some(v) => v.groups.push(group),
+                None => bloodvials.push(Bloodvial {
+                    name: r.name.clone(),
+                    groups: vec![group],
+                }),
+            }
+        }
         Ok(ItemClass {
             id,
             name,
@@ -287,6 +327,7 @@ impl ItemClass {
             category,
             bones,
             forgemarks,
+            bloodvials,
             catalysts: Vec::new(),
             bases: Vec::new(),
             fingerprint,
@@ -302,6 +343,13 @@ impl ItemClass {
             .filter(|&i| t[i].level <= ilvl)
             .map(|i| (i, t.len() - i))
             .collect()
+    }
+
+    /// The Bloodvials that can give the mod of a group.
+    pub fn bloodvials_for(&self, group: usize) -> impl Iterator<Item = &Bloodvial> {
+        self.bloodvials
+            .iter()
+            .filter(move |v| v.groups.contains(&group))
     }
 
     /// The essence that alone gives the mod of a group, for `Source::Essence`.
@@ -460,14 +508,37 @@ impl Problem {
         } else {
             ""
         };
+        // The fingerprint leaves these out, so that adding them kept all other solutions valid.
+        let bloodmarks: String = self
+            .bloodvials(class)
+            .iter()
+            .map(|v| {
+                let mods = v.groups.iter().map(|&g| &class.pool.groups[g]);
+                let mods: Vec<String> = mods
+                    .map(|g| format!("{} {}", g.families.join("+"), g.name))
+                    .collect();
+                format!("{}: {}\n", v.name, mods.join("; "))
+            })
+            .collect();
         let mut problem = self.normalized();
         problem.base = None;
         let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
         Ok(format!(
-            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{limit}{}",
+            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{limit}{bloodmarks}{}",
             class.fingerprint,
             prices.join("\n")
         ))
+    }
+
+    /// Bloodvials that can give a wanted mod.
+    fn bloodvials<'a>(&self, class: &'a ItemClass) -> Vec<&'a Bloodvial> {
+        let wanted = |g: &usize| {
+            let name = &class.pool.groups[*g].name;
+            let mut mods = self.lines.iter().flat_map(|l| &l.mods);
+            mods.any(|w| w.family == *name)
+        };
+        let vials = class.bloodvials.iter();
+        vials.filter(|v| v.groups.iter().any(wanted)).collect()
     }
 
     /// Is the item level low enough for the normal Forgemark material?
@@ -547,6 +618,16 @@ impl Problem {
                             )
                         })?;
                     }
+                    Source::Bloodforged => {
+                        let group = class.pool.group_index(&w.family)?;
+                        let mut vials = class.bloodvials_for(group);
+                        if !vials.any(|v| data.prices.get(&v.name).is_ok()) {
+                            return Err(format!(
+                                "There is no price for a Bloodvial, the only way to get: {}",
+                                group_label(g)
+                            ));
+                        }
+                    }
                     _ => {}
                 }
                 seen.push(&w.family);
@@ -562,17 +643,20 @@ impl Problem {
                 ));
             }
         }
-        if !self.can_exist(class, 6, 6)? {
+        if !self.can_exist(class, 6, 6, 6)? {
             return Err(
                 "Two of the wanted mods belong to one family, so they can't be on the same item."
                     .into(),
             );
         }
-        if !self.can_exist(class, 1, 6)? {
+        if !self.can_exist(class, 1, 6, 6)? {
             return Err("An item can only have one desecrated mod.".into());
         }
-        if !self.can_exist(class, 1, 1)? {
-            if !self.can_exist(class, 1, 2)? {
+        if !self.can_exist(class, 1, 6, 1)? {
+            return Err("An item can only have one bloodforged mod.".into());
+        }
+        if !self.can_exist(class, 1, 1, 1)? {
+            if !self.can_exist(class, 1, 2, 1)? {
                 return Err("An item can have at most two mods from essences.".into());
             }
             if !self.methods.rune {
@@ -591,51 +675,47 @@ impl Problem {
     }
 
     /// Is there an item that meets all lines, with at most this many mods that only desecration
-    /// and only essences give, and no two of one family?
+    /// and only essences and only Bloodmarks give, and no two of one family?
     fn can_exist(
         &self,
         class: &ItemClass,
         desecrated: usize,
         crafted: usize,
+        bloodforged: usize,
     ) -> Result<bool, String> {
         // All mods in a row, each taken or not.
-        fn go(
-            lines: &[(usize, Vec<&Group>)],
-            taken: &mut Vec<Group>,
-            desecrated: usize,
-            crafted: usize,
-        ) -> bool {
+        fn go(lines: &[(usize, Vec<&Group>)], taken: &mut Vec<Group>, left: [usize; 3]) -> bool {
             let Some((&(count, ref mods), rest)) = lines.split_first() else {
                 return true;
             };
             if count == 0 {
-                return go(rest, taken, desecrated, crafted);
+                return go(rest, taken, left);
             }
             if mods.len() < count {
                 return false;
             }
             let (g, others) = (mods[0], mods[1..].to_vec());
-            let (d, c) = match g.source {
-                Source::Desecration(_) => (1, 0),
-                Source::Essence => (0, 1),
-                Source::Normal => (0, 0),
+            let uses = match g.source {
+                Source::Desecration(_) => [1, 0, 0],
+                Source::Essence => [0, 1, 0],
+                Source::Bloodforged => [0, 0, 1],
+                Source::Normal => [0, 0, 0],
             };
             let mut next = vec![(count, others.clone())];
             next.extend_from_slice(rest);
-            if d <= desecrated
-                && c <= crafted
+            if (0..3).all(|k| uses[k] <= left[k])
                 && !taken.iter().any(|t| t.shares_family(&g.families))
             {
                 next[0].0 = count - 1;
                 taken.push(g.clone());
-                let ok = go(&next, taken, desecrated - d, crafted - c);
+                let ok = go(&next, taken, [0, 1, 2].map(|k| left[k] - uses[k]));
                 taken.pop();
                 if ok {
                     return true;
                 }
                 next[0].0 = count;
             }
-            go(&next, taken, desecrated, crafted)
+            go(&next, taken, left)
         }
         let group = |w: &Wanted| Ok(&class.pool.groups[class.pool.group_index(&w.family)?]);
         let lines = self
@@ -651,7 +731,11 @@ impl Problem {
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Ok(go(&lines, &mut Vec::new(), desecrated, crafted))
+        Ok(go(
+            &lines,
+            &mut Vec::new(),
+            [desecrated, crafted, bloodforged],
+        ))
     }
 
     /// Different crafted mods one item could get from these essences: at most one from those for
@@ -761,7 +845,7 @@ impl Problem {
             && self.max_quality(class)? < QUALITY_CAP
             && !wanted
             && needed < self.max_affixes(class)?[g.side as usize]
-            && self.can_exist(class, 1, 0)?
+            && self.can_exist(class, 1, 0, 1)?
             && g.tiers[e.tier].level <= self.ilvl
             && data.prices.get(&e.currency).is_ok();
         Ok(useful.then_some(e))
@@ -936,7 +1020,8 @@ impl Problem {
         for set in twins {
             model = model.with_interchangeable(set)?;
         }
-        if self.methods.forgemarks && model.junk_can_be_fatal() {
+        let reforges = self.methods.forgemarks || !self.bloodvials(class).is_empty();
+        if reforges && model.junk_can_be_fatal() {
             model = model.with_merged_dead_states()?;
         }
         if self.methods.desecration && tuning.refine_picks {
@@ -1094,7 +1179,7 @@ impl Problem {
         // Different crafted mods an item could get; the Abyssal Mark is one, too.
         let mut crafted = usize::from(self.methods.desecration);
         let two_needed =
-            self.methods.essences && self.methods.rune && !self.can_exist(class, 1, 1)?;
+            self.methods.essences && self.methods.rune && !self.can_exist(class, 1, 1, 1)?;
         if self.methods.essences {
             let chosen = self.essences(data, tuning)?;
             crafted += self.crafted_sources(class, &chosen)?;
@@ -1178,7 +1263,10 @@ impl Problem {
                 }
             }
         }
-        if self.methods.forgemarks {
+        // Bloodmarks are offered whenever a bloodforged mod is wanted, alone or with Forgemarks.
+        let vials = self.bloodvials(class).into_iter();
+        let vials: Vec<_> = vials.filter(|v| data.prices.get(&v.name).is_ok()).collect();
+        if self.methods.forgemarks || !vials.is_empty() {
             // One grade per side. A new mod is fractured, so it has to hit the target once the side
             // has no slot to spare; more than 3 such hits at once are hopeless.
             let mut needed = [0usize; 2];
@@ -1189,7 +1277,7 @@ impl Problem {
             let max = self.max_affixes(class)?;
             let mut marks = vec![(Marks::NONE, String::new())];
             for (item, min_level) in class.forgemarks.iter().zip([0, 35, 50]) {
-                if min_level == 0 && !self.takes_normal_forgemarks() {
+                if !self.methods.forgemarks || min_level == 0 && !self.takes_normal_forgemarks() {
                     continue;
                 }
                 marks.extend(
@@ -1197,32 +1285,36 @@ impl Problem {
                         .map(|count| (Marks { count, min_level }, item.clone())),
                 );
             }
-            for (prefix, pi) in &marks {
-                for (suffix, si) in &marks {
-                    let hits = (prefix.count as usize + needed[0]).saturating_sub(max[0])
-                        + (suffix.count as usize + needed[1]).saturating_sub(max[1]);
-                    let too_many = prefix.count as usize > max[0] || suffix.count as usize > max[1];
-                    if prefix.count + suffix.count == 0 || too_many || hits > 3 {
-                        continue;
+            for vial in std::iter::once(None).chain(vials.into_iter().map(Some)) {
+                let blood = usize::from(vial.is_some());
+                for (prefix, pi) in &marks {
+                    for (suffix, si) in &marks {
+                        let (np, ns) = (prefix.count as usize, suffix.count as usize);
+                        let hits = (np + needed[0]).saturating_sub(max[0])
+                            + (ns + blood + needed[1]).saturating_sub(max[1]);
+                        if np + ns + blood == 0 || np > max[0] || ns + blood > max[1] || hits > 3 {
+                            continue;
+                        }
+                        let mut parts: Vec<String> = [(np, pi, "prefix"), (ns, si, "suffix")]
+                            .iter()
+                            .filter(|x| x.0 > 0)
+                            .map(|x| format!("{} {} on {}", x.0, x.1, x.2))
+                            .collect();
+                        let mut items = [vec![pi.clone(); np], vec![si.clone(); ns]].concat();
+                        if let Some(v) = vial {
+                            parts.push(format!("{} on suffix", v.name));
+                            items.push(v.name.clone());
+                        }
+                        r.add(
+                            format!("Reforge ({})", parts.join(", ")),
+                            Op::Reforge {
+                                prefix: *prefix,
+                                suffix: *suffix,
+                                bloodmark: vial.map_or(vec![], |v| v.groups.clone()),
+                            },
+                            items,
+                        )?;
                     }
-                    let parts: Vec<String> = [(prefix, pi, "prefix"), (suffix, si, "suffix")]
-                        .iter()
-                        .filter(|x| x.0.count > 0)
-                        .map(|x| format!("{} {} on {}", x.0.count, x.1, x.2))
-                        .collect();
-                    let items = [
-                        vec![pi.clone(); prefix.count as usize],
-                        vec![si.clone(); suffix.count as usize],
-                    ]
-                    .concat();
-                    r.add(
-                        format!("Reforge ({})", parts.join(", ")),
-                        Op::Reforge {
-                            prefix: *prefix,
-                            suffix: *suffix,
-                        },
-                        items,
-                    )?;
                 }
             }
         }
@@ -1235,7 +1327,7 @@ impl Problem {
     fn essences(&self, data: &GameData, tuning: &Tuning) -> Result<Vec<EssenceMod>, String> {
         let class = data.class(&self.class)?;
         let mut out = Vec::new();
-        let two_needed = self.methods.rune && !self.can_exist(class, 1, 1)?;
+        let two_needed = self.methods.rune && !self.can_exist(class, 1, 1, 1)?;
         for w in self.lines.iter().flat_map(|l| &l.mods) {
             let group = class.pool.group_index(&w.family)?;
             if two_needed && class.pool.groups[group].source == Source::Normal {
@@ -1519,43 +1611,46 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
     let source = |i: usize| model.pool.groups[model.targets[i].group].source;
     let choose = |s: &State| -> Vec<&'static str> {
         // Special targets that are still useful.
-        let missing = |essence: bool| {
+        let missing = |wanted: fn(Source) -> bool| {
             model
                 .requirements
                 .iter()
                 .filter(|r| model.good_count(s, r) < r.count)
                 .flat_map(|r| &r.members)
-                .any(|&i| {
-                    s.tgt[i] == 0
-                        && if essence {
-                            source(i) == Source::Essence
-                        } else {
-                            matches!(source(i), Source::Desecration(_))
-                        }
-                })
+                .any(|&i| s.tgt[i] == 0 && wanted(source(i)))
         };
         let room: usize = model.options.max_affixes.iter().sum();
+        let essence = missing(|s| s == Source::Essence);
+        let bone = missing(|s| matches!(s, Source::Desecration(_)));
+        let blood = missing(|s| s == Source::Bloodforged);
         if model.is_dead(s) {
             return vec!["restart"];
         }
         match s.rarity {
             // On some bases a Magic item has no room for mods.
             Rarity::Normal => vec!["transmute", "alchemy"],
-            Rarity::Magic if missing(true) => vec!["essence", "regal"],
+            Rarity::Magic if essence => vec!["essence", "regal"],
             Rarity::Magic => vec!["regal"],
             Rarity::Rare if model.total_mods(s) < room => vec!["exalt", "restart"],
-            Rarity::Rare if missing(true) => vec![
+            Rarity::Rare if essence => vec![
                 "perfect essence",
                 "rune",
-                if missing(false) { "bone" } else { "restart" },
+                if bone { "bone" } else { "restart" },
                 "restart",
             ],
-            Rarity::Rare if missing(false) => vec!["bone", "restart"],
+            Rarity::Rare if bone => vec!["bone", "restart"],
+            // Last, because the others may remove a suffix that is still needed.
+            Rarity::Rare if blood => vec!["bloodmark", "restart"],
             Rarity::Rare => vec!["restart"],
         }
     };
     let kind = |op: &Op| match *op {
         Op::Restart => "restart",
+        Op::Reforge {
+            prefix: Marks::NONE,
+            suffix: Marks::NONE,
+            ..
+        } => "bloodmark",
         Op::Transmute(f) if f.min_level == 0 => "transmute",
         Op::Alchemy => "alchemy",
         Op::Regal(f) if f.min_level == 0 => "regal",

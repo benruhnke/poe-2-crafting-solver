@@ -899,6 +899,79 @@ fn maximum_quality() {
     assert_eq!(cost("High", true), 7741.0);
 }
 
+/// Bloodforged mods as targets: cost of the plain case, wrong targets, and what they do to the key.
+#[test]
+fn bloodforged_targets() {
+    let d = data("");
+    let problem = |class: &str, lines: &[Line], methods| Problem {
+        class: class.into(),
+        ilvl: 82,
+        base: None,
+        base_price: 1.0,
+        lines: lines.to_vec(),
+        methods,
+        detail: Detail::Fast,
+    };
+    let spellslinger = "Bloodforged: Grants Skill: Spellslinger";
+    let cost = |p: &Problem| solve(&d, p, Arc::new(Control::default())).unwrap().cost();
+    // One of the 6 mods of the Bloodvial of Rithva on amulets. Every try needs a new item with a
+    // suffix: a Transmute, and an Augment if it gave a prefix.
+    let vial = d.prices.get("Bloodvial of Rithva").unwrap();
+    let plain = problem("amulet", &[line(1, &[(spellslinger, 1)])], NONE);
+    let c = cost(&plain);
+    assert!(c > 6.0 * (vial + 1.0) && c < 6.0 * (vial + 3.0), "{c}");
+    // Only the Bloodvial that can give the mod is offered.
+    let items = |p: &Problem| -> Vec<String> {
+        let list = p.recipes(&d).unwrap();
+        let all = list.iter().flat_map(|r| r.items.iter());
+        all.map(|i| i.item.clone()).collect()
+    };
+    assert!(items(&plain).contains(&"Bloodvial of Rithva".to_string()));
+    assert!(!items(&plain).contains(&"Bloodvial of Sevira".to_string()));
+    let unleash = problem(
+        "amulet",
+        &[line(1, &[("Bloodforged: Grants Skill: Unleash", 1)])],
+        NONE,
+    );
+    assert!(items(&unleash).contains(&"Bloodvial of Sevira".to_string()));
+    let life = problem("amulet", &[line(1, &[("IncreasedLife", 60)])], NONE);
+    assert!(!items(&life).iter().any(|i| i.contains("Bloodvial")));
+    assert!(!life.key(&d).unwrap().contains("Bloodvial"));
+    assert!(plain.key(&d).unwrap().contains("Bloodvial of Rithva: "));
+
+    let two = [
+        line(1, &[(spellslinger, 1)]),
+        line(1, &[("Bloodforged: Warcries inflict Blind", 1)]),
+    ];
+    let error = problem("amulet", &two, NONE).check(&d).unwrap_err();
+    assert!(error.contains("one bloodforged mod"), "{error}");
+    let mut low = plain.clone();
+    low.ilvl = 64;
+    assert!(low.check(&d).unwrap_err().contains("item level"));
+
+    // With Forgemarks, other targets and other special mods.
+    let all = Methods {
+        desecration: true,
+        forgemarks: true,
+        fracturing: true,
+        ..NONE
+    };
+    let lines = [
+        line(1, &[("IncreasedLife", 60)]),
+        line(1, &[(spellslinger, 1)]),
+    ];
+    let with = cost(&problem("amulet", &lines, all));
+    let without = cost(&problem("amulet", &lines, NONE));
+    println!("life and Spellslinger: {with:.0} Ex, only orbs {without:.0} Ex");
+    assert!(with <= without * (1.0 + 1e-6));
+    let ice = "Bloodforged: Trigger Ice Fragments when you Hit a Frozen enemy";
+    let lines = [line(1, &[("PhysicalDamage", 75)]), line(1, &[(ice, 1)])];
+    println!(
+        "crossbow: {:.0} Ex",
+        cost(&problem("crossbow", &lines, all))
+    );
+}
+
 /// Bases that allow more or fewer prefixes and suffixes.
 #[test]
 fn other_affix_limits() {
@@ -946,6 +1019,19 @@ fn other_affix_limits() {
     .unwrap();
     let first = s.mdp.choices[s.mdp.start][s.policy[s.mdp.start]].action;
     assert_eq!(s.recipes[first].action.name, "Alchemy");
+
+    // A bloodforged mod takes the only suffix, or one of two on a base without Magic items.
+    for base in ["Penumbra Amulet", "Distorted Amulet"] {
+        let spellslinger = ("Bloodforged: Grants Skill: Spellslinger", 1);
+        let p = Problem {
+            class: "amulet".into(),
+            ..ring(Some(base), &[life, spellslinger])
+        };
+        let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
+        println!("{base} with Spellslinger: {:.0}", s.cost());
+        let sim = s.mdp.simulate(&s.policy, 20_000, 50_000_000, 5);
+        assert!((sim.mean / s.cost() - 1.0).abs() < 0.05);
+    }
 
     // The limits belong to the target check and the key.
     let check = |base, families: &[(&str, u32)]| ring(base, families).check(&d);

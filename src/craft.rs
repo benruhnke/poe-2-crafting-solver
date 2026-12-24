@@ -152,6 +152,8 @@ struct Slot {
     /// Reveal at the Well of Souls, with the Lich of the omen.
     reveal: Option<Option<usize>>,
     fractured: bool,
+    /// For a Bloodmark: the groups it can become.
+    bloodmark: Vec<usize>,
 }
 
 /// Advice for an item state.
@@ -802,6 +804,7 @@ impl Bench {
             filter: *filter,
             reveal: None,
             fractured: false,
+            bloodmark: vec![],
         };
         let slots: Vec<Slot> = match op {
             Op::Transmute(f) | Op::Augment(f) | Op::Regal(f) => vec![one(None, f)],
@@ -830,22 +833,29 @@ impl Bench {
                     filter: LevelFilter::min(min, true),
                     reveal: Some(*lich),
                     fractured: false,
+                    bloodmark: vec![],
                 }]
             }
-            Op::Reforge { prefix, suffix } => [
-                (Side::Prefix, prefix, marked[0]),
-                (Side::Suffix, suffix, marked[1]),
-            ]
-            .into_iter()
-            .flat_map(|(s, m, n)| {
-                (0..n).map(move |_| Slot {
-                    side: Some(s),
-                    filter: LevelFilter::min(m.min_level, false),
+            Op::Reforge {
+                prefix,
+                suffix,
+                bloodmark,
+            } => {
+                let slot = |side, min_level, bloodmark| Slot {
+                    side: Some(side),
+                    filter: LevelFilter::min(min_level, false),
                     reveal: None,
                     fractured: true,
-                })
-            })
-            .collect(),
+                    bloodmark,
+                };
+                let blood = usize::from(!bloodmark.is_empty());
+                let mut slots = Vec::new();
+                slots.extend((0..blood).map(|_| slot(Side::Suffix, 0, bloodmark.clone())));
+                slots.extend((0..marked[0]).map(|_| slot(Side::Prefix, prefix.min_level, vec![])));
+                let suffixes = marked[1].saturating_sub(blood);
+                slots.extend((0..suffixes).map(|_| slot(Side::Suffix, suffix.min_level, vec![])));
+                slots
+            }
             _ => Vec::new(),
         };
         if let Op::EssenceOfAbyss { .. } = op {
@@ -897,6 +907,9 @@ impl Bench {
             let what = slot.side.map_or("mod", side_name);
             let question = match (&slot.reveal, slot.fractured) {
                 (Some(_), _) => "Which of the revealed mods did you take?".to_string(),
+                _ if !slot.bloodmark.is_empty() => {
+                    format!("What did the Bloodmark become?{nth}")
+                }
                 (_, true) => format!("Which fractured {what} appeared?{nth}"),
                 _ => format!("Which new {what} appeared?{nth}"),
             };
@@ -963,13 +976,20 @@ impl Bench {
                 })
                 .collect()
         };
-        if let Op::Reforge { prefix, suffix } = op {
-            for (side, m) in [(Side::Prefix, prefix), (Side::Suffix, suffix)] {
+        if let Op::Reforge {
+            prefix,
+            suffix,
+            bloodmark,
+        } = op
+        {
+            // It does not matter which of the marked suffixes gets the Bloodmark.
+            let suffixes = suffix.count + u8::from(!bloodmark.is_empty());
+            for (side, count) in [(Side::Prefix, prefix.count), (Side::Suffix, suffixes)] {
                 let done = picked
                     .iter()
                     .filter(|&&i| self.side(it.mods[i].kind) == side)
                     .count();
-                if done < m.count as usize {
+                if done < count as usize {
                     // Best mods to mark first, never a good target.
                     let mut from = on(Some(side));
                     from.retain(|i| {
@@ -985,7 +1005,7 @@ impl Bench {
                             "Which {} do you mark? ({} of {}, best choice first)",
                             side_name(side),
                             done + 1,
-                            m.count
+                            count
                         ),
                         from,
                     ));
@@ -1068,7 +1088,16 @@ impl Bench {
         };
         let fits = |s: Side| slot.side.is_none_or(|x| x == s) && self.room(it, s) > 0;
         let mut out: Vec<(Kind, f64)> = Vec::new();
+        for &group in &slot.bloodmark {
+            let g = &m.pool.groups[group];
+            if fits(g.side) && !present(g) && g.tiers[0].level <= m.ilvl {
+                out.push((Kind::Regular { group, tier: 0 }, 1.0));
+            }
+        }
         for (group, g) in m.pool.groups.iter().enumerate() {
+            if !slot.bloodmark.is_empty() {
+                break;
+            }
             if g.source == Source::Normal && fits(g.side) && !present(g) {
                 out.extend(
                     (0..g.tiers.len())

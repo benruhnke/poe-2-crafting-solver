@@ -556,6 +556,7 @@ fn build_actions(model: &Model, prices: &Prices, sc: &Scenario) -> Result<Vec<Ac
                         Op::Reforge {
                             prefix: *prefix,
                             suffix: *suffix,
+                            bloodmark: vec![],
                         },
                         pc + sc,
                     );

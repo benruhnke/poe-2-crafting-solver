@@ -8,6 +8,7 @@ mod common;
 
 use common::oracle::{Item, Oracle};
 use common::*;
+use poe_calc::data::Source;
 use poe_calc::model::{Model, Op, Rarity, State};
 use std::collections::HashMap;
 
@@ -359,6 +360,75 @@ fn reforging() {
 #[test]
 fn reforging_with_one_target_per_side() {
     reforge_pool(&[("D", 55), ("V", 55)], &[], 37);
+}
+
+/// Bloodmarks, alone and with Forgemarks. One bloodforged mod is a target and shares its family with a
+/// normal mod, as does an unwanted one.
+fn bloodmark_pool(targets: &[(&str, u32)]) {
+    let mut p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200)]),
+        ("prefix", "C", &[(1, 200)]),
+        ("prefix", "D", &[(38, 300)]),
+        ("prefix", "E", &[(1, 90)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "T", &[(20, 150), (72, 30)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(55, 120)]),
+        ("suffix", "Blood T", &[(65, 1)]),
+        ("suffix", "Blood U", &[(65, 1)]),
+        ("suffix", "Blood X", &[(65, 1)]),
+        ("suffix", "Blood Y", &[(65, 1)]),
+    ]);
+    let blood: Vec<usize> = (0..p.groups.len())
+        .filter(|&g| p.groups[g].name.starts_with("Blood"))
+        .collect();
+    for &g in &blood {
+        let x = &mut p.groups[g];
+        x.source = Source::Bloodforged;
+        x.tiers[0].weight = 0.0;
+        x.families = vec![x.name[6..].to_string()];
+    }
+    let m = model(p, targets, options([1, 0, 2], [2, 1, 0], &[]));
+    let o = Oracle::new(&m);
+    let is_blood = |x: &common::oracle::Mod| matches!(x.kind, common::oracle::Kind::Regular(g, _) if blood.contains(&g));
+    let items: Vec<Item> = o
+        .all_items()
+        .into_iter()
+        .filter(|x| !x.mods.iter().any(is_blood))
+        .step_by(31)
+        .collect();
+    let mut ops = Vec::new();
+    // Two Bloodvials with different mods.
+    for pool in [blood.clone(), blood[1..3].to_vec()] {
+        for op in std::iter::once(reforge((0, 0), (0, 0))).chain(reforge_ops(&m)) {
+            let Op::Reforge { prefix, suffix, .. } = op else {
+                unreachable!()
+            };
+            ops.push(Op::Reforge {
+                prefix,
+                suffix,
+                bloodmark: pool.clone(),
+            });
+        }
+    }
+    compare_items(&m, &items, &ops);
+    let mut reforged: Vec<Item> = Vec::new();
+    for (i, it) in items.iter().enumerate() {
+        let d = o.apply(it, &ops[i % ops.len()]).unwrap_or_default();
+        reforged.extend(d.into_iter().map(|x| x.0).skip(i % 3).step_by(5));
+    }
+    assert!(reforged.iter().all(|x| x.mods.iter().any(is_blood)));
+    assert!(reforged.len() > 500, "only {} items", reforged.len());
+    let step = reforged.len().div_ceil(3000);
+    let sample: Vec<Item> = reforged.into_iter().step_by(step).collect();
+    compare_items(&m, &sample, &[all_ops(&m, false), ops].concat());
+}
+
+#[test]
+fn bloodmarks() {
+    bloodmark_pool(&[("A", 50), ("Blood T", 65)]);
+    bloodmark_pool(&[("S", 46), ("Blood X", 65)]);
 }
 
 /// Two catalysts; C and D only differ from B in their tags, and only one tier of S has one.

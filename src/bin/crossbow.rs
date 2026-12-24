@@ -960,6 +960,7 @@ fn build_actions(
                         op: Op::Reforge {
                             prefix: *prefix,
                             suffix: *suffix,
+                            bloodmark: vec![],
                         },
                         cost: pc + sc,
                     });
@@ -1173,6 +1174,7 @@ mod tests {
                         Op::Reforge {
                             prefix: marks(np, lp),
                             suffix: marks(ns, ls),
+                            bloodmark: vec![],
                         },
                         [vec![ip; np], vec![is; ns]].concat(),
                     ));

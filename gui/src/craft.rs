@@ -854,8 +854,10 @@ impl CraftScreen {
                     ItemMod {
                         desecrated: matches!(k, Kind::Special(_)),
                         crafted: from_essence(k),
-                        // The Essence of the Breach.
-                        fractured: b.group_data(k).is_some_and(|g| g.max_quality > 0),
+                        // Bloodforged mods and the Essence of the Breach.
+                        fractured: b
+                            .group_data(k)
+                            .is_some_and(|g| g.max_quality > 0 || g.source == Source::Bloodforged),
                         ..ItemMod::new(k)
                     },
                     None,

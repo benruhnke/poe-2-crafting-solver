@@ -39,11 +39,11 @@ CREATE TABLE base_item (
 -- One modifier tier. Rows are shared between item classes when everything but the weight is identical.
 CREATE TABLE modifier (
     id       INTEGER PRIMARY KEY,
-    section  TEXT NOT NULL,         -- section: normal, desecrated, essence, perfect_essence, corrupted
+    section  TEXT NOT NULL,         -- section: normal, desecrated, essence, perfect_essence, corrupted, bloodforged
     side     TEXT NOT NULL CHECK (side IN ('prefix', 'suffix', 'implicit')),
     family   TEXT NOT NULL,         -- as on PoE2DB; several families are joined with '+'
     level    INTEGER NOT NULL,      -- modifier level
-    name     TEXT NOT NULL,         -- affix name (empty if unknown); for essences the currency, for corruptions the internal id
+    name     TEXT NOT NULL,         -- affix name (empty if unknown); for essences and bloodforged modifiers the currency, for corruptions the internal id
     stat     TEXT NOT NULL,
     lich     TEXT,                  -- desecrated only: Amanamu, Kurgal or Ulaman
     UNIQUE (section, side, family, level, name, stat)
