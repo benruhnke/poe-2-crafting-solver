@@ -2,7 +2,8 @@
 //!
 //! `<class>_mods_poe2db.tsv` holds the normal pool, `<class>_special_mods_poe2db.tsv` the other
 //! sections (it has an extra `section` column). Columns are found by header name.
-//! `item_classes.tsv` lists the classes the solver offers, with their crafting materials.
+//! `item_classes.tsv` lists the classes the solver offers, with their crafting materials,
+//! and `catalysts.tsv` the modifier tag that each jewellery catalyst enhances.
 
 use poe_calc::problem::fingerprint;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -12,6 +13,7 @@ use std::path::Path;
 
 const SUFFIX: &str = "_mods_poe2db.tsv";
 const CLASSES: &str = "item_classes.tsv";
+const CATALYSTS: &str = "catalysts.tsv";
 const SECTIONS: [&str; 5] = [
     "normal",
     "desecrated",
@@ -60,6 +62,7 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
             .map_err(|e| format!("{}: {e}", source.join(file).display()))
     };
     solver_classes(&tx, &read(CLASSES)?).map_err(|e| format!("{CLASSES}: {e}"))?;
+    catalysts(&tx, &read(CATALYSTS)?).map_err(|e| format!("{CATALYSTS}: {e}"))?;
     let classes: Vec<String> = tx
         .prepare("SELECT name FROM item_class")?
         .query_map([], |r| r.get(0))?
@@ -110,6 +113,26 @@ fn solver_classes(tx: &Transaction, text: &str) -> Result<(), Box<dyn Error>> {
         )?;
         if added == 0 {
             return Err(format!("no file with the mods of '{class}'").into());
+        }
+    }
+    Ok(())
+}
+
+/// `catalyst  tag`. A tag that no modifier has is a typo, and would make the catalyst useless.
+pub fn catalysts(tx: &Transaction, text: &str) -> Result<(), Box<dyn Error>> {
+    let lines = text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+    for line in lines.skip(1) {
+        let (name, tag) = line
+            .split_once('\t')
+            .ok_or_else(|| format!("expected 2 columns in '{line}'"))?;
+        let added = tx.execute(
+            "INSERT INTO catalyst SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM modifier_tag WHERE tag = ?2)",
+            [name, tag],
+        )?;
+        if added == 0 {
+            return Err(format!("no modifier has the tag '{tag}' of {name}").into());
         }
     }
     Ok(())

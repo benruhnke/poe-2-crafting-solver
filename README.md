@@ -33,6 +33,7 @@ cargo run --release --bin moddb -- --help
 - `<class>_mods_poe2db.tsv`: the normal pool.
 - `<class>_special_mods_poe2db.tsv`: optional, with desecrated, essence, perfect_essence and corrupted mods.
 - `item_classes.tsv`: the classes the app offers, with their bones and Forgemarks.
+- `catalysts.tsv`: the modifier tag that each jewellery catalyst enhances.
 
 ## Tests
 

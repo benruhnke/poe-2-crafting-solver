@@ -13,6 +13,7 @@ use std::collections::HashMap;
 pub const CROSSBOW: &str = "crossbow";
 pub const BOOTS: &str = "boots_str";
 pub const QUIVER: &str = "quiver";
+pub const AMULET: &str = "amulet";
 
 /// All mods of an item class in the database, with raw weights.
 pub fn rows(class: &str) -> Vec<ModRow> {

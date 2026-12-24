@@ -51,12 +51,18 @@ CREATE TABLE modifier_tag (
 ) WITHOUT ROWID;
 CREATE INDEX modifier_tag_by_tag ON modifier_tag (tag);
 
+-- The modifier tag each jewellery catalyst enhances. From catalysts.tsv.
+CREATE TABLE catalyst (
+    name TEXT PRIMARY KEY,
+    tag  TEXT NOT NULL
+) WITHOUT ROWID;
+
 -- Which modifiers an item class can have, and how often they roll there.
 CREATE TABLE class_modifier (
     item_class_id INTEGER NOT NULL REFERENCES item_class(id),
     modifier_id   INTEGER NOT NULL REFERENCES modifier(id),
-    weight        REAL NOT NULL,    -- raw PoE2DB value
-    weight_known  INTEGER NOT NULL, -- 0 = placeholder (PoE2DB value 0 or 1), not a real weight
+    weight        REAL NOT NULL,    -- PoE2DB, or Craft of Exile where the notes of the source say so
+    weight_known  INTEGER NOT NULL, -- 0 = placeholder (value 0 or 1), not a real weight
     source_id     INTEGER NOT NULL REFERENCES source(id),
     position      INTEGER NOT NULL, -- line in the source file; the solver keeps this order
     PRIMARY KEY (item_class_id, modifier_id)

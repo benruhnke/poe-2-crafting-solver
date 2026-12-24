@@ -533,7 +533,7 @@ mod tests {
         let path = repo_db();
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let db = ModData::open(&path).unwrap();
-        for class in ["crossbow", "quiver", "boots_str"] {
+        for class in ["crossbow", "quiver", "boots_str", "amulet"] {
             let solver = ModPool::from_rows(&db.rows(class).unwrap()).unwrap();
             let mods = load_pool(&conn, class, &PoolArgs { ilvl: 100, ..POOL }).unwrap();
             let mods: Vec<_> = mods.iter().filter(|m| m.section == "normal").collect();
@@ -559,6 +559,23 @@ mod tests {
         }
     }
 
+    /// Flesh Catalysts enhance both life prefixes of amulets. Spirit has no tag, so no catalyst does.
+    #[test]
+    fn catalysts_on_amulets() {
+        let conn =
+            Connection::open_with_flags(repo_db(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let catalysts = |family: &str| -> Vec<String> {
+            let sql = "SELECT DISTINCT c.name FROM mods m
+                 JOIN modifier_tag t ON t.modifier_id = m.modifier_id JOIN catalyst c ON c.tag = t.tag
+                 WHERE m.class = 'amulet' AND m.section = 'normal' AND m.family = ?1";
+            let table = query(&conn, sql, &[&family.to_string()]).unwrap();
+            table.rows.into_iter().flatten().collect()
+        };
+        assert_eq!(catalysts("IncreasedLife"), ["Flesh Catalyst"]);
+        assert_eq!(catalysts("MaximumLifeIncreasePercent"), ["Flesh Catalyst"]);
+        assert!(catalysts("BaseSpirit").is_empty());
+    }
+
     /// From a folder outside the repository to what the solver reads.
     #[test]
     fn build_keeps_order_and_materials() {
@@ -566,7 +583,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let write = |f: &str, t: &str| std::fs::write(dir.join(f), t).unwrap();
         // Both classes share A, but in another order.
-        let a = "prefix\tA\t1\t100\ta\ts\t\n";
+        let a = "prefix\tA\t1\t100\ta\ts\tlife\n";
         let b = "prefix\tB\t1\t1\tb\ts\t\n";
         write("x_mods_poe2db.tsv", &format!("{HEAD}{a}{b}"));
         write("y_mods_poe2db.tsv", &format!("{HEAD}{b}{a}"));
@@ -577,6 +594,9 @@ mod tests {
         let classes = "# c\nclass\tname\t...\ny\tY\tb0\tb1\tf0\tf1\tf2\nx\tX\tb0\tb1\tf0\tf1\tf2\n";
         write("item_classes.tsv", classes);
         let path = dir.join("out.sqlite");
+        write("catalysts.tsv", "catalyst\ttag\nCat\tlfe\n");
+        assert!(build::build(&dir, &path).is_err(), "no mod has this tag");
+        write("catalysts.tsv", "catalyst\ttag\nCat\tlife\n");
         build::build(&dir, &path).unwrap();
         {
             let db = ModData::open(&path).unwrap();

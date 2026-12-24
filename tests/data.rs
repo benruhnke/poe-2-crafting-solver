@@ -197,3 +197,26 @@ fn quiver_reveal_split() {
     assert_eq!(quiver_split(raw), "82.2 17.2 0.6");
     assert_eq!(quiver_split(pool), "82.7 16.7 0.6");
 }
+
+#[test]
+fn amulet_target_tiers() {
+    let pool = real_pool(AMULET);
+    let best = |family: &str| {
+        let t = pool.groups[pool.group_index(family).unwrap()]
+            .tiers
+            .last()
+            .unwrap();
+        (t.level, t.weight, t.stat.clone())
+    };
+    let s = String::from;
+    assert_eq!(
+        best("IncreasedLife"),
+        (60, 1000.0, s("+(140—159) to maximum Life"))
+    );
+    assert_eq!(
+        best("MaximumLifeIncreasePercent"),
+        (75, 300.0, s("(7—8)% increased maximum Life"))
+    );
+    assert_eq!(best("BaseSpirit"), (54, 400.0, s("+(47—50) to Spirit")));
+    assert!(normal(AMULET).iter().all(|r| r.weight > 1.0));
+}
