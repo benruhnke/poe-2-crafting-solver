@@ -97,7 +97,13 @@ fn main() -> Result<(), String> {
     };
     if std::env::args().nth(1).as_deref() == Some("sensitivity") {
         let catalysts = true;
-        return sensitivity(&data, Methods { catalysts, ..marks });
+        return sensitivity(
+            &data,
+            Methods {
+                catalysts,
+                ..fracture
+            },
+        );
     }
     let chosen: Vec<usize> = std::env::args()
         .skip(1)

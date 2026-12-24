@@ -934,7 +934,7 @@ fn build_actions(
         // One grade per side; every combination of how many mods to mark on each side.
         let mut sides = vec![(Marks::NONE, 0.0, String::new())];
         for (item, min_level) in [
-            ("Crimson Iron", 0),
+            // Crimson Iron (max ilvl 64) cannot be used on an ilvl 82 item.
             ("Sanguine Iron", 35),
             ("Sovereign Iron", 50),
         ] {
@@ -1149,11 +1149,7 @@ mod tests {
         let actions = build_actions(&model, &prices, true, true, true, true, true).unwrap();
         let mut expected = expected(haste);
         expected.push((Op::CraftedRune, vec!["Astrid's Creativity"]));
-        let irons = [
-            (0, "Crimson Iron"),
-            (35, "Sanguine Iron"),
-            (50, "Sovereign Iron"),
-        ];
+        let irons = [(35, "Sanguine Iron"), (50, "Sovereign Iron")];
         let marks = |count: usize, l| {
             if count == 0 {
                 Marks::NONE
@@ -1169,8 +1165,8 @@ mod tests {
             .filter(|x| *x != (0, 0))
         {
             // Without marks on a side, its grade does not matter.
-            for &(lp, ip) in &irons[..if np == 0 { 1 } else { 3 }] {
-                for &(ls, is) in &irons[..if ns == 0 { 1 } else { 3 }] {
+            for &(lp, ip) in &irons[..if np == 0 { 1 } else { 2 }] {
+                for &(ls, is) in &irons[..if ns == 0 { 1 } else { 2 }] {
                     expected.push((
                         Op::Reforge {
                             prefix: marks(np, lp),

@@ -430,7 +430,7 @@ impl TargetScreen {
         let jewellery = takes_catalysts(&self.problem.class);
         let m = &mut self.problem.methods;
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut m.forgemarks, "Forgemarks").on_hover_text("Mark mods and reforge. Usually the biggest saving, but slower to solve.");
+            ui.checkbox(&mut m.forgemarks, "Forgemarks").on_hover_text("Mark mods and reforge. Slower to solve. Crimson Iron, Scarlet Hide and Vermilion Gold only work up to item level 64, so better bases need the Greater or Perfect material.");
             ui.checkbox(&mut m.desecration, "Desecration").on_hover_text("Bones, their omens, and Essence of the Abyss.");
             ui.checkbox(&mut m.essences, "Essences").on_hover_text("Essences that add one of the wanted mods.");
             ui.checkbox(&mut m.fracturing, "Fracturing Orb").on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");

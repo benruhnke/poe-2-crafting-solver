@@ -108,8 +108,8 @@ fn check(name: &str, prices: &str, p: Problem, sample: Tuning, expected: f64) {
     let t = std::time::Instant::now();
     let s = solve_with(&data(prices), &p, &sample, Arc::new(Control::default())).unwrap();
     println!(
-        "{name}: {:.1} Ex, sample {expected}, {} states, {:.0?}",
-        s.cost(),
+        "{name}: {:.1?} Ex, sample {expected}, {} states, {:.0?}",
+        s.rounds,
         s.mdp.states.len(),
         t.elapsed()
     );
@@ -200,14 +200,14 @@ fn repeats_crossbow_forgemarks() {
         XBOW_PRICES,
         crossbow(T3, m),
         xbow_tuning(true),
-        14249.0,
+        17585.0,
     );
     check(
         "crossbow Q",
         XBOW_PRICES,
         crossbow(T2, m),
         xbow_tuning(true),
-        52506.0,
+        82069.0,
     );
 }
 
@@ -238,7 +238,7 @@ fn repeats_boots_forgemarks() {
             ..NONE
         }),
         boots_tuning(),
-        5863.6,
+        8073.1, // boots_str.rs itself: 8074.3
     );
 }
 
@@ -666,6 +666,55 @@ fn a_bought_item_is_used_if_it_is_cheap() {
     assert!(!bought && (dear - plain).abs() < 1e-6 * plain);
 }
 
+/// Crimson Iron, Scarlet Hide and Vermilion Gold can't be used above item level 64.
+#[test]
+fn normal_forgemarks_need_a_low_item_level() {
+    let d = data("");
+    let methods = Methods {
+        forgemarks: true,
+        ..NONE
+    };
+    for (class, normal, greater, perfect) in [
+        (
+            "crossbow",
+            "Crimson Iron",
+            "Sanguine Iron",
+            "Sovereign Iron",
+        ),
+        (
+            "boots_str",
+            "Scarlet Hide",
+            "Incurable Hide",
+            "Undying Hide",
+        ),
+        ("amulet", "Vermilion Gold", "Auric Gold", "Eternal Gold"),
+    ] {
+        for (ilvl, allowed) in [(64, true), (65, false), (82, false)] {
+            let p = Problem {
+                class: class.into(),
+                ilvl,
+                base: None,
+                base_price: 1.0,
+                lines: vec![line(1, &[("Dexterity", 1)])],
+                methods,
+                detail: Detail::Fast,
+            };
+            let p = if class == "boots_str" {
+                Problem {
+                    lines: vec![line(1, &[("Strength", 1)])],
+                    ..p
+                }
+            } else {
+                p
+            };
+            let list = p.recipes(&d).unwrap();
+            let used = |item: &str| list.iter().any(|r| r.items.iter().any(|i| i.item == item));
+            assert_eq!(used(normal), allowed, "{normal} at item level {ilvl}");
+            assert!(used(greater) && used(perfect));
+        }
+    }
+}
+
 #[test]
 fn cost_of_a_recipe_is_the_sum_of_its_items() {
     let d = data("");
@@ -774,6 +823,7 @@ fn amulet_sample() {
             methods: Methods {
                 desecration: true,
                 forgemarks: true,
+                fracturing: true,
                 catalysts,
                 ..NONE
             },
@@ -785,8 +835,8 @@ fn amulet_sample() {
         let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
         (s.cost() / 306.0 * 10.0).round() / 10.0
     };
-    assert_eq!(cost(false, Detail::Fast), 77.1);
-    assert_eq!(cost(true, Detail::Fast), 47.8);
+    assert_eq!(cost(false, Detail::Fast), 114.1);
+    assert_eq!(cost(true, Detail::Fast), 73.4);
     // Mods for two attributes, whose families this setting tracks. Solving it takes minutes.
     let mut p = problem(true, Detail::Fine);
     p.lines.truncate(1);

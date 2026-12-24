@@ -267,6 +267,7 @@ fn concrete_results_match_the_modeler() {
                 let b = exact_bench(&p);
                 let mut rng = Rng(99 + k as u64);
                 let (mut compared, mut sampled) = (HashMap::new(), HashMap::new());
+                let mut tried: HashMap<String, usize> = HashMap::new();
                 for _ in 0..40 {
                     let mut it = Item::base();
                     for _ in 0..14 {
@@ -290,7 +291,15 @@ fn concrete_results_match_the_modeler() {
                         let mut kinds: Vec<String> = usable.iter().map(|&a| kind(a)).collect();
                         kinds.sort();
                         kinds.dedup();
-                        let chosen = &kinds[rng.below(kinds.len())];
+                        // Some kinds need a rare kind of item: often take the least tried one.
+                        let chosen = if rng.next() < 0.3 {
+                            kinds
+                                .iter()
+                                .min_by_key(|&k| tried.get(k).copied().unwrap_or(0))
+                                .unwrap()
+                        } else {
+                            &kinds[rng.below(kinds.len())]
+                        };
                         let same: Vec<usize> = usable
                             .iter()
                             .copied()
@@ -301,6 +310,7 @@ fn concrete_results_match_the_modeler() {
                         } else {
                             same[rng.below(same.len())]
                         };
+                        *tried.entry(kind(a)).or_insert(0) += 1;
                         let op = &b.recipes[a].action.op;
                         let name = &b.recipes[a].action.name;
                         let expected: HashMap<State, f64> =
