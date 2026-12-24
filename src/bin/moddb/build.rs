@@ -4,7 +4,8 @@
 //! class come from `<class>_mods_poe2db.tsv` (the normal pool) and `<class>_special_mods_poe2db.tsv`
 //! (the other sections, in an extra `section` column) if there are such files, and otherwise from
 //! `coe.json`, the export of Craft of Exile (`coe.rs`). All base items come from `coe.json`.
-//! `desecrated_lich.tsv` and `extra_mods.tsv` fill gaps of that export. `catalysts.tsv` has the
+//! `desecrated_lich.tsv` and `extra_mods.tsv` fill gaps of that export. `bloodforged_mods.tsv` has the
+//! modifiers from Bloodmarks of all classes. `catalysts.tsv` has the
 //! modifier tag that each jewellery catalyst enhances. Columns of modifiers are found by name.
 
 use super::coe::Export;
@@ -20,12 +21,14 @@ const CATALYSTS: &str = "catalysts.tsv";
 const EXPORT: &str = "coe.json";
 const LICHES: &str = "desecrated_lich.tsv";
 const EXTRA: &str = "extra_mods.tsv";
-const SECTIONS: [&str; 5] = [
+const BLOODFORGED: &str = "bloodforged_mods.tsv";
+const SECTIONS: [&str; 6] = [
     "normal",
     "desecrated",
     "essence",
     "perfect_essence",
     "corrupted",
+    "bloodforged",
 ];
 
 pub struct Report {
@@ -76,6 +79,7 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
         None
     };
     let extra = read_optional(EXTRA)?;
+    let bloodforged = read_optional(BLOODFORGED)?;
 
     let tmp = db.with_extension("sqlite.tmp");
     if tmp.exists() {
@@ -132,6 +136,12 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
                 texts.push((more, format!("{EXTRA} ({})", class.label)));
             }
         }
+        // Not part of the fingerprint: only solutions with a bloodforged target depend on them, and
+        // `Problem::key` lists them there.
+        let blood = extra_mods(&bloodforged, class.name)?;
+        if !blood.is_empty() {
+            texts.push((blood, format!("{BLOODFORGED} ({})", class.label)));
+        }
         for (text, file) in &texts {
             import(&tx, class.name, file, text, &mut report).map_err(|e| format!("{file}: {e}"))?;
         }
@@ -181,7 +191,7 @@ fn without_replaced(text: &str, extra: &str) -> String {
         .collect()
 }
 
-/// The rows of one class in `extra_mods.tsv`, without the class column and with a header. Empty if
+/// The rows of one class in `extra_mods.tsv` or `bloodforged_mods.tsv`, without the class column and with a header. Empty if
 /// there are none.
 fn extra_mods(text: &str, class: &str) -> Result<String, String> {
     let lines = text.lines().filter(|l| !l.starts_with('#'));

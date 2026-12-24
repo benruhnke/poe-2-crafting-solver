@@ -423,7 +423,7 @@ impl TargetScreen {
         style::title(ui, "Allowed methods");
         muted(
             ui,
-            "Orbs, Exaltation, Annulment and Erasure omens are always allowed.",
+            "Orbs, Exaltation, Annulment and Erasure omens are always allowed, and Bloodvials for a bloodforged mod.",
         );
         let jewellery = takes_catalysts(&self.problem.class);
         let m = &mut self.problem.methods;
@@ -692,7 +692,17 @@ fn source_text(s: Source) -> String {
             format!("Desecrated ({})", ["Amanamu", "Ulaman", "Kurgal"][lich])
         }
         Source::Essence => "Essence".into(),
+        Source::Bloodforged => "Bloodforged".into(),
     }
+}
+
+/// The Bloodvials that can give a bloodforged mod.
+fn vial_names(class: &ItemClass, group: usize) -> String {
+    let names: Vec<&str> = class
+        .bloodvials_for(group)
+        .map(|v| v.name.as_str())
+        .collect();
+    names.join(" or ")
 }
 
 fn mod_picker(
@@ -728,6 +738,7 @@ fn mod_picker(
                 Source::Normal => 0,
                 Source::Essence => 1,
                 Source::Desecration(lich) => 2 + lich,
+                Source::Bloodforged => 5,
             });
             let mut section = None;
             for (gi, g) in groups {
@@ -739,9 +750,10 @@ fn mod_picker(
                     heading(ui, &source_text(g.source));
                 }
                 let r = ui.selectable_label(g.name == w.family, group_label(g));
-                let r = match class.only_essence(gi) {
-                    Some(e) => r.on_hover_text(&e.currency),
-                    None => r,
+                let r = match (class.only_essence(gi), vial_names(class, gi)) {
+                    (Some(e), _) => r.on_hover_text(&e.currency),
+                    (_, vials) if !vials.is_empty() => r.on_hover_text(vials),
+                    _ => r,
                 };
                 if r.clicked() && g.name != w.family {
                     *w = best_tier(class, gi, g, ilvl);
@@ -777,9 +789,11 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
         .copied();
     if g.source != Source::Normal {
         ui.horizontal(|ui| {
-            let from = class
-                .only_essence(gi)
-                .map_or(source_text(g.source), |e| format!("{}", e.currency));
+            let from = match (class.only_essence(gi), vial_names(class, gi)) {
+                (Some(e), _) => e.currency.clone(),
+                (_, vials) if !vials.is_empty() => vials,
+                _ => source_text(g.source),
+            };
             muted(ui, from).on_hover_text(&g.tiers[0].stat);
             ui.label(
                 RichText::new(format!("ilvl: {}", g.tiers[0].level))

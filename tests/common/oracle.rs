@@ -155,7 +155,7 @@ impl Oracle {
     /// Does the item have a mod of this regular group's family (regular or desecration-only)?
     fn has_family(&self, it: &Item, g: usize) -> bool {
         it.mods.iter().any(|m| {
-            matches!(m.kind, Kind::Regular(x, _) if x == g)
+            matches!(m.kind, Kind::Regular(x, _) if self.pool.groups[x].shares_family(&self.pool.groups[g].families))
                 || matches!(m.kind, Kind::Exclusive(_, Some(x)) if x.0 == g || x.1 == g)
         })
     }
@@ -178,7 +178,7 @@ impl Oracle {
         let mut out = Vec::new();
         for (g, group) in self.pool.groups.iter().enumerate() {
             // One mod per family, whatever its source.
-            // Only essences give the others.
+            // Only essences and Bloodmarks give the others.
             if self.has_family(it, g) || !is(group.side, prefix) || group.source != Source::Normal {
                 continue;
             }
@@ -407,7 +407,17 @@ impl Oracle {
         let bad_target = locked
             .iter()
             .any(|&k| self.is_target(k) && !self.good_target(k));
+        // Bloodmarks only work before anything is fractured.
+        let no_bloodmark = !locked.is_empty()
+            && self.targets.iter().any(|t| {
+                self.pool.groups[t.0].source == Source::Bloodforged
+                    && !it
+                        .mods
+                        .iter()
+                        .any(|m| matches!(m.kind, Kind::Regular(g, _) if g == t.0))
+            });
         bad_target
+            || no_bloodmark
             || [true, false].into_iter().any(|p| {
                 let needed = self
                     .targets
@@ -745,20 +755,50 @@ impl Oracle {
                     1.0,
                 )]
             }
-            Op::Reforge { prefix, suffix } => {
-                if it.mods.iter().any(|m| m.fractured) || prefix.count + suffix.count == 0 {
+            Op::Reforge {
+                prefix,
+                suffix,
+                bloodmark,
+            } => {
+                let blood = usize::from(!bloodmark.is_empty());
+                if it.mods.iter().any(|m| m.fractured)
+                    || prefix.count as usize + suffix.count as usize + blood == 0
+                {
                     return None;
                 }
                 let mut d = vec![(it.clone(), 1.0)];
-                for (p, marks) in [(true, prefix), (false, suffix)] {
+                for (p, count) in [
+                    (true, prefix.count as usize),
+                    (false, suffix.count as usize + blood),
+                ] {
                     d = d
                         .into_iter()
                         .flat_map(|(x, q)| {
-                            self.unmark(&x, p, marks.count as usize)
+                            self.unmark(&x, p, count)
                                 .into_iter()
                                 .map(move |(y, r)| (y, q * r))
                         })
                         .collect();
+                }
+                if blood > 0 {
+                    // One of the mods whose family is not on the item, all equally likely.
+                    let mut next = Vec::new();
+                    for (x, q) in d {
+                        let free: Vec<usize> = (bloodmark.iter().copied())
+                            .filter(|&g| !self.has_family(&x, g))
+                            .collect();
+                        if free.is_empty() {
+                            return None;
+                        }
+                        next.extend(free.iter().map(|&g| {
+                            let new = Mod {
+                                fractured: true,
+                                ..plain(g, 0)
+                            };
+                            (x.with(new), q / free.len() as f64)
+                        }));
+                    }
+                    d = next;
                 }
                 for (p, marks) in [(true, prefix), (false, suffix)] {
                     for _ in 0..marks.count {
