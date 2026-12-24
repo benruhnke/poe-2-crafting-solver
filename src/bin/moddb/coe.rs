@@ -97,6 +97,7 @@ pub struct BaseItem {
     pub max_quality: u32,
     pub max_prefixes: u32,
     pub max_suffixes: u32,
+    pub rare_only: bool,
     pub unsupported: Option<String>,
 }
 
@@ -401,8 +402,32 @@ impl Export {
     }
 }
 
+/// Bases that are only found as Rare items (Ben), and nothing makes an item Magic or Normal again:
+/// what a Fragmented Mirror offers, then the amulets from Breach. The export doesn't say so.
+const RARE_ONLY: [&str; 11] = [
+    "Dusk Ring",
+    "Gloam Ring",
+    "Penumbra Ring",
+    "Tenebrous Ring",
+    "Dusk Amulet",
+    "Gloam Amulet",
+    "Penumbra Amulet",
+    "Tenebrous Amulet",
+    "Lament Amulet",
+    "Portent Amulet",
+    "Absent Amulet",
+];
+
+/// Bases whose limits the export has from before a change of the game, with the current text (Ben,
+/// and PoE2DB). The export still has -1 prefix and -1 suffix for this one.
+const NEW_LIMITS: [(&str, &str); 1] = [("Distorted Amulet", "-1 Suffix Modifier allowed")];
+
 /// Reads what the implicits say about crafting.
-fn base_item(name: &str, level: u32, implicits: Vec<String>, known_weights: bool) -> BaseItem {
+fn base_item(name: &str, level: u32, mut implicits: Vec<String>, known_weights: bool) -> BaseItem {
+    if let Some((_, text)) = NEW_LIMITS.iter().find(|(b, _)| *b == name) {
+        implicits.retain(|t| !t.ends_with("Modifier allowed"));
+        implicits.push(text.to_string());
+    }
     let mut item = BaseItem {
         name: name.to_string(),
         level,
@@ -410,9 +435,9 @@ fn base_item(name: &str, level: u32, implicits: Vec<String>, known_weights: bool
         max_quality: 20,
         max_prefixes: 3,
         max_suffixes: 3,
+        rare_only: RARE_ONLY.iter().any(|b| name.starts_with(b)),
         unsupported: None,
     };
-    let mut slots = Vec::new();
     for text in &item.implicits {
         let Some((number, what)) = text.split_once(' ') else {
             continue;
@@ -429,20 +454,9 @@ fn base_item(name: &str, level: u32, implicits: Vec<String>, known_weights: bool
         };
         if let Ok(change) = number.parse::<i32>() {
             *limit = limit.saturating_add_signed(change);
-            slots.push(text.clone());
         }
     }
-    let mut problems = Vec::new();
-    if !slots.is_empty() {
-        problems.push(format!(
-            "{}. The solver assumes 3 prefixes and 3 suffixes.",
-            slots.join(", ")
-        ));
-    }
-    if !known_weights {
-        problems.push(UNKNOWN_WEIGHTS.to_string());
-    }
-    item.unsupported = (!problems.is_empty()).then(|| problems.join(" "));
+    item.unsupported = (!known_weights).then(|| UNKNOWN_WEIGHTS.to_string());
     item
 }
 
@@ -529,7 +543,6 @@ mod tests {
         assert_eq!(limits(&bases[0]), (20, 3, 3));
         assert_eq!(bases[0].unsupported, None);
         assert_eq!(limits(&bases[2]), (20, 5, 2));
-        assert!(bases[2].unsupported.is_some());
         assert_eq!(limits(&bases[3]), (40, 3, 3));
         assert_eq!(bases[3].implicits, ["+20% to Maximum Quality", "5% less"]);
         assert_eq!(bases[3].unsupported, None);

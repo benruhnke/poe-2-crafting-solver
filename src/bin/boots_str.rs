@@ -9,7 +9,8 @@
 use poe_calc::data::{ModPool, ModRow, Prices, Side, exclusives_from_rows};
 use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::{
-    Action, LevelFilter, Marks, Model, ModelOptions, Op, Rarity, Requirement, State, TargetMod,
+    Action, LevelFilter, Marks, Model, ModelOptions, NORMAL_AFFIXES, Op, Rarity, Requirement,
+    State, TargetMod,
 };
 use poe_calc::solve::{Choice, Mdp, Policy};
 use std::collections::BTreeMap;
@@ -215,6 +216,7 @@ fn build_model(sc: &Scenario) -> Result<Model, String> {
         level_cuts: vec![],
         catalysts: vec![],
         max_quality: 20,
+        max_affixes: NORMAL_AFFIXES,
     };
     let mut model = Model::new(pool, ILVL, targets, options);
     if sc.families {

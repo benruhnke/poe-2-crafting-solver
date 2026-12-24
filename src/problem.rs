@@ -9,8 +9,8 @@ use crate::data::{
 };
 use crate::moddata::{BaseItem, CatalystInfo, ClassInfo, ModData};
 use crate::model::{
-    Action, Catalyst, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, Op, QUALITY_CAP,
-    Rarity, Requirement, State, TargetMod,
+    Action, Catalyst, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, NORMAL_AFFIXES, Op,
+    QUALITY_CAP, Rarity, Requirement, State, TargetMod,
 };
 use crate::prices::PriceSet;
 use crate::solve::{Control, Mdp, Policy};
@@ -442,7 +442,7 @@ pub struct Problem {
     /// Name of the base item; None = any ordinary one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
-    /// Price of a fresh Normal base in Exalted Orbs.
+    /// Price of a fresh base in Exalted Orbs: a Normal one, or a Rare one if there are no others.
     pub base_price: f64,
     pub lines: Vec<Line>,
     pub methods: Methods,
@@ -486,12 +486,23 @@ impl Problem {
             .collect();
         prices.sort();
         prices.dedup();
-        // Of the base item only the maximum quality matters, and only with catalysts.
+        // Of the base item only the affix limits and the rarity matter, and with catalysts the maximum quality.
         let quality = match self.max_quality(class)? {
             q if q != NORMAL_QUALITY && !self.catalysts(class).is_empty() => {
                 format!("maximum quality {q}\n")
             }
             _ => String::new(),
+        };
+        let [prefixes, suffixes] = self.max_affixes(class)?;
+        let affixes = if [prefixes, suffixes] != NORMAL_AFFIXES {
+            format!("affixes {prefixes} {suffixes}\n")
+        } else {
+            String::new()
+        };
+        let rare = if self.rare_only(class)? {
+            "Rare base\n"
+        } else {
+            ""
         };
         // Solutions from before this limit was known are out of date.
         let limit = if self.methods.forgemarks
@@ -518,7 +529,7 @@ impl Problem {
         problem.base = None;
         let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
         Ok(format!(
-            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{limit}{bloodmarks}{}",
+            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{rare}{limit}{bloodmarks}{}",
             class.fingerprint,
             prices.join("\n")
         ))
@@ -628,20 +639,22 @@ impl Problem {
             }
             needed[class.pool.groups[first].side as usize] += l.count;
         }
-        for (n, side) in needed.iter().zip(["prefixes", "suffixes"]) {
-            if *n > 3 {
+        let max = self.max_affixes(class)?;
+        for (i, side) in ["prefixes", "suffixes"].into_iter().enumerate() {
+            if needed[i] > max[i] {
                 return Err(format!(
-                    "The target needs {n} {side}, but an item only has room for 3."
+                    "The target needs {} {side}, but the item only has room for {}.",
+                    needed[i], max[i]
                 ));
             }
         }
-        if !self.can_exist(class, 3, 6, 3)? {
+        if !self.can_exist(class, 6, 6, 6)? {
             return Err(
                 "Two of the wanted mods belong to one family, so they can't be on the same item."
                     .into(),
             );
         }
-        if !self.can_exist(class, 1, 6, 3)? {
+        if !self.can_exist(class, 1, 6, 6)? {
             return Err("An item can only have one desecrated mod.".into());
         }
         if !self.can_exist(class, 1, 6, 1)? {
@@ -786,11 +799,29 @@ impl Problem {
 
     /// Maximum quality of the base item, in percent.
     pub fn max_quality(&self, class: &ItemClass) -> Result<u32, String> {
+        let base = self.base_item(class)?;
+        Ok(base.map_or(NORMAL_QUALITY, |b| b.max_quality))
+    }
+
+    /// Prefixes and suffixes a Rare item has room for.
+    pub fn max_affixes(&self, class: &ItemClass) -> Result<[usize; 2], String> {
+        let base = self.base_item(class)?;
+        Ok(base.map_or(NORMAL_AFFIXES, BaseItem::max_affixes))
+    }
+
+    /// Can the base only be bought as a Rare item? The solver assumes that it then has 4 random
+    /// mods, like after an Orb of Alchemy.
+    pub fn rare_only(&self, class: &ItemClass) -> Result<bool, String> {
+        Ok(self.base_item(class)?.is_some_and(|b| b.rare_only))
+    }
+
+    /// The base item; `None` for any ordinary one.
+    fn base_item<'a>(&self, class: &'a ItemClass) -> Result<Option<&'a BaseItem>, String> {
         let Some(name) = &self.base else {
-            return Ok(NORMAL_QUALITY);
+            return Ok(None);
         };
         let base = class.bases.iter().find(|b| b.name == *name);
-        base.map(|b| b.max_quality)
+        base.map(Some)
             .ok_or_else(|| format!("{} has no base item '{name}'.", class.name))
     }
 
@@ -824,7 +855,7 @@ impl Problem {
             && !self.catalysts(class).is_empty()
             && self.max_quality(class)? < QUALITY_CAP
             && !wanted
-            && needed < Rarity::Rare.capacity()
+            && needed < self.max_affixes(class)?[g.side as usize]
             && self.can_exist(class, 1, 0, 1)?
             && g.tiers[e.tier].level <= self.ilvl
             && data.prices.get(&e.currency).is_ok();
@@ -979,6 +1010,7 @@ impl Problem {
                 .map(|c| c.1)
                 .collect(),
             max_quality: self.max_quality(class)?,
+            max_affixes: self.max_affixes(class)?,
         };
         let special = |t: &TargetMod| pool.groups[t.group].source != Source::Normal;
         let clash = |t: &TargetMod| {
@@ -1042,6 +1074,7 @@ impl Problem {
 
     pub fn recipes_with(&self, data: &GameData, tuning: &Tuning) -> Result<Vec<Recipe>, String> {
         let class = data.class(&self.class)?;
+        let rare_only = self.rare_only(class)?;
         let mut r = Recipes {
             prices: &data.prices,
             list: Vec::new(),
@@ -1066,21 +1099,23 @@ impl Problem {
         };
         let s = |x: &str| vec![x.to_string()];
         for (pre, t_lvl, r_lvl) in [("", 0, 0), ("Greater ", 44, 35), ("Perfect ", 70, 50)] {
-            r.add(
-                format!("{pre}Transmute"),
-                Op::Transmute(f(t_lvl)),
-                s(&format!("{pre}Orb of Transmutation")),
-            )?;
-            r.add(
-                format!("{pre}Augment"),
-                Op::Augment(f(t_lvl)),
-                s(&format!("{pre}Orb of Augmentation")),
-            )?;
-            r.add(
-                format!("{pre}Regal"),
-                Op::Regal(f(r_lvl)),
-                s(&format!("{pre}Regal Orb")),
-            )?;
+            if !rare_only {
+                r.add(
+                    format!("{pre}Transmute"),
+                    Op::Transmute(f(t_lvl)),
+                    s(&format!("{pre}Orb of Transmutation")),
+                )?;
+                r.add(
+                    format!("{pre}Augment"),
+                    Op::Augment(f(t_lvl)),
+                    s(&format!("{pre}Orb of Augmentation")),
+                )?;
+                r.add(
+                    format!("{pre}Regal"),
+                    Op::Regal(f(r_lvl)),
+                    s(&format!("{pre}Regal Orb")),
+                )?;
+            }
             for side in sides {
                 let ex = format!("{pre}Exalted Orb");
                 let o = omen(side, "Exaltation");
@@ -1128,7 +1163,12 @@ impl Problem {
                 )?;
             }
         }
-        r.add("Alchemy".into(), Op::Alchemy, s("Orb of Alchemy"))?;
+        if rare_only {
+            // The Normal state stands for the next item, which a Restart has already paid for.
+            r.add(BUY_RARE.into(), Op::Alchemy, vec![])?;
+        } else {
+            r.add("Alchemy".into(), Op::Alchemy, s("Orb of Alchemy"))?;
+        }
         r.list.push(Recipe {
             action: Action {
                 name: "Restart".into(),
@@ -1136,7 +1176,7 @@ impl Problem {
                 cost: self.base_price,
             },
             items: vec![Consumed {
-                item: BASE_ITEM.into(),
+                item: if rare_only { RARE_BASE_ITEM } else { BASE_ITEM }.into(),
                 count: 1,
                 price: self.base_price,
             }],
@@ -1253,21 +1293,25 @@ impl Problem {
                 needed[class.pool.groups[class.pool.group_index(&l.mods[0].family)?].side
                     as usize] += l.count;
             }
+            let max = self.max_affixes(class)?;
             let mut marks = vec![(Marks::NONE, String::new())];
             for (item, min_level) in class.forgemarks.iter().zip([0, 35, 50]) {
                 if !self.methods.forgemarks || min_level == 0 && !self.takes_normal_forgemarks() {
                     continue;
                 }
-                marks.extend((1..=3).map(|count| (Marks { count, min_level }, item.clone())));
+                marks.extend(
+                    (1..=max[0].max(max[1]) as u8)
+                        .map(|count| (Marks { count, min_level }, item.clone())),
+                );
             }
             for vial in std::iter::once(None).chain(vials.into_iter().map(Some)) {
                 let blood = usize::from(vial.is_some());
                 for (prefix, pi) in &marks {
                     for (suffix, si) in &marks {
                         let (np, ns) = (prefix.count as usize, suffix.count as usize);
-                        let hits = (np + needed[0]).saturating_sub(3)
-                            + (ns + blood + needed[1]).saturating_sub(3);
-                        if np + ns + blood == 0 || ns + blood > 3 || hits > 3 {
+                        let hits = (np + needed[0]).saturating_sub(max[0])
+                            + (ns + blood + needed[1]).saturating_sub(max[1]);
+                        if np + ns + blood == 0 || np > max[0] || ns + blood > max[1] || hits > 3 {
                             continue;
                         }
                         let mut parts: Vec<String> = [(np, pi, "prefix"), (ns, si, "suffix")]
@@ -1303,12 +1347,16 @@ impl Problem {
         let class = data.class(&self.class)?;
         let mut out = Vec::new();
         let two_needed = self.methods.rune && !self.can_exist(class, 1, 1, 1)?;
+        let rare_only = self.rare_only(class)?;
         for w in self.lines.iter().flat_map(|l| &l.mods) {
             let group = class.pool.group_index(&w.family)?;
             if two_needed && class.pool.groups[group].source == Source::Normal {
                 continue;
             }
             for perfect in [false, true] {
+                if rare_only && !perfect {
+                    continue; // only for Magic items
+                }
                 let price = |e: &EssenceMod| data.prices.get(&e.currency).ok();
                 out.extend(
                     class
@@ -1413,6 +1461,10 @@ fn lowest_good_level(pool: &ModPool, t: &TargetMod) -> u32 {
 
 /// Name of the base in `Consumed::item`.
 pub const BASE_ITEM: &str = "Normal base";
+/// The same for a base that is only found as a Rare item.
+pub const RARE_BASE_ITEM: &str = "Rare base";
+/// The first action with such a base: see which mods it has.
+pub const BUY_RARE: &str = "Buy a Rare base";
 /// Amanamu, Ulaman, Kurgal.
 pub const LICH_OMENS: [&str; 3] = [
     "Omen of the Liege",
@@ -1425,6 +1477,11 @@ pub const LICH_OMENS: [&str; 3] = [
 pub struct Recipe {
     pub action: Action,
     pub items: Vec<Consumed>,
+}
+
+/// Do these recipes start from a base that is only found as a Rare item?
+pub fn start_rare(recipes: &[Recipe]) -> bool {
+    recipes.iter().any(|r| r.action.name == BUY_RARE)
 }
 
 impl Recipe {
@@ -1594,6 +1651,7 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
                 .flat_map(|r| &r.members)
                 .any(|&i| s.tgt[i] == 0 && wanted(source(i)))
         };
+        let room: usize = model.options.max_affixes.iter().sum();
         let essence = missing(|s| s == Source::Essence);
         let bone = missing(|s| matches!(s, Source::Desecration(_)));
         let blood = missing(|s| s == Source::Bloodforged);
@@ -1601,10 +1659,11 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
             return vec!["restart"];
         }
         match s.rarity {
-            Rarity::Normal => vec!["transmute"],
+            // On some bases a Magic item has no room for mods.
+            Rarity::Normal => vec!["transmute", "alchemy"],
             Rarity::Magic if essence => vec!["essence", "regal"],
             Rarity::Magic => vec!["regal"],
-            Rarity::Rare if model.total_mods(s) < 6 => vec!["exalt", "restart"],
+            Rarity::Rare if model.total_mods(s) < room => vec!["exalt", "restart"],
             Rarity::Rare if essence => vec![
                 "perfect essence",
                 "rune",
@@ -1625,6 +1684,7 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
             ..
         } => "bloodmark",
         Op::Transmute(f) if f.min_level == 0 => "transmute",
+        Op::Alchemy => "alchemy",
         Op::Regal(f) if f.min_level == 0 => "regal",
         Op::Exalt {
             filter,

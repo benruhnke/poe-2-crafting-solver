@@ -31,6 +31,7 @@ CREATE TABLE base_item (
     max_quality   INTEGER NOT NULL, -- 20, or more if an implicit says so
     max_prefixes  INTEGER NOT NULL, -- 3, unless an implicit changes it
     max_suffixes  INTEGER NOT NULL,
+    rare_only     INTEGER NOT NULL, -- 1 = the base is only found as a Rare item
     unsupported   TEXT,             -- why the solver's result does not fit this base
     PRIMARY KEY (item_class_id, position),
     UNIQUE (item_class_id, name)

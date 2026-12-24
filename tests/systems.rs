@@ -68,11 +68,9 @@ fn marked(m: &Model, mut s: State, side: Side) -> State {
 
 #[test]
 fn s1_slots_per_rarity() {
-    assert_eq!(
-        [Rarity::Normal, Rarity::Magic, Rarity::Rare].map(Rarity::capacity),
-        [0, 1, 3]
-    );
     let m = m();
+    let rarities = [Rarity::Normal, Rarity::Magic, Rarity::Rare];
+    assert_eq!(rarities.map(|r| m.capacity(r, Side::Prefix)), [0, 1, 3]);
     refused(
         &m,
         &item(&m, Rarity::Magic, [GOOD, GOOD], [0; 4]),
@@ -89,6 +87,34 @@ fn s1_slots_per_rarity() {
         ),
         1.0,
     );
+}
+
+/// Changes to the number of affixes a base allows apply to the limit of each rarity.
+#[test]
+fn s1_slots_of_special_bases() {
+    let limits = |max_affixes: [usize; 2]| {
+        let m = m();
+        let options = ModelOptions {
+            max_affixes,
+            ..m.options
+        };
+        let m = Model::new(m.pool, m.ilvl, m.targets, options);
+        let of = |r| SIDES.map(|s| s.map_or(0, |s| m.capacity(r, s)));
+        assert_eq!(of(Rarity::Normal), [0; 3]);
+        let sides = |r| (m.capacity(r, Side::Prefix), m.capacity(r, Side::Suffix));
+        let transmute = m.apply(&m.start(), &Op::Transmute(min(0)));
+        (
+            sides(Rarity::Magic),
+            sides(Rarity::Rare),
+            transmute.is_some_and(|d| !d.is_empty()),
+        )
+    };
+    // The game's own two examples.
+    assert_eq!(limits([3, 4]), ((1, 2), (3, 4), true));
+    assert_eq!(limits([2, 2]), ((0, 0), (2, 2), false));
+    // Penumbra, Gloam.
+    assert_eq!(limits([5, 1]), ((3, 0), (5, 1), true));
+    assert_eq!(limits([2, 4]), ((0, 2), (2, 4), true));
 }
 
 #[test]

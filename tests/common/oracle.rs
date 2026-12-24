@@ -47,6 +47,8 @@ type Dist = Vec<(Item, f64)>;
 pub struct Oracle {
     catalysts: Vec<Catalyst>,
     max_quality: u32,
+    /// Prefixes and suffixes of a Rare item.
+    max_affixes: [usize; 2],
     pub pool: ModPool,
     pub ilvl: u32,
     /// (group, min level)
@@ -111,6 +113,7 @@ impl Oracle {
             pool: m.pool.clone(),
             catalysts: m.options.catalysts.clone(),
             max_quality: m.options.max_quality,
+            max_affixes: m.options.max_affixes,
             ilvl: m.ilvl,
             targets: m.targets.iter().map(|t| (t.group, t.min_level)).collect(),
             exclusive,
@@ -130,13 +133,18 @@ impl Oracle {
             .filter(|m| self.prefix(m.kind) == prefix)
             .count()
     }
-    fn room(&self, it: &Item, prefix: bool) -> bool {
-        let cap = match it.rarity {
+    /// Changes to the number of mods allowed are applied to the limit of each rarity.
+    fn cap(&self, rarity: Rarity, prefix: bool) -> usize {
+        let rare = self.max_affixes[usize::from(!prefix)];
+        match rarity {
             Rarity::Normal => 0,
-            Rarity::Magic => 1,
-            Rarity::Rare => 3,
-        };
-        self.on_side(it, prefix) < cap
+            Rarity::Magic if rare < 3 => 0,
+            Rarity::Magic => rare - 2,
+            Rarity::Rare => rare,
+        }
+    }
+    fn room(&self, it: &Item, prefix: bool) -> bool {
+        self.on_side(it, prefix) < self.cap(it.rarity, prefix)
     }
     fn level(&self, k: Kind) -> u32 {
         match k {
@@ -428,7 +436,7 @@ impl Oracle {
                     .iter()
                     .filter(|&&k| !self.is_target(k) && self.prefix(k) == p)
                     .count();
-                junk > 0 && needed + junk > 3
+                junk > 0 && needed + junk > self.cap(Rarity::Rare, p)
             })
     }
 
@@ -578,7 +586,7 @@ impl Oracle {
             } => {
                 let open = |p: bool| {
                     if side.is_none_or(|s| is(s, p)) {
-                        3 - self.on_side(it, p)
+                        self.cap(Rarity::Rare, p) - self.on_side(it, p)
                     } else {
                         0
                     }
@@ -684,7 +692,7 @@ impl Oracle {
                 if let Some(i) = marked {
                     min_level = min_level.max((0.4 * self.ilvl as f64).ceil() as u32);
                     slots.push((it.without(i), self.prefix(it.mods[i].kind), 1.0));
-                } else if it.mods.len() == 6 {
+                } else if !self.room(it, true) && !self.room(it, false) {
                     let ids = self.removable(it, *side);
                     slots.extend(ids.iter().map(|&i| {
                         (
@@ -925,12 +933,11 @@ impl Oracle {
         for (g, group) in self.pool.groups.iter().enumerate() {
             let mut more = Vec::new();
             for s in &sets {
-                let used = s
-                    .iter()
-                    .filter(|m| is(group.side, self.prefix(m.kind)))
-                    .count();
+                let prefix = is(group.side, true);
+                let used = s.iter().filter(|m| self.prefix(m.kind) == prefix);
+                let full = used.count() >= self.cap(Rarity::Rare, prefix);
                 for t in 0..group.tiers.len() {
-                    if used < 3 && group.tiers[t].level <= self.ilvl {
+                    if !full && group.tiers[t].level <= self.ilvl {
                         let mut n = s.clone();
                         n.push(plain(g, t));
                         more.push(n);
@@ -951,7 +958,8 @@ impl Oracle {
                 rune: false,
             };
             let base = s.iter().fold(base, |b, &m| b.with(m));
-            if !s.is_empty() && self.on_side(&base, true) <= 1 && self.on_side(&base, false) <= 1 {
+            let fits = |p| self.on_side(&base, p) <= self.cap(Rarity::Magic, p);
+            if !s.is_empty() && fits(true) && fits(false) {
                 out.push(Item {
                     rarity: Rarity::Magic,
                     mods: base.mods.clone(),

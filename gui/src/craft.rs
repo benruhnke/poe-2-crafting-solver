@@ -250,10 +250,16 @@ impl CraftScreen {
         let base = crate::base_name(&self.bench.class, &self.bench.solution.header.problem);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("{:?} {base}", item.rarity))
-                    .size(19.0)
-                    .strong()
-                    .color(color),
+                RichText::new(
+                    if item.rarity == ItemRarity::Normal && self.bench.starts_rare() {
+                        format!("Next {base}")
+                    } else {
+                        format!("{:?} {base}", item.rarity)
+                    },
+                )
+                .size(19.0)
+                .strong()
+                .color(color),
             );
             muted(
                 ui,
@@ -267,6 +273,12 @@ impl CraftScreen {
                         .clicked()
                 {
                     self.editing = Some(item.clone());
+                    if self.bench.starts_rare() {
+                        self.editing = Some(Item {
+                            rarity: ItemRarity::Rare,
+                            ..item.clone()
+                        });
+                    }
                     self.paid = 0.0;
                 }
             });
@@ -285,11 +297,7 @@ impl CraftScreen {
             .map_or(Vec::new(), |p| p.answers.picked.clone());
         let mut clicked = None;
         for side in [Side::Prefix, Side::Suffix] {
-            let cap = match item.rarity {
-                ItemRarity::Normal => 0,
-                ItemRarity::Magic => 1,
-                ItemRarity::Rare => 3,
-            };
+            let cap = self.bench.capacity(item.rarity, side);
             let here: Vec<usize> = (0..item.mods.len())
                 .filter(|&i| self.bench.side(item.mods[i].kind) == side)
                 .collect();
@@ -367,6 +375,11 @@ impl CraftScreen {
         };
         ui.label(RichText::new(name).size(22.0).strong().color(style::GOLD));
         ui.horizontal_wrapped(|ui| {
+            if r.items.is_empty() {
+                let price = bench.solution.header.problem.base_price;
+                ui.label(format!("Costs {}, already counted", self.money(price)));
+                return;
+            }
             let items: Vec<String> = r
                 .items
                 .iter()
@@ -462,7 +475,11 @@ impl CraftScreen {
         if self.session.item.mods.is_empty() {
             muted(
                 ui,
-                "Making many bases at once? Skip the failures and enter the first one worth keeping with \"Set item...\".",
+                if bench.starts_rare() {
+                    "Enter the 4 mods of the item you bought, or any other item with \"Set item...\"."
+                } else {
+                    "Making many bases at once? Skip the failures and enter the first one worth keeping with \"Set item...\"."
+                },
             );
         }
     }
@@ -718,7 +735,9 @@ impl CraftScreen {
         };
         style::title(ui, "Set item");
         ui.horizontal(|ui| {
-            for r in [ItemRarity::Normal, ItemRarity::Magic, ItemRarity::Rare] {
+            let all = [ItemRarity::Normal, ItemRarity::Magic, ItemRarity::Rare];
+            let first = if self.bench.starts_rare() { 2 } else { 0 };
+            for &r in &all[first..] {
                 ui.selectable_value(&mut item.rarity, r, format!("{r:?}"));
             }
         });
@@ -873,25 +892,27 @@ impl CraftScreen {
         mod_rows(ui, b, self.divine, "all mods", options.iter(), &mut chosen);
         item.mods.extend(chosen);
         // The rarity the mods need at least.
-        let most = b.count(item, Side::Prefix).max(b.count(item, Side::Suffix));
-        if most > 1 {
-            item.rarity = ItemRarity::Rare;
-        } else if most == 1 && item.rarity == ItemRarity::Normal {
-            item.rarity = ItemRarity::Magic;
+        let fits = |r| {
+            [Side::Prefix, Side::Suffix]
+                .iter()
+                .all(|&s| b.count(item, s) <= b.capacity(r, s))
+        };
+        if !fits(item.rarity) {
+            item.rarity = if fits(ItemRarity::Magic) {
+                ItemRarity::Magic
+            } else {
+                ItemRarity::Rare
+            };
         }
     }
 
     /// Why an item can't exist, as far as the solver cares.
     fn item_problem(&self, it: &Item) -> Option<String> {
-        let cap = match it.rarity {
-            ItemRarity::Normal => 0,
-            ItemRarity::Magic => 1,
-            ItemRarity::Rare => 3,
-        };
         for side in [Side::Prefix, Side::Suffix] {
+            let cap = self.bench.capacity(it.rarity, side);
             if self.bench.count(it, side) > cap {
                 return Some(format!(
-                    "A {:?} item has room for {cap} {}.",
+                    "This {:?} item has room for {cap} {}.",
                     it.rarity,
                     if side == Side::Prefix {
                         "prefixes"

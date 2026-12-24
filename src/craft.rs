@@ -8,7 +8,7 @@ use crate::data::{Group, Side, Source};
 use crate::model::{
     Abyss, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op, Rarity, State, TWO_CRAFTED,
 };
-use crate::problem::{ItemClass, Line, Recipe, group_label};
+use crate::problem::{ItemClass, Line, Recipe, group_label, start_rare};
 use crate::solution::Solution;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -75,6 +75,16 @@ pub enum ItemRarity {
     Normal,
     Magic,
     Rare,
+}
+
+impl From<ItemRarity> for Rarity {
+    fn from(r: ItemRarity) -> Rarity {
+        match r {
+            ItemRarity::Normal => Rarity::Normal,
+            ItemRarity::Magic => Rarity::Magic,
+            ItemRarity::Rare => Rarity::Rare,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -171,11 +181,11 @@ pub struct Outcome {
 /// A Magic item to buy instead of starting from a Normal base. See `Bench::magic_starts`.
 #[derive(Clone, Debug)]
 pub struct MagicStart {
-    /// The wanted mods it has: one, or a prefix and a suffix. "or" joins equally good ones.
+    /// The wanted mods it has. "or" joins equally good ones.
     pub mods: Vec<String>,
     /// Highest price at which it is worth buying, without any other mod.
     pub price: f64,
-    /// The same with an unwanted mod on the other side, for items with one wanted mod.
+    /// The same with one unwanted mod, for items with one wanted mod.
     pub price_with_unwanted: Option<f64>,
 }
 
@@ -201,13 +211,14 @@ impl Bench {
         it.mods.iter().filter(|m| self.side(m.kind) == side).count()
     }
 
+    /// Affix slots on a side.
+    pub fn capacity(&self, rarity: ItemRarity, side: Side) -> usize {
+        self.model.capacity(rarity.into(), side)
+    }
+
     fn room(&self, it: &Item, side: Side) -> usize {
-        let cap = match it.rarity {
-            ItemRarity::Normal => 0,
-            ItemRarity::Magic => 1,
-            ItemRarity::Rare => 3,
-        };
-        cap - self.count(it, side).min(cap)
+        self.capacity(it.rarity, side)
+            .saturating_sub(self.count(it, side))
     }
 
     /// Group of a mod in the pool, if it is known.
@@ -237,11 +248,7 @@ impl Bench {
     pub fn state(&self, it: &Item) -> State {
         let m = &self.model;
         let mut s = m.start();
-        s.rarity = match it.rarity {
-            ItemRarity::Normal => Rarity::Normal,
-            ItemRarity::Magic => Rarity::Magic,
-            ItemRarity::Rare => Rarity::Rare,
-        };
+        s.rarity = it.rarity.into();
         let nt = m.targets.len();
         // Code of each fractured mod: target index, or number of targets + class.
         let mut fractured = Vec::new();
@@ -466,12 +473,15 @@ impl Bench {
             .map(|(cost, action)| (cost, action, false))
     }
 
-    /// Every Magic item with one or two of the wanted mods, and the price below which buying it
+    /// Every Magic item with only wanted mods, as many as it has room for, and the price below which buying it
     /// beats starting from a Normal base. Most valuable first.
     ///
     /// That price is the cost of starting over minus the cost to finish the Magic item. It is
     /// exact: at this price both starts cost the same, so having the offer changes no other choice.
     pub fn magic_starts(&self) -> Vec<MagicStart> {
+        if self.starts_rare() {
+            return Vec::new();
+        }
         let m = &self.model;
         let problem = &self.solution.header.problem;
         let fresh = self.solution.header.overview.expected;
@@ -506,49 +516,60 @@ impl Bench {
             }
         }
         wanted.sort_by_key(|x| self.side(x.2.kind) == Side::Suffix);
-        let price = |mods: Vec<ItemMod>| {
+        // Every combination that fits on a Magic item, built up one mod at a time.
+        let mut combinations: Vec<Vec<usize>> = vec![vec![]];
+        for (i, new) in wanted.iter().enumerate() {
+            let mut more = Vec::new();
+            for c in &combinations {
+                let clash = c.iter().any(|&k| {
+                    let groups = self.group_data(wanted[k].2.kind);
+                    let group = groups.zip(self.group_data(new.2.kind));
+                    group.is_some_and(|(x, y)| x.shares_family(&y.families))
+                });
+                // Of alternatives for the same place only `count` are of use.
+                let same_line = c.iter().filter(|&&k| std::ptr::eq(wanted[k].3, new.3));
+                let side = self.side(new.2.kind);
+                let same_side = c.iter().filter(|&&k| self.side(wanted[k].2.kind) == side);
+                if !clash
+                    && same_line.count() < new.3.count
+                    && same_side.count() < self.capacity(ItemRarity::Magic, side)
+                {
+                    more.push([&c[..], &[i]].concat());
+                }
+            }
+            combinations.extend(more);
+        }
+        let mut out = Vec::new();
+        for c in combinations.iter().filter(|c| !c.is_empty()) {
             let item = Item {
                 rarity: ItemRarity::Magic,
-                mods,
+                mods: c.iter().map(|&k| wanted[k].2).collect(),
                 ..Item::base()
             };
-            Some(fresh - self.known_cost(&self.state(&item))?)
-        };
-        let mut out = Vec::new();
-        for (i, (names, target, a, line)) in wanted.iter().enumerate() {
-            let Some(alone) = price(vec![*a]) else {
+            let Some(cost) = self.known_cost(&self.state(&item)) else {
                 continue;
             };
-            let spoiled = m.magic_with_unwanted(*target).and_then(|dist| {
+            let spoiled = match c[..] {
+                [k] => m.magic_with_unwanted(wanted[k].1),
+                _ => None,
+            };
+            let spoiled = spoiled.and_then(|dist| {
                 let costs = dist.iter().map(|(s, p)| Some(p * self.known_cost(s)?));
                 costs.sum::<Option<f64>>()
             });
             out.push(MagicStart {
-                mods: vec![names.join(" or ")],
-                price: alone,
+                mods: c.iter().map(|&k| wanted[k].0.join(" or ")).collect(),
+                price: fresh - cost,
                 price_with_unwanted: spoiled.map(|cost| fresh - cost),
             });
-            for (others, _, b, other_line) in &wanted[i + 1..] {
-                let family = self.group_data(b.kind).map_or(&[][..], |g| &g.families);
-                let clash = self
-                    .group_data(a.kind)
-                    .is_some_and(|g| g.shares_family(family));
-                // Of alternatives for the same place only one counts.
-                let alternatives = line.count == 1 && std::ptr::eq(*line, *other_line);
-                if self.side(a.kind) == self.side(b.kind) || clash || alternatives {
-                    continue;
-                }
-                if let Some(both) = price(vec![*a, *b]) {
-                    out.push(MagicStart {
-                        mods: vec![names.join(" or "), others.join(" or ")],
-                        price: both,
-                        price_with_unwanted: None,
-                    });
-                }
-            }
         }
         out.sort_by(|a, b| b.price.total_cmp(&a.price));
         out
+    }
+
+    /// Is the base only found as a Rare item? Then a Normal item stands for the next one to buy.
+    pub fn starts_rare(&self) -> bool {
+        start_rare(&self.recipes)
     }
 
     pub fn is_restart(&self, action: usize) -> bool {
@@ -746,7 +767,7 @@ impl Bench {
                 .filter(|&&i| self.side(it.mods[i].kind) == s)
                 .count()
         });
-        let full = it.mods.len() >= 6;
+        let full = self.room(it, Side::Prefix) + self.room(it, Side::Suffix) == 0;
         let mark = it
             .mods
             .iter()
@@ -1003,7 +1024,7 @@ impl Bench {
         if !picked.is_empty() {
             return None;
         }
-        let full = it.mods.len() >= 6;
+        let full = self.room(it, Side::Prefix) + self.room(it, Side::Suffix) == 0;
         let from = match op {
             Op::Annul {
                 desecrated_only: true,

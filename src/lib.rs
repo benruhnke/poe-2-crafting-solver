@@ -50,6 +50,7 @@ mod tests {
                 level_cuts: vec![],
                 catalysts: vec![],
                 max_quality: 20,
+                max_affixes: NORMAL_AFFIXES,
             },
         )
     }
@@ -258,6 +259,7 @@ mod tests {
             level_cuts: vec![],
             catalysts: vec![],
             max_quality: 20,
+            max_affixes: NORMAL_AFFIXES,
         };
         let m = Model::new(
             pool,
@@ -298,6 +300,7 @@ mod tests {
             level_cuts: vec![2, 50],
             catalysts: vec![],
             max_quality: 20,
+            max_affixes: NORMAL_AFFIXES,
         };
         Model::new(
             pool,

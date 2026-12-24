@@ -50,6 +50,7 @@ pub fn options(prefix: [usize; 3], suffix: [usize; 3], cuts: &[u32]) -> ModelOpt
         level_cuts: cuts.to_vec(),
         catalysts: vec![],
         max_quality: 20,
+        max_affixes: NORMAL_AFFIXES,
     }
 }
 
@@ -138,10 +139,11 @@ pub fn reforge(prefix: (u8, u32), suffix: (u8, u32)) -> Op {
 }
 
 /// Reforges with every number of marks per side and a spread of grades.
-pub fn reforge_ops() -> Vec<Op> {
+pub fn reforge_ops(m: &Model) -> Vec<Op> {
     let mut ops = Vec::new();
-    for np in 0..=3 {
-        for ns in 0..=3 {
+    let [most_prefixes, most_suffixes] = m.options.max_affixes.map(|n| n as u8);
+    for np in 0..=most_prefixes {
+        for ns in 0..=most_suffixes {
             for (lp, ls) in [(0, 0), (35, 50), (50, 35)] {
                 ops.push(reforge((np, lp), (ns, ls)));
             }

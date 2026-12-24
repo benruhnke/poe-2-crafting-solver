@@ -285,7 +285,7 @@ fn shared_families() {
         .into_iter()
         .step_by(61)
         .collect();
-    compare_items(&m, &items, &reforge_ops());
+    compare_items(&m, &items, &reforge_ops(&m));
 }
 
 /// Desecration-only mods with two families, like "Strength and Dexterity" on amulets: one with a
@@ -332,8 +332,8 @@ fn reforge_pool(targets: &[(&str, u32)], cuts: &[u32], stride: usize) {
     let m = model(p, targets, options([1, 0, 2], [2, 1, 0], cuts));
     let o = Oracle::new(&m);
     let items: Vec<Item> = o.all_items().into_iter().step_by(stride).collect();
-    compare_items(&m, &items, &reforge_ops());
-    let ops = reforge_ops();
+    compare_items(&m, &items, &reforge_ops(&m));
+    let ops = reforge_ops(&m);
     let mut reforged: Vec<Item> = Vec::new();
     for (i, it) in items.iter().enumerate() {
         let d = o.apply(it, &ops[i % ops.len()]).unwrap_or_default();
@@ -349,7 +349,7 @@ fn reforge_pool(targets: &[(&str, u32)], cuts: &[u32], stride: usize) {
     );
     let step = reforged.len().div_ceil(3000);
     let sample: Vec<Item> = reforged.into_iter().step_by(step).collect();
-    compare_items(&m, &sample, &[all_ops(&m, false), reforge_ops()].concat());
+    compare_items(&m, &sample, &[all_ops(&m, false), reforge_ops(&m)].concat());
 }
 
 #[test]
@@ -401,7 +401,7 @@ fn bloodmark_pool(targets: &[(&str, u32)]) {
     let mut ops = Vec::new();
     // Two Bloodvials with different mods.
     for pool in [blood.clone(), blood[1..3].to_vec()] {
-        for op in std::iter::once(reforge((0, 0), (0, 0))).chain(reforge_ops()) {
+        for op in std::iter::once(reforge((0, 0), (0, 0))).chain(reforge_ops(&m)) {
             let Op::Reforge { prefix, suffix, .. } = op else {
                 unreachable!()
             };
@@ -524,5 +524,50 @@ fn essence_of_the_breach() {
             .collect();
         let items: Vec<Item> = items.into_iter().step_by(5).collect();
         println!("{} comparisons", compare_items(&m, &items, &ops));
+    }
+}
+
+/// Bases that change how many prefixes and suffixes an item can have.
+#[test]
+fn other_affix_limits() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200)]),
+        ("prefix", "C", &[(1, 200)]),
+        ("prefix", "D", &[(1, 300), (38, 50)]),
+        ("prefix", "E", &[(1, 80)]),
+        ("prefix", "F", &[(40, 150)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "T", &[(20, 150)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(55, 120)]),
+        ("suffix", "W", &[(1, 120)]),
+        ("suffix", "X", &[(1, 120)]),
+    ]);
+    for (max_affixes, stride) in [
+        ([5, 1], 29),
+        ([1, 5], 29),
+        ([4, 2], 53),
+        ([2, 4], 53),
+        ([2, 2], 17),
+        ([3, 2], 31),
+    ] {
+        let mut options = options([1, 0, 2], [2, 1, 0], &[]);
+        options.max_affixes = max_affixes;
+        let m = model(p.clone(), &[("A", 50), ("S", 46)], options);
+        let items: Vec<Item> = Oracle::new(&m).all_items();
+        let full = |it: &Item| it.mods.len() == max_affixes.iter().sum::<usize>();
+        let magic = |it: &Item| it.rarity == Rarity::Magic;
+        assert!(items.iter().any(full));
+        // Without room for any mod there are no Magic items; all others are compared.
+        assert_eq!(items.iter().any(magic), max_affixes != [2, 2]);
+        let (few, many): (Vec<Item>, Vec<Item>) =
+            items.into_iter().partition(|it| it.rarity != Rarity::Rare);
+        let sample: Vec<Item> = few
+            .into_iter()
+            .chain(many.into_iter().step_by(stride))
+            .collect();
+        let ops = [all_ops(&m, false), reforge_ops(&m)].concat();
+        println!("{} comparisons", compare_items(&m, &sample, &ops));
     }
 }
