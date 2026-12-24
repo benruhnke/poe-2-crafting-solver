@@ -691,6 +691,30 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// From `extra_mods.tsv`: outdated values and essences are replaced, the rest stays.
+    #[test]
+    fn extra_rows_replace_the_exports() {
+        let db = ModData::open(&repo_db()).unwrap();
+        let stats = |class: &str, name: &str, family: &str| -> Vec<(String, u32, String)> {
+            let rows = db.rows(class).unwrap().into_iter();
+            rows.filter(|r| r.name == name && r.family == family)
+                .map(|r| (r.side, r.level, r.stat))
+                .collect()
+        };
+        let sorcery = stats(
+            "staff_fire",
+            "Perfect Essence of Sorcery",
+            "IncreaseSocketedGemLevel",
+        );
+        let expected = "+3 to Level of all Spell Skills".to_string();
+        assert_eq!(sorcery, [("prefix".to_string(), 72, expected)]);
+        assert_eq!(stats("ring", "", "FireDamagePercentage").len(), 6);
+        assert_eq!(stats("belt", "Kurgal's", "FlaskChargesUsed").len(), 1);
+        assert_eq!(stats("belt", "Ulaman's", "FlaskChargesUsed").len(), 1);
+        let breach = stats("ring", "Essence of the Breach", "LocalMaximumQuality");
+        assert_eq!(breach[0].1, 72);
+    }
+
     #[test]
     fn repeated_rows() {
         let row = "prefix\tA\t1\t100\tn\ts\t\n";

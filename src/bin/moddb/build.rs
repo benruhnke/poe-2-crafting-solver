@@ -118,7 +118,8 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
                 .mods_tsv(id, &mut warnings)
                 .map_err(|e| format!("{}: {e}", class.name))?;
             let more = extra_mods(&extra, class.name)?;
-            // An extra row replaces what the export lacks.
+            let text = without_replaced(&text, &more);
+            // A tier the export lacks may be among the extra rows.
             warnings.retain(|w| {
                 let essence = w.split(':').next().unwrap_or(w);
                 !more.lines().any(|l| l.split('\t').any(|c| c == essence))
@@ -153,6 +154,31 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
         )
     })?;
     Ok(report)
+}
+
+/// The export's rows without those that the extra rows replace: all rows of the same essence, and
+/// other modifiers with the same section, side, family and level that share the name or the stat.
+fn without_replaced(text: &str, extra: &str) -> String {
+    let extra: Vec<Vec<&str>> = table_lines(extra)
+        .map(|l| l.split('\t').collect())
+        .collect();
+    let replaced = |line: &str| {
+        let row: Vec<&str> = line.split('\t').collect();
+        extra.iter().any(|e| match (row.as_slice(), e.as_slice()) {
+            ([section, side, family, level, _, name, stat, ..], e) if e.len() > 6 => {
+                if section.ends_with("essence") {
+                    (*section, *name) == (e[0], e[5])
+                } else {
+                    [*section, *side, *family, *level] == e[..4] && (*name == e[5] || *stat == e[6])
+                }
+            }
+            _ => false,
+        })
+    };
+    text.lines()
+        .filter(|l| l.starts_with('#') || !replaced(l))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 /// The rows of one class in `extra_mods.tsv`, without the class column and with a header. Empty if
