@@ -30,6 +30,22 @@ pub struct CatalystInfo {
     pub tag: String,
 }
 
+/// A base item of a class.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BaseItem {
+    pub name: String,
+    /// Lowest item level it drops at.
+    pub level: u32,
+    pub implicits: Vec<String>,
+    /// In percent.
+    pub max_quality: u32,
+    /// Affix slots of a Rare.
+    pub max_prefixes: u32,
+    pub max_suffixes: u32,
+    /// Behaviour that the solver doesn't support.
+    pub unsupported: Option<String>,
+}
+
 pub struct ModData {
     conn: Connection,
     path: PathBuf,

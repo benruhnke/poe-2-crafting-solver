@@ -5,9 +5,7 @@
 
 use poe_calc::moddata::repo_db;
 use poe_calc::prices::PriceSet;
-use poe_calc::problem::{
-    CATALYST_FACTOR, Detail, GameData, Line, Methods, Problem, Tuning, Wanted, solve, solve_with,
-};
+use poe_calc::problem::{Detail, GameData, Line, Methods, Problem, Wanted, solve};
 use poe_calc::solution::Solution;
 use std::sync::Arc;
 use std::time::Instant;
@@ -32,6 +30,7 @@ fn target(methods: Methods) -> Problem {
     Problem {
         class: "amulet".into(),
         ilvl: 82,
+        base: None,
         base_price: 1.0,
         lines: TARGETS.iter().map(line).collect(),
         methods,
@@ -42,42 +41,30 @@ fn target(methods: Methods) -> Problem {
 /// How much the result depends on what we don't know well.
 fn sensitivity(data: &GameData, methods: Methods) -> Result<(), String> {
     let divine = data.prices.get("Divine Orb")?;
-    let run = |name: &str, data: &GameData, problem: Problem, factor: f64| {
-        let tuning = Tuning {
-            catalyst_factor: factor,
-            ..problem.tuning(data.class(&problem.class)?)
-        };
-        let cost = solve_with(data, &problem, &tuning, Arc::default())?.cost();
+    let run = |name: &str, data: &GameData, problem: Problem| {
+        let cost = solve(data, &problem, Arc::default())?.cost();
         println!("{name}: {:.1} Div", (cost + problem.base_price) / divine);
         Ok::<(), String>(())
     };
     let normal = target(methods);
-    for factor in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.5] {
-        run(&format!("factor {factor}"), data, normal.clone(), factor)?;
-    }
     for base_price in [1.0, 5.0, 20.0, 50.0] {
         let p = Problem {
             base_price,
             ..normal.clone()
         };
-        run(&format!("base {base_price} Ex"), data, p, CATALYST_FACTOR)?;
+        run(&format!("base {base_price} Ex"), data, p)?;
     }
     for times in [0.5, 2.0, 4.0] {
         let mut prices = data.prices.clone();
         prices.set("Flesh Catalyst", times * prices.get("Flesh Catalyst")?);
         let d = data.with_prices(prices, String::new());
-        run(
-            &format!("Flesh Catalysts x{times}"),
-            &d,
-            normal.clone(),
-            CATALYST_FACTOR,
-        )?;
+        run(&format!("Flesh Catalysts x{times}"), &d, normal.clone())?;
     }
     let fine = Problem {
         detail: Detail::Fine,
         ..normal
     };
-    run("detailed model", data, fine, CATALYST_FACTOR)
+    run("detailed model", data, fine)
 }
 
 fn main() -> Result<(), String> {

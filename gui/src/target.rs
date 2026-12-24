@@ -55,6 +55,7 @@ fn examples() -> Vec<(&'static str, Problem)> {
     let make = |class: &str, lines: Vec<(usize, Vec<Wanted>)>| Problem {
         class: class.into(),
         ilvl: 82,
+        base: None,
         base_price: 1.0,
         lines: lines
             .into_iter()

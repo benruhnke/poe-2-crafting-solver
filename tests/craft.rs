@@ -43,6 +43,7 @@ fn problem(class: &str, methods: Methods, lines: &[(usize, &[(&str, u32)])]) -> 
     Problem {
         class: class.into(),
         ilvl: 82,
+        base: None,
         base_price: 1.0,
         lines,
         methods,
@@ -198,7 +199,6 @@ fn exact_bench(p: &Problem) -> Bench {
         all_families: true,
         refine_picks: false,
         only_essences: None,
-        catalyst_factor: CATALYST_FACTOR,
     };
     b.model = Arc::new(p.build_model(data(), &tuning).unwrap());
     b.recipes = Arc::new(p.recipes(data()).unwrap());

@@ -15,7 +15,7 @@
 //! `ModelOptions::lump_suffix_junk` merges all suffix junk classes into one class with averaged
 //! weights: an *approximate* lumping that makes the state space much smaller.
 
-use crate::data::{Exclusive, ModPool, Side, Source, Tier};
+use crate::data::{Exclusive, Group, ModPool, Side, Source, Tier};
 use rustc_hash::FxHashMap;
 use smallvec::{SmallVec, smallvec};
 use std::collections::HashMap;
@@ -296,6 +296,8 @@ pub struct ModelOptions {
     pub level_cuts: Vec<u32>,
     /// Catalyst qualities that an Omen of Catalysing Exaltation can use up.
     pub catalysts: Vec<Catalyst>,
+    /// Maximum quality of the base item in percent.
+    pub max_quality: u32,
 }
 
 /// Catalyst quality on an item, together with the Omen of Catalysing Exaltation.
@@ -303,9 +305,14 @@ pub struct ModelOptions {
 pub struct Catalyst {
     /// Mods with this tag become more likely.
     pub tag: String,
+    /// Quality in percent. The item's maximum has to allow it.
+    pub quality: u32,
     /// Factor on their weights.
     pub factor: f64,
 }
+
+/// No item can have more quality than this, in percent.
+pub const QUALITY_CAP: u32 = 50;
 
 impl Catalyst {
     fn enhances(&self, t: &Tier) -> bool {
@@ -380,7 +387,8 @@ impl Model {
 
     /// Like `new`, for models that use essences for non-target mods. Each group in
     /// `essence_groups` gets a junk class of its own (also with junk lumping), so that the state
-    /// shows whether the essence's mod is already on the item. Target groups may be listed too.
+    /// shows whether the essence's mod is already on the item. Target groups may be listed too, and
+    /// groups that only an essence gives.
     pub fn with_essences(
         pool: ModPool,
         ilvl: u32,
@@ -423,7 +431,8 @@ impl Model {
                 .filter(|t| t.level <= ilvl)
                 .map(|t| (t.level, t.weight.to_bits(), enhanced(t)))
                 .collect();
-            if sig.is_empty() || g.source != Source::Normal {
+            let used = g.source == Source::Normal || essence_groups.contains(&gi);
+            if sig.is_empty() || !used {
                 // Cannot roll at this item level, or an unwanted special mod; never appears.
                 slot_of_group.push(Slot::Class(usize::MAX));
                 continue;
@@ -693,6 +702,19 @@ impl Model {
             Slot::Target(i) => s.tgt[i] != ABSENT,
             Slot::Class(ci) => ci != usize::MAX && s.junk[ci] > 0,
         }
+    }
+
+    /// Highest quality the item can have, in percent.
+    pub fn max_quality(&self, s: &State) -> u32 {
+        let bonus = |(g, x): (usize, &Group)| {
+            if x.max_quality > 0 && self.group_present(s, g) {
+                x.max_quality
+            } else {
+                0
+            }
+        };
+        let raised: u32 = self.pool.groups.iter().enumerate().map(bonus).sum();
+        (self.options.max_quality + raised).min(QUALITY_CAP)
     }
 
     /// Is a regular group of a clash on the item?
@@ -1823,6 +1845,19 @@ impl Model {
         merge(d)
     }
 
+    /// Fracture a mod that is on the item; `code` = target, or number of targets + junk class.
+    fn lock(&self, s: &mut State, code: usize) {
+        if s.locked.is_empty() {
+            s.locked = smallvec![0; self.targets.len() + self.classes.len()];
+            if s.frac != NO_FRACTURE {
+                s.locked[s.frac as usize - 1] = 1;
+                s.frac = NO_FRACTURE;
+            }
+        }
+        s.locked[code] += 1;
+        self.normalize_locked(s);
+    }
+
     /// A single fractured mod is stored in `frac`, however it was fractured.
     fn normalize_locked(&self, s: &mut State) {
         if s.locked.iter().sum::<u8>() == 1 {
@@ -1950,6 +1985,12 @@ impl Model {
                     None => 2 * cap - self.total_mods(s),
                 };
                 if room < *count as usize {
+                    return None;
+                }
+                if filter
+                    .catalyst
+                    .is_some_and(|c| self.options.catalysts[c].quality > self.max_quality(s))
+                {
                     return None;
                 }
                 let first = self.add_dist(s, *filter, *side);
@@ -2130,30 +2171,46 @@ impl Model {
                 d
             }
             Op::PerfectEssence { group, level, side } => {
-                let Slot::Target(i) = self.slot_of_group[*group] else {
-                    return None;
-                };
+                let slot = self.slot_of_group[*group];
                 if s.rarity != Rarity::Rare
-                    || s.tgt[i] != ABSENT
+                    || matches!(slot, Slot::Class(usize::MAX))
+                    || self.group_present(s, *group)
                     || self.blocked_groups(s).contains(group)
                     || self.crafted_blocked(s)
                 {
                     return None;
                 }
-                let own = self.target_side(i);
+                let own = self.pool.groups[*group].side;
                 let full = self.count(s, own) >= cap;
                 if full && side.is_some_and(|x| x != own) {
                     return None;
                 }
+                let fractured = self.pool.groups[*group].max_quality > 0;
                 let mut d = self.remove_dist(s, if full { Some(own) } else { *side }, false);
                 for (n, _) in &mut d {
-                    n.tgt[i] = if *level >= self.targets[i].min_level {
-                        GOOD
-                    } else {
-                        BAD
+                    let code = match slot {
+                        Slot::Target(i) => {
+                            n.tgt[i] = if *level >= self.targets[i].min_level {
+                                GOOD
+                            } else {
+                                BAD
+                            };
+                            n.tgt_lvl[i] = self.bucket(*level) as u8;
+                            i
+                        }
+                        Slot::Class(ci) => {
+                            n.junk[ci] += 1;
+                            if !fractured {
+                                let h = self.hidx(own, self.bucket(*level));
+                                n.hist[h] += 1;
+                            }
+                            self.targets.len() + ci
+                        }
                     };
-                    n.tgt_lvl[i] = self.bucket(*level) as u8;
-                    self.set_crafted(n, 1 + i);
+                    self.set_crafted(n, 1 + code);
+                    if fractured {
+                        self.lock(n, code);
+                    }
                 }
                 d
             }

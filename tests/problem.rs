@@ -2,6 +2,7 @@
 //! The larger ones take up to a few minutes each: `cargo test --release -- --ignored`.
 
 use poe_calc::data::{ModPool, Prices};
+use poe_calc::moddata::BaseItem;
 use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::Op;
 use poe_calc::prices::PriceSet;
@@ -61,6 +62,7 @@ fn crossbow(levels: [u32; 3], methods: Methods) -> Problem {
     Problem {
         class: "crossbow".into(),
         ilvl: 82,
+        base: None,
         base_price: 1.0,
         lines,
         methods,
@@ -93,6 +95,7 @@ fn boots(methods: Methods) -> Problem {
     Problem {
         class: "boots_str".into(),
         ilvl: 82,
+        base: None,
         base_price: 1.0,
         lines,
         methods,
@@ -129,7 +132,6 @@ fn xbow_tuning(lump_prefix: bool) -> Tuning {
         all_families: true,
         refine_picks: false,
         only_essences: Some(vec!["Greater Essence of Haste"]),
-        catalyst_factor: CATALYST_FACTOR,
     }
 }
 fn boots_tuning() -> Tuning {
@@ -139,7 +141,6 @@ fn boots_tuning() -> Tuning {
         all_families: false,
         refine_picks: true,
         only_essences: None,
-        catalyst_factor: CATALYST_FACTOR,
     }
 }
 
@@ -258,6 +259,7 @@ fn quiver(methods: Methods) -> Problem {
     Problem {
         class: "quiver".into(),
         ilvl: 82,
+        base: None,
         base_price: 1.0,
         lines,
         methods,
@@ -425,6 +427,7 @@ fn the_key_depends_on_what_matters() {
     assert_ne!(p.key(&d2).unwrap(), key);
     for change in [
         Problem {
+            base: None,
             base_price: 2.0,
             ..p.clone()
         },
@@ -532,6 +535,7 @@ fn impossible_special_targets_are_explained() {
         Problem {
             class: "crossbow".into(),
             ilvl: 82,
+            base: None,
             base_price: 1.0,
             lines,
             methods,
@@ -604,6 +608,7 @@ fn an_alternative_essence_does_not_block_the_needed_one() {
     let p = Problem {
         class: "crossbow".into(),
         ilvl: 82,
+        base: None,
         base_price: 1.0,
         lines: vec![
             line(1, &[(level, 1)]),
@@ -722,6 +727,7 @@ fn catalysts_for_amulets() {
     let amulet = |family: &str, methods| Problem {
         class: "amulet".into(),
         ilvl: 82,
+        base: None,
         base_price: 1.0,
         lines: vec![line(1, &[(family, 1)])],
         methods,
@@ -731,7 +737,8 @@ fn catalysts_for_amulets() {
     let life = amulet("IncreasedLife", on);
     let recipes = life.recipes(&d).unwrap();
     let extra = recipes.len() - amulet("IncreasedLife", NONE).recipes(&d).unwrap().len();
-    assert_eq!(extra, 18); // 3 grades, 3 sides, 1 or 2 mods
+    // 3 grades, 3 sides, 1 or 2 mods, 20% or 40% quality; the Essence of the Breach for any side.
+    assert_eq!(extra, 36 + 3);
     let name = "Greater Exalt + 20% Flesh Catalyst + Catalysing Exaltation + Sinistral Exaltation";
     let r = recipes.iter().find(|r| r.action.name == name).unwrap();
     let p = |x| d.prices.get(x).unwrap();
@@ -757,6 +764,7 @@ fn amulet_sample() {
         Problem {
             class: "amulet".into(),
             ilvl: 82,
+            base: None,
             base_price: 1.0,
             lines: vec![
                 t("IncreasedLife", 60),
@@ -786,4 +794,94 @@ fn amulet_sample() {
         p.build_model(&d, &p.tuning(d.class("amulet").unwrap()))
             .is_ok()
     );
+}
+
+/// Maximum quality from the base item, and from the Essence of the Breach.
+#[test]
+fn maximum_quality() {
+    let mut d = data("");
+    let base = |name: &str, max_quality| BaseItem {
+        name: name.into(),
+        level: 1,
+        implicits: vec![],
+        max_quality,
+        max_prefixes: 3,
+        max_suffixes: 3,
+        unsupported: None,
+    };
+    let amulet = d.classes.iter_mut().find(|c| c.id == "amulet").unwrap();
+    amulet.bases = vec![base("Plain", 20), base("High", 40)];
+    let class = d.class("amulet").unwrap().clone();
+    let problem = |families: &[(&str, u32)], base: Option<&str>, essences| Problem {
+        class: "amulet".into(),
+        ilvl: 82,
+        base: base.map(String::from),
+        base_price: 1.0,
+        lines: families.iter().map(|&f| line(1, &[f])).collect(),
+        methods: Methods {
+            catalysts: true,
+            essences,
+            ..NONE
+        },
+        detail: Detail::Fast,
+    };
+    let life = [("IncreasedLife", 60), ("MaximumLifeIncreasePercent", 75)];
+    let all = [life[0], life[1], ("BaseSpirit", 54)];
+    let qualities = |p: &Problem| {
+        let o = p.build_model(&d, &p.tuning(&class)).unwrap().options;
+        o.catalysts
+            .iter()
+            .map(|c| (c.quality, c.factor))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(qualities(&problem(&life, None, false)), [(20, 5.0)]);
+    assert_eq!(
+        qualities(&problem(&life, None, true)),
+        [(20, 5.0), (40, 7.5)]
+    );
+    assert_eq!(
+        qualities(&problem(&life, Some("High"), false)),
+        [(20, 5.0), (40, 7.5)]
+    );
+    assert_eq!(
+        qualities(&problem(&life, Some("High"), true)),
+        [(20, 5.0), (40, 7.5), (50, 8.75)]
+    );
+    // Three wanted prefixes leave no room for the essence.
+    assert_eq!(qualities(&problem(&all, None, true)), [(20, 5.0)]);
+    let has_breach = |p: &Problem| {
+        let r = p.recipes(&d).unwrap();
+        r.iter()
+            .any(|r| r.action.name.starts_with("Essence of the Breach"))
+    };
+    assert!(has_breach(&problem(&life, None, true)));
+    assert!(!has_breach(&problem(&all, None, true)));
+
+    // The key only holds what matters.
+    let key = |p: Problem| p.key(&d).unwrap();
+    let plain = key(problem(&life, None, true));
+    assert_eq!(plain, key(problem(&life, Some("Plain"), true)));
+    assert_ne!(plain, key(problem(&life, Some("High"), true)));
+    let spirit = [("BaseSpirit", 54)];
+    assert_eq!(
+        key(problem(&spirit, None, true)),
+        key(problem(&spirit, Some("High"), true))
+    );
+    assert!(problem(&life, Some("Unknown"), true).check(&d).is_err());
+
+    // Three mana mods, one of them a prefix: the essence and the better base both pay off.
+    let mana = [
+        ("PercentDamageGoesToMana", 80),
+        ("ManaRegeneration", 79),
+        ("IncreasedMana", 82),
+    ];
+    let cost = |base, essences| {
+        let p = problem(&mana, Some(base), essences);
+        let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
+        s.cost().round()
+    };
+    assert_eq!(cost("Plain", false), 9533.0);
+    assert_eq!(cost("Plain", true), 8413.0);
+    assert_eq!(cost("High", false), 8333.0);
+    assert_eq!(cost("High", true), 7741.0);
 }

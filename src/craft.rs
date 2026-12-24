@@ -682,6 +682,7 @@ impl Bench {
                 .expect("essences are matched to a tier");
             cur.mods.push(ItemMod {
                 crafted: true,
+                fractured: self.class.pool.groups[*group].max_quality > 0,
                 ..ItemMod::new(Kind::Regular {
                     group: *group,
                     tier,

@@ -5,7 +5,7 @@
 //! modeler's state, so the modeler is right exactly when
 //! `project(oracle.apply(item)) == model.apply(project(item))` for every item and operation.
 
-use poe_calc::data::{ModPool, Side};
+use poe_calc::data::{ModPool, Side, Source};
 use poe_calc::model::{
     Abyss, BAD, Catalyst, Fractured, GOOD, LevelFilter, Model, Op, Rarity, State, TWO_CRAFTED,
 };
@@ -46,6 +46,7 @@ type Dist = Vec<(Item, f64)>;
 
 pub struct Oracle {
     catalysts: Vec<Catalyst>,
+    max_quality: u32,
     pub pool: ModPool,
     pub ilvl: u32,
     /// (group, min level)
@@ -109,6 +110,7 @@ impl Oracle {
         Oracle {
             pool: m.pool.clone(),
             catalysts: m.options.catalysts.clone(),
+            max_quality: m.options.max_quality,
             ilvl: m.ilvl,
             targets: m.targets.iter().map(|t| (t.group, t.min_level)).collect(),
             exclusive,
@@ -176,7 +178,8 @@ impl Oracle {
         let mut out = Vec::new();
         for (g, group) in self.pool.groups.iter().enumerate() {
             // One mod per family, whatever its source.
-            if self.has_family(it, g) || !is(group.side, prefix) {
+            // Only essences give the others.
+            if self.has_family(it, g) || !is(group.side, prefix) || group.source != Source::Normal {
                 continue;
             }
             let rollable: Vec<usize> = (0..group.tiers.len())
@@ -573,6 +576,19 @@ impl Oracle {
                 if open(true) + open(false) < *count as usize {
                     return None;
                 }
+                if let Some(c) = filter.catalyst {
+                    let raised: u32 = it
+                        .mods
+                        .iter()
+                        .map(|m| match m.kind {
+                            Kind::Regular(g, _) => self.pool.groups[g].max_quality,
+                            _ => 0,
+                        })
+                        .sum();
+                    if self.catalysts[c].quality > (self.max_quality + raised).min(50) {
+                        return None;
+                    }
+                }
                 let mut d = self.add(it, *filter, *side);
                 for _ in 1..*count {
                     d = then(d, &|x| self.add(x, *filter, *side));
@@ -693,6 +709,27 @@ impl Oracle {
                             .into_iter()
                             .map(move |(y, q)| (y, p * q))
                     })
+                    .collect()
+            }
+            Op::PerfectEssence { group, level, side } => {
+                let g = &self.pool.groups[*group];
+                let own = g.side == Side::Prefix;
+                if self.has_family(it, *group) || crafted >= 1 + usize::from(it.rune) {
+                    return None;
+                }
+                let mut ids = self.removable(it, *side);
+                if !self.room(it, own) {
+                    ids.retain(|&i| self.prefix(it.mods[i].kind) == own);
+                }
+                let t = g.tiers.iter().position(|t| t.level == *level).unwrap();
+                let new = Mod {
+                    crafted: true,
+                    fractured: g.max_quality > 0,
+                    ..plain(*group, t)
+                };
+                Self::uniform(it, &ids)
+                    .into_iter()
+                    .map(|(x, p)| (x.with(new), p))
                     .collect()
             }
             Op::CraftedRune => {

@@ -49,6 +49,7 @@ pub fn options(prefix: [usize; 3], suffix: [usize; 3], cuts: &[u32]) -> ModelOpt
         exclusive_weight: 1000.0,
         level_cuts: cuts.to_vec(),
         catalysts: vec![],
+        max_quality: 20,
     }
 }
 
@@ -239,6 +240,7 @@ pub fn assert_close(got: f64, want: f64) {
 pub fn with_catalysts(options: ModelOptions, tags: &[&str]) -> ModelOptions {
     let catalysts = tags.iter().map(|t| Catalyst {
         tag: t.to_string(),
+        quality: 20,
         factor: 5.0,
     });
     ModelOptions {

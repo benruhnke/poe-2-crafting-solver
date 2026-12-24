@@ -405,3 +405,54 @@ fn catalysing_exaltation() {
         .collect();
     println!("{} comparisons", compare_items(&m, &items, &ops));
 }
+
+/// Essence of the Breach (a fractured, crafted mod that raises the maximum quality) next to an
+/// ordinary essence, and catalyst qualities that need it.
+#[test]
+fn essence_of_the_breach() {
+    let mut p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200)]),
+        ("prefix", "C", &[(1, 300)]),
+        ("prefix", "Breach", &[(1, 9)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(1, 120)]),
+    ]);
+    let breach = &mut p.groups[3];
+    breach.source = poe_calc::data::Source::Essence;
+    breach.tiers[0].weight = 0.0;
+    breach.max_quality = 20;
+    let p = tag(p, &[("A", 1, "life"), ("U", 1, "life")]);
+    for base in [20, 40] {
+        let mut o = with_catalysts(options([1, 0, 1], [0, 1, 0], &[]), &["life"; 4]);
+        o.max_quality = base;
+        for (c, q) in o.catalysts.iter_mut().zip([20, 40, 50, 60]) {
+            c.quality = q;
+            c.factor = f64::from(q) / 4.0;
+        }
+        let targets = model(p.clone(), &[("A", 50), ("S", 46)], o.clone()).targets;
+        let m = Model::with_essences(p.clone(), 82, targets, o, &[3]);
+        let mut ops = all_ops(&m, false);
+        for side in SIDES {
+            ops.extend((0..4).map(|c| catalysed(35, side, 1, c)));
+            for (group, level) in [(3, 1), (0, 50), (4, 1)] {
+                ops.push(Op::PerfectEssence { group, level, side });
+            }
+        }
+        ops.retain(|op| !matches!(op, Op::Essence { group: 3, .. }));
+        let real = |it: &Item| {
+            it.mods.iter().all(|x| {
+                !matches!(x.kind, common::oracle::Kind::Regular(3, _))
+                    || x.crafted && x.fractured && it.rarity == Rarity::Rare
+            })
+        };
+        let items: Vec<Item> = Oracle::new(&m)
+            .all_items()
+            .into_iter()
+            .filter(real)
+            .collect();
+        let items: Vec<Item> = items.into_iter().step_by(5).collect();
+        println!("{} comparisons", compare_items(&m, &items, &ops));
+    }
+}

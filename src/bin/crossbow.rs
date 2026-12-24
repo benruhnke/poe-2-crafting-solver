@@ -395,6 +395,7 @@ fn main() -> Result<(), String> {
                 vec![]
             },
             catalysts: vec![],
+            max_quality: 20,
         };
         let mut model = Model::new(pool.clone(), 82, targets, options);
         if sc.desecrate {
@@ -1133,6 +1134,7 @@ mod tests {
             exclusive_weight: 1000.0,
             level_cuts: LEVEL_CUTS.to_vec(),
             catalysts: vec![],
+            max_quality: 20,
         };
         let model = Model::new(
             pool,

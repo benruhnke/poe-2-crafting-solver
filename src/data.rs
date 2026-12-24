@@ -50,6 +50,9 @@ pub struct Group {
     pub side: Side,
     /// Sorted by ascending level.
     pub tiers: Vec<Tier>,
+    /// By how much the mod raises the item's maximum quality. Such a mod (Essence of the Breach)
+    /// is always fractured.
+    pub max_quality: u32,
 }
 
 impl Group {
@@ -118,6 +121,7 @@ impl ModPool {
                     source: Source::Normal,
                     side,
                     tiers: Vec::new(),
+                    max_quality: 0,
                 });
                 pool.groups.len() - 1
             });
