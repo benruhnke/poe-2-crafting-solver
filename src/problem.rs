@@ -21,6 +21,10 @@ use std::sync::Arc;
 /// Goes into the cache key: increase it when a change to the model or solver changes results.
 pub const SOLVER_VERSION: u32 = 2;
 
+/// Highest item level on which the normal Forgemark material (Crimson Iron, Scarlet Hide, Vermilion
+/// Gold) can be used. The Greater and Perfect ones have no limit.
+pub const FORGEMARK_MAX_ILVL: u32 = 64;
+
 // ----- game data -----
 
 /// An essence that adds a fixed mod.
@@ -444,14 +448,28 @@ impl Problem {
             }
             _ => String::new(),
         };
+        // Solutions from before this limit was known are out of date.
+        let limit = if self.methods.forgemarks
+            && !class.forgemarks.is_empty()
+            && !self.takes_normal_forgemarks()
+        {
+            "no normal Forgemarks\n"
+        } else {
+            ""
+        };
         let mut problem = self.normalized();
         problem.base = None;
         let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
         Ok(format!(
-            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{}",
+            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{limit}{}",
             class.fingerprint,
             prices.join("\n")
         ))
+    }
+
+    /// Is the item level low enough for the normal Forgemark material?
+    pub fn takes_normal_forgemarks(&self) -> bool {
+        self.ilvl <= FORGEMARK_MAX_ILVL
     }
 
     /// Short file name for a key.
@@ -1163,6 +1181,9 @@ impl Problem {
             }
             let mut marks = vec![(Marks::NONE, String::new())];
             for (item, min_level) in class.forgemarks.iter().zip([0, 35, 50]) {
+                if min_level == 0 && !self.takes_normal_forgemarks() {
+                    continue;
+                }
                 marks.extend((1..=3).map(|count| (Marks { count, min_level }, item.clone())));
             }
             for (prefix, pi) in &marks {

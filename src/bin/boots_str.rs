@@ -529,7 +529,7 @@ fn build_actions(model: &Model, prices: &Prices, sc: &Scenario) -> Result<Vec<Ac
         // marks than that almost always ruin the item.
         let mut options = vec![(Marks::NONE, String::new(), 0.0)];
         for (item, min_level) in [
-            ("Scarlet Hide", 0),
+            // Scarlet Hide (max ilvl 64) cannot be used on an ilvl 82 item.
             ("Incurable Hide", 35),
             ("Undying Hide", 50),
         ] {
