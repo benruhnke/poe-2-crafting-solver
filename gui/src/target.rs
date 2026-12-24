@@ -22,8 +22,7 @@ pub struct TargetScreen {
     error: Option<String>,
     solved: bool,
     essences: Vec<String>,
-    /// Text in the search fields of the type and the base list.
-    class_search: String,
+    /// Text in the search field of the base list.
     base_search: String,
 }
 
@@ -155,7 +154,6 @@ impl TargetScreen {
             error: None,
             solved: false,
             essences: Vec::new(),
-            class_search: String::new(),
             base_search: String::new(),
         }
     }
@@ -235,8 +233,7 @@ impl TargetScreen {
     fn base(&mut self, ui: &mut Ui, data: &GameData) {
         style::title(ui, "Base item");
         ui.horizontal(|ui| {
-            if let Some(class) = class_picker(ui, data, &mut self.class_search, &self.problem.class)
-            {
+            if let Some(class) = class_picker(ui, data, &self.problem.class) {
                 self.problem.class = class;
                 self.problem.base = None;
                 self.problem.lines.clear();
@@ -246,7 +243,8 @@ impl TargetScreen {
             {
                 base_picker(ui, class, &mut self.base_search, &mut self.problem.base);
             }
-            ui.add_space(12.0);
+        });
+        ui.horizontal(|ui| {
             ui.label("Item level");
             ui.add(egui::DragValue::new(&mut self.problem.ilvl).range(65..=100));
             if let Ok(class) = data.class(&self.problem.class)
@@ -564,50 +562,38 @@ fn prices(ui: &mut Ui, market: &Market) -> bool {
     clicked
 }
 
-/// All item types by category. Returns a newly chosen one.
-fn class_picker(
-    ui: &mut Ui,
-    data: &GameData,
-    search: &mut String,
-    current: &str,
-) -> Option<String> {
-    let name = data.class(current).map_or("", |c| c.name.as_str());
-    let mut categories: Vec<&str> = Vec::new();
-    for c in &data.classes {
-        if !categories.contains(&c.category.as_str()) {
-            categories.push(&c.category);
-        }
-    }
+/// The category, then the item types in it. Returns a newly chosen type.
+fn class_picker(ui: &mut Ui, data: &GameData, current: &str) -> Option<String> {
+    let class = data.class(current).ok();
+    let category = class.map_or("", |c| c.category.as_str());
     let mut chosen = None;
-    let list = egui::ComboBox::from_id_salt("class")
-        .selected_text(name)
-        .width(190.0)
+    egui::ComboBox::from_id_salt("category")
+        .selected_text(category)
+        .width(170.0)
         .height(520.0)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            search_field(ui, search, "Search");
-            for category in categories {
-                let found = |c: &&ItemClass| {
-                    c.category == category && matches(&format!("{category} {}", c.name), search)
-                };
-                let mut classes = data.classes.iter().filter(found).peekable();
-                if classes.peek().is_some() {
-                    heading(ui, category);
+            // Classes of one category are next to each other. A category starts with its first one.
+            for group in data.classes.chunk_by(|a, b| a.category == b.category) {
+                let first = &group[0];
+                let selected = first.category == category;
+                if ui.selectable_label(selected, &first.category).clicked() && !selected {
+                    chosen = Some(first.id.clone());
                 }
-                for c in classes {
-                    if ui.selectable_label(c.id == current, &c.name).clicked() {
-                        chosen = Some(c.id.clone());
-                    }
-                }
-            }
-            if chosen.is_some() {
-                ui.close();
             }
         });
-    if list.inner.is_none() {
-        search.clear();
-    }
-    chosen.filter(|c| c != current)
+    egui::ComboBox::from_id_salt("class")
+        .selected_text(class.map_or("", |c| c.name.as_str()))
+        .width(250.0)
+        .height(520.0)
+        .show_ui(ui, |ui| {
+            for c in data.classes.iter().filter(|c| c.category == category) {
+                let selected = c.id == current;
+                if ui.selectable_label(selected, &c.name).clicked() && !selected {
+                    chosen = Some(c.id.clone());
+                }
+            }
+        });
+    chosen
 }
 
 /// The base items of a type, with a search field.
