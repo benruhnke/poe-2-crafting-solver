@@ -632,8 +632,8 @@ mod tests {
         };
         assert_eq!(limits("Twisted Amulet"), (2, 3, false));
         assert_eq!(limits("Absent Amulet"), (2, 2, true));
-        // Against the sources, see NORMAL_LIMITS.
-        assert_eq!(limits("Distorted Amulet"), (3, 3, false));
+        // Not as in the export, see NEW_LIMITS.
+        assert_eq!(limits("Distorted Amulet"), (3, 2, false));
     }
 
     /// Flesh Catalysts enhance both life prefixes of amulets. Spirit has no tag, so no catalyst does.

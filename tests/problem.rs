@@ -1066,8 +1066,8 @@ fn other_affix_limits() {
         ..ring(Some(base), &prefixes)
     };
     let amulet = |base| amulet(base).key(&d).unwrap();
-    assert_eq!(amulet("Distorted Amulet"), amulet("Amber Amulet"));
-    assert_ne!(amulet("Twisted Amulet"), amulet("Amber Amulet"));
+    assert_ne!(amulet("Distorted Amulet"), amulet("Amber Amulet"));
+    assert_ne!(amulet("Distorted Amulet"), amulet("Twisted Amulet"));
     assert_ne!(key(None), key(Some("Penumbra Ring")));
     assert_ne!(key(Some("Dusk Ring")), key(Some("Penumbra Ring")));
 }

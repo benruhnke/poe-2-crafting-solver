@@ -418,15 +418,15 @@ const RARE_ONLY: [&str; 11] = [
     "Absent Amulet",
 ];
 
-/// Bases with the normal limits (Ben), although the sources say otherwise: the export has "-1 Prefix
-/// Modifier allowed, -1 Suffix Modifier allowed" for this one, PoE2DB only "-1 Suffix Modifier
-/// allowed". Those lines are left out.
-const NORMAL_LIMITS: [&str; 1] = ["Distorted Amulet"];
+/// Bases whose limits the export has from before a change of the game, with the current text (Ben,
+/// and PoE2DB). The export still has -1 prefix and -1 suffix for this one.
+const NEW_LIMITS: [(&str, &str); 1] = [("Distorted Amulet", "-1 Suffix Modifier allowed")];
 
 /// Reads what the implicits say about crafting.
 fn base_item(name: &str, level: u32, mut implicits: Vec<String>, known_weights: bool) -> BaseItem {
-    if NORMAL_LIMITS.contains(&name) {
+    if let Some((_, text)) = NEW_LIMITS.iter().find(|(b, _)| *b == name) {
         implicits.retain(|t| !t.ends_with("Modifier allowed"));
+        implicits.push(text.to_string());
     }
     let mut item = BaseItem {
         name: name.to_string(),

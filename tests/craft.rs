@@ -805,6 +805,8 @@ fn magic_starts_fit_the_base() {
     assert_eq!(starts("ring", None), [1, 1, 1, 2, 2]);
     // No prefix on a Magic item.
     assert_eq!(starts("amulet", Some("Twisted Amulet")), [1]);
+    // No suffix on a Magic item: Life or Mana.
+    assert_eq!(starts("amulet", Some("Distorted Amulet")), [1, 1]);
     // Never Magic.
     assert!(starts("ring", Some("Penumbra Ring")).is_empty());
 }
