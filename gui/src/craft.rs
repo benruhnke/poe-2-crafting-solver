@@ -234,9 +234,10 @@ impl CraftScreen {
             ItemRarity::Magic => style::MAGIC,
             ItemRarity::Rare => Color32::from_rgb(240, 226, 110),
         };
+        let base = crate::base_name(&self.bench.class, &self.bench.solution.header.problem);
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("{:?} {}", item.rarity, self.bench.class.name))
+                RichText::new(format!("{:?} {base}", item.rarity))
                     .size(19.0)
                     .strong()
                     .color(color),

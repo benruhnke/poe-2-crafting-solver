@@ -22,6 +22,8 @@ pub struct TargetScreen {
     error: Option<String>,
     solved: bool,
     essences: Vec<String>,
+    /// Text in the search field of the base list.
+    base_search: String,
 }
 
 pub enum Request {
@@ -54,6 +56,7 @@ fn examples() -> Vec<(&'static str, Problem)> {
     };
     let make = |class: &str, lines: Vec<(usize, Vec<Wanted>)>| Problem {
         class: class.into(),
+        base: None,
         ilvl: 82,
         base: None,
         base_price: 1.0,
@@ -152,6 +155,7 @@ impl TargetScreen {
             error: None,
             solved: false,
             essences: Vec::new(),
+            base_search: String::new(),
         }
     }
 
@@ -230,24 +234,16 @@ impl TargetScreen {
     fn base(&mut self, ui: &mut Ui, data: &GameData) {
         style::title(ui, "Base item");
         ui.horizontal(|ui| {
-            let name = data
-                .class(&self.problem.class)
-                .map_or(String::new(), |c| c.name.clone());
-            egui::ComboBox::from_id_salt("class")
-                .selected_text(name)
-                .width(170.0)
-                .show_ui(ui, |ui| {
-                    for c in &data.classes {
-                        if ui
-                            .selectable_label(c.id == self.problem.class, &c.name)
-                            .clicked()
-                            && c.id != self.problem.class
-                        {
-                            self.problem.class = c.id.clone();
-                            self.problem.lines.clear();
-                        }
-                    }
-                });
+            if let Some(class) = class_picker(ui, data, &self.problem.class) {
+                self.problem.class = class;
+                self.problem.base = None;
+                self.problem.lines.clear();
+            }
+            if let Ok(class) = data.class(&self.problem.class)
+                && !class.bases.is_empty()
+            {
+                base_picker(ui, class, &mut self.base_search, &mut self.problem.base);
+            }
             ui.add_space(12.0);
             ui.label("Item level");
             ui.add(egui::DragValue::new(&mut self.problem.ilvl).range(65..=100));
@@ -277,6 +273,26 @@ impl TargetScreen {
                     .suffix(" Ex"),
             );
         });
+        let base = data
+            .class(&self.problem.class)
+            .ok()
+            .zip(self.problem.base.as_ref())
+            .and_then(|(c, name)| c.bases.iter().find(|b| b.name == *name));
+        if let Some(b) = base {
+            let mut facts = b.implicits.clone();
+            if b.max_quality != ORDINARY_QUALITY {
+                facts.push(format!("Maximum quality {}%", b.max_quality));
+            }
+            if !facts.is_empty() {
+                muted(ui, facts.join("; "));
+            }
+            if let Some(why) = &b.unsupported {
+                ui.label(
+                    RichText::new(format!("Not supported by the solver yet: {why}. It would be solved like an ordinary base, so the result would be wrong."))
+                        .color(style::BAD),
+                );
+            }
+        }
     }
 
     fn lines(&mut self, ui: &mut Ui, class: &ItemClass, side: Side) {
@@ -539,6 +555,100 @@ fn prices(ui: &mut Ui, market: &Market) -> bool {
     clicked
 }
 
+/// Maximum quality of most bases.
+pub const ORDINARY_QUALITY: u32 = 20;
+
+/// All item types by category. Returns a newly chosen one.
+fn class_picker(ui: &mut Ui, data: &GameData, current: &str) -> Option<String> {
+    let name = data.class(current).map_or("", |c| c.name.as_str());
+    let mut categories: Vec<&str> = Vec::new();
+    for c in &data.classes {
+        if !categories.contains(&c.category.as_str()) {
+            categories.push(&c.category);
+        }
+    }
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt("class")
+        .selected_text(name)
+        .width(190.0)
+        .height(520.0)
+        .show_ui(ui, |ui| {
+            for category in categories {
+                heading(ui, category);
+                for c in data.classes.iter().filter(|c| c.category == category) {
+                    if ui.selectable_label(c.id == current, &c.name).clicked() && c.id != current {
+                        chosen = Some(c.id.clone());
+                    }
+                }
+            }
+        });
+    chosen
+}
+
+/// The base items of a type, with a search field.
+fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut Option<String>) {
+    const ANY: &str = "Any ordinary base";
+    egui::ComboBox::from_id_salt("base")
+        .selected_text(base.as_deref().unwrap_or(ANY))
+        .width(230.0)
+        .height(520.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            let field = egui::TextEdit::singleline(search).hint_text("Search name or implicit");
+            let r = ui.add(field.desired_width(320.0));
+            if !r.has_focus() {
+                r.request_focus();
+            }
+            let words = search.to_lowercase();
+            let mut done = false;
+            if words.trim().is_empty() && ui.selectable_label(base.is_none(), ANY).clicked() {
+                *base = None;
+                done = true;
+            }
+            for b in &class.bases {
+                let text = format!("{} {}", b.name, b.implicits.join(" ")).to_lowercase();
+                if !words.split_whitespace().all(|w| text.contains(w)) {
+                    continue;
+                }
+                let mut label = RichText::new(&b.name);
+                if b.unsupported.is_some() {
+                    label = label.color(style::LOW);
+                }
+                let selected = base.as_deref() == Some(&b.name);
+                let clicked = ui.horizontal(|ui| {
+                    let r = ui.selectable_label(selected, label);
+                    let mut notes = vec![format!("level {}", b.level)];
+                    if b.max_quality != ORDINARY_QUALITY {
+                        notes.push(format!("quality {}%", b.max_quality));
+                    }
+                    if b.unsupported.is_some() {
+                        notes.push("not supported".into());
+                    }
+                    muted(ui, notes.join(", "));
+                    let r = if b.implicits.is_empty() {
+                        r
+                    } else {
+                        r.on_hover_text(b.implicits.join("\n"))
+                    };
+                    r.clicked()
+                });
+                if clicked.inner {
+                    *base = Some(b.name.clone());
+                    done = true;
+                }
+            }
+            if done {
+                search.clear();
+                ui.close();
+            }
+        });
+}
+
+/// A heading inside a list.
+fn heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).small().strong().color(style::GOLD));
+}
+
 /// The best tier of a family that this item level allows.
 fn best_tier(class: &ItemClass, gi: usize, g: &Group, ilvl: u32) -> Wanted {
     let tier = class.tiers(gi, ilvl).first().map_or(0, |t| t.0);
@@ -600,12 +710,7 @@ fn mod_picker(
                 }
                 if section != Some(g.source) {
                     section = Some(g.source);
-                    ui.label(
-                        RichText::new(source_text(g.source))
-                            .small()
-                            .strong()
-                            .color(style::GOLD),
-                    );
+                    heading(ui, &source_text(g.source));
                 }
                 let r = ui.selectable_label(g.name == w.family, group_label(g));
                 let r = match class.only_essence(gi) {

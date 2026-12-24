@@ -13,7 +13,7 @@ use craft::CraftScreen;
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::data::Source;
 use poe_calc::prices::{MAX_AGE, PriceSet};
-use poe_calc::problem::{GameData, Problem, group_label, solve};
+use poe_calc::problem::{GameData, ItemClass, Problem, group_label, solve};
 use poe_calc::solution::{Cache, Entry, Solution, Status};
 use poe_calc::solve::{CANCELLED, Control};
 use std::path::{Path, PathBuf};
@@ -190,7 +190,17 @@ fn name(data: &GameData, p: &Problem) -> (String, String) {
             }
         })
         .collect();
-    (class.name.clone(), lines.join("\n"))
+    (base_name(class, p), lines.join("\n"))
+}
+
+/// The item type, or the base where it makes a difference to the solver. Ordinary bases of a type
+/// share their solutions.
+fn base_name(class: &ItemClass, p: &Problem) -> String {
+    let differs = class
+        .bases
+        .iter()
+        .find(|b| Some(&b.name) == p.base.as_ref() && b.max_quality != target::ORDINARY_QUALITY);
+    differs.map_or(&class.name, |b| &b.name).clone()
 }
 
 fn label(data: &GameData, class: &str, family: &str) -> String {
@@ -505,6 +515,8 @@ impl eframe::App for App {
                     Some(Request::Open(p)) => {
                         if let Some(path) = self.cache.find(&p, &data) {
                             self.load(&data, path, Tab::Overview);
+                            // Keep the chosen base: equal ones share a solution.
+                            self.target.problem = p;
                         }
                     }
                     Some(Request::Prices) => self.market.start(&ctx),
