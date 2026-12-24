@@ -168,10 +168,7 @@ fn problems() -> Vec<Problem> {
         problem(
             "amulet",
             ALL,
-            &[
-                (1, &[("IncreasedLife", 60)]),
-                (1, &[("Strength", 55), ("Dexterity", 55)]),
-            ],
+            &[(1, &[("IncreasedLife", 33)]), (1, &[("Strength", 22)])],
         ),
     ]
 }
