@@ -133,6 +133,7 @@ pub fn reforge(prefix: (u8, u32), suffix: (u8, u32)) -> Op {
     Op::Reforge {
         prefix: marks(prefix),
         suffix: marks(suffix),
+        bloodmark: vec![],
     }
 }
 

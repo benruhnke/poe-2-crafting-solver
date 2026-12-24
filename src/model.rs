@@ -253,8 +253,14 @@ pub enum Op {
     },
     /// Magic or Rare without any fractured mod: put Forgemarks on `count` unwanted mods per side, then
     /// reforge at once. Each marked mod becomes a random fractured mod of the same side.
-    /// See `Model::unmark_dist` for which mods get marked.
-    Reforge { prefix: Marks, suffix: Marks },
+    /// See `Model::unmark_dist` for which mods get marked. `bloodmark`: the groups a Bloodvial can give;
+    /// if there are any, one more suffix gets a Bloodmark, which becomes one of them, all equally
+    /// likely. They need `Model::with_essences` or a target of `Source::Bloodforged`.
+    Reforge {
+        prefix: Marks,
+        suffix: Marks,
+        bloodmark: Vec<usize>,
+    },
     /// Rare at its limit of crafted mods: socket Astrid's Creativity, which allows one more. Only
     /// offered once it is needed, because buying it later is never worse. Exact as long as the item
     /// can't get three different crafted mods.
@@ -399,12 +405,23 @@ impl Model {
         let mut slot_of_group = Vec::with_capacity(pool.groups.len());
         let is_target = |g: usize| targets.iter().any(|t| t.group == g);
         let special_target = |g: usize| pool.groups[g].source != Source::Normal && is_target(g);
-        let can_exist = |g: usize| pool.groups[g].source == Source::Normal || is_target(g);
+        // Unwanted bloodforged mods only matter if a Bloodmark can give a wanted one.
+        let bloodmarks = targets
+            .iter()
+            .any(|t| pool.groups[t.group].source == Source::Bloodforged);
+        let bloodforged = |g: usize| bloodmarks && pool.groups[g].source == Source::Bloodforged;
+        let can_exist =
+            |g: usize| pool.groups[g].source == Source::Normal || is_target(g) || bloodforged(g);
         let conflicts: Vec<(usize, Vec<usize>)> = (0..pool.groups.len())
             .map(|a| {
                 let clash = |b: usize| {
                     a != b
-                        && (special_target(a) || special_target(b))
+                        && (special_target(a)
+                            || special_target(b)
+                            || bloodforged(a)
+                            || bloodforged(b))
+                        // An item has at most one of them.
+                        && !(bloodforged(a) && bloodforged(b))
                         && can_exist(a)
                         && can_exist(b)
                         && pool.groups[a].shares_family(&pool.groups[b].families)
@@ -428,7 +445,8 @@ impl Model {
                 .filter(|t| t.level <= ilvl)
                 .map(|t| (t.level, t.weight.to_bits(), enhanced(t)))
                 .collect();
-            let used = g.source == Source::Normal || essence_groups.contains(&gi);
+            let used =
+                g.source == Source::Normal || essence_groups.contains(&gi) || bloodforged(gi);
             if sig.is_empty() || !used {
                 // Cannot roll at this item level, or an unwanted special mod; never appears.
                 slot_of_group.push(Slot::Class(usize::MAX));
@@ -445,6 +463,9 @@ impl Model {
             };
             let key = if essence_groups.contains(&gi) || conflicts.iter().any(|c| c.0 == gi) {
                 None
+            } else if bloodforged(gi) {
+                // All in one class: they only take a slot.
+                Some((g.side, vec![(u32::MAX, 0, vec![])]))
             } else if lump {
                 Some((g.side, vec![(0, 0, any_tier)]))
             } else {
@@ -649,6 +670,9 @@ impl Model {
                     .iter()
                     .any(|t| t.level <= self.ilvl),
                 Source::Essence => self.target_of_group(g).is_some(),
+                Source::Bloodforged => {
+                    self.target_of_group(g).is_some() || self.class_of_group(g).is_some()
+                }
                 Source::Desecration(_) => false,
             };
             let hits: Vec<usize> = (0..self.pool.groups.len())
@@ -742,6 +766,10 @@ impl Model {
     /// Does the target come from outside the normal pool?
     fn is_special(&self, i: usize) -> bool {
         self.pool.groups[self.targets[i].group].source != Source::Normal
+    }
+
+    fn is_bloodforged(&self, i: usize) -> bool {
+        self.pool.groups[self.targets[i].group].source == Source::Bloodforged
     }
 
     /// Desecration-only targets a reveal on `side` can offer.
@@ -1167,7 +1195,8 @@ impl Model {
     }
 
     /// True if the target can no longer be reached: fractured bad-tier targets leave a requirement
-    /// with too few members, or fractured mods that don't help take slots that are needed.
+    /// with too few members, or fractured mods that don't help take slots that are needed. A
+    /// bloodforged target has to come before any other fractured mod, or together with it.
     pub fn is_dead(&self, s: &State) -> bool {
         if !self.has_fracture(s) {
             return false;
@@ -1179,7 +1208,10 @@ impl Model {
             let side = self.target_side(r.members[0]) as usize;
             let bad = r.members.iter().filter(|&&i| locked(i, BAD)).count();
             let good = r.members.iter().filter(|&&i| locked(i, GOOD)).count();
-            if r.members.len() - bad < r.count {
+            // An item with a fractured mod can't get a Bloodmark any more.
+            let too_late = |i: &&usize| s.tgt[**i] == ABSENT && self.is_bloodforged(**i);
+            let too_late = r.members.iter().filter(too_late).count();
+            if r.members.len() - bad - too_late < r.count {
                 return true;
             }
             needed[side] += r.count;
@@ -1865,6 +1897,35 @@ impl Model {
         merge(d)
     }
 
+    /// ADD one random mod of these groups that is fractured right away (a revealed Bloodmark). Their
+    /// weights are unknown, so all are equally likely.
+    fn add_bloodforged_dist(&self, s: &State, groups: &[usize]) -> Dist {
+        let blocked = self.blocked_groups(s);
+        let mut out: Dist = Vec::new();
+        for g in groups {
+            let level = self.pool.groups[*g].tiers[0].level;
+            if level > self.ilvl || blocked.contains(g) {
+                continue;
+            }
+            let mut n = s.clone();
+            let code = match self.slot_of_group[*g] {
+                Slot::Target(i) => {
+                    n.tgt[i] = GOOD;
+                    n.tgt_lvl[i] = self.bucket(level) as u8;
+                    i
+                }
+                Slot::Class(ci) => {
+                    assert!(ci != usize::MAX, "a bloodforged mod without a junk class");
+                    n.junk[ci] += 1;
+                    self.targets.len() + ci
+                }
+            };
+            n.locked[code] += 1;
+            out.push((n, 1.0));
+        }
+        merge(normalize(out))
+    }
+
     /// Fracture a mod that is on the item; `code` = target, or number of targets + junk class.
     fn lock(&self, s: &mut State, code: usize) {
         if s.locked.is_empty() {
@@ -2242,21 +2303,30 @@ impl Model {
                 n.crafted = TWO_CRAFTED;
                 vec![(n, 1.0)]
             }
-            Op::Reforge { prefix, suffix } => {
+            Op::Reforge {
+                prefix,
+                suffix,
+                bloodmark,
+            } => {
+                let blood = u8::from(!bloodmark.is_empty());
                 if s.rarity == Rarity::Normal
                     || self.has_fracture(s)
-                    || prefix.count + suffix.count == 0
+                    || prefix.count + suffix.count + blood == 0
                 {
                     return None;
                 }
                 let sides = [(Side::Prefix, prefix), (Side::Suffix, suffix)];
-                // All marked mods leave the item first, then the Forgemarks are revealed.
+                // All marked mods leave the item first, then the marks are revealed, the Bloodmark
+                // before the Forgemarks.
                 let mut d = vec![(s.clone(), 1.0)];
-                for (sd, m) in sides {
+                for (sd, count) in [
+                    (Side::Prefix, prefix.count),
+                    (Side::Suffix, suffix.count + blood),
+                ] {
                     let mut next = Vec::new();
                     for (x, p) in d {
                         next.extend(
-                            self.unmark_dist(&x, sd, m.count as usize)
+                            self.unmark_dist(&x, sd, count as usize)
                                 .into_iter()
                                 .map(|(y, q)| (y, p * q)),
                         );
@@ -2267,28 +2337,34 @@ impl Model {
                     x.locked = smallvec![0; self.targets.len() + self.classes.len()];
                 }
                 let mut p_dead = 0.0;
-                for (sd, m) in sides {
+                // `None` = the Bloodmark.
+                let blood = (0..blood).map(|_| None);
+                let marks = sides.into_iter().flat_map(|(sd, m)| {
                     let f = LevelFilter::min(m.min_level, false);
-                    for _ in 0..m.count {
-                        let mut next = Vec::new();
-                        for (x, p) in d {
-                            let add = self.add_locked_dist(&x, f, sd);
-                            if add.is_empty() {
-                                return None; // no mod could replace this mark
+                    (0..m.count).map(move |_| Some((sd, f)))
+                });
+                for mark in blood.chain(marks) {
+                    let mut next = Vec::new();
+                    for (x, p) in d {
+                        let add = match mark {
+                            Some((sd, f)) => self.add_locked_dist(&x, f, sd),
+                            None => self.add_bloodforged_dist(&x, bloodmark),
+                        };
+                        if add.is_empty() {
+                            return None; // no mod could replace this mark
+                        }
+                        next.extend(add.into_iter().map(|(y, q)| (y, p * q)));
+                    }
+                    d = merge(next);
+                    // Dead items stay dead, so there is no need to follow them further.
+                    if self.dead_state.is_some() {
+                        d.retain(|(x, p)| {
+                            let dead = self.is_dead(x);
+                            if dead {
+                                p_dead += p;
                             }
-                            next.extend(add.into_iter().map(|(y, q)| (y, p * q)));
-                        }
-                        d = merge(next);
-                        // Dead items stay dead, so there is no need to follow them further.
-                        if self.dead_state.is_some() {
-                            d.retain(|(x, p)| {
-                                let dead = self.is_dead(x);
-                                if dead {
-                                    p_dead += p;
-                                }
-                                !dead
-                            });
-                        }
+                            !dead
+                        });
                     }
                 }
                 for (x, _) in &mut d {

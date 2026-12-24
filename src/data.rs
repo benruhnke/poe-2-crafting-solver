@@ -37,6 +37,8 @@ pub enum Source {
     Desecration(usize),
     /// Only from an essence.
     Essence,
+    /// Only from reforging a Bloodmark.
+    Bloodforged,
 }
 
 /// A modifier group (family): at most one tier of it can be on an item. A mod outside the normal
@@ -70,7 +72,7 @@ pub struct ModPool {
 /// One modifier as listed on PoE2DB, with its raw weight.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModRow {
-    /// normal, desecrated, essence, perfect_essence or corrupted.
+    /// normal, desecrated, essence, perfect_essence, corrupted or bloodforged.
     pub section: String,
     /// prefix, suffix or implicit.
     pub side: String,
@@ -78,7 +80,7 @@ pub struct ModRow {
     pub family: String,
     pub level: u32,
     pub weight: f64,
-    /// For essences the currency.
+    /// For essences and bloodforged mods the currency.
     pub name: String,
     pub stat: String,
     pub tags: Vec<String>,

@@ -434,6 +434,7 @@ mod tests {
                 &Op::Reforge {
                     prefix: marks(1, 0),
                     suffix: Marks::NONE,
+                    bloodmark: vec![],
                 },
             )
             .unwrap();
@@ -469,6 +470,7 @@ mod tests {
                 &Op::Reforge {
                     prefix: marks(1, 50),
                     suffix: Marks::NONE,
+                    bloodmark: vec![],
                 },
             )
             .unwrap();
@@ -487,6 +489,7 @@ mod tests {
                 &Op::Reforge {
                     prefix: marks(2, 0),
                     suffix: marks(1, 0),
+                    bloodmark: vec![],
                 },
             )
             .unwrap();
@@ -511,13 +514,15 @@ mod tests {
         let one = Op::Reforge {
             prefix: marks(1, 0),
             suffix: Marks::NONE,
+            bloodmark: vec![],
         };
         assert!(
             m.apply(
                 &s,
                 &Op::Reforge {
                     prefix: marks(3, 0),
-                    suffix: Marks::NONE
+                    suffix: Marks::NONE,
+                    bloodmark: vec![]
                 }
             )
             .is_none()
@@ -527,7 +532,8 @@ mod tests {
                 &s,
                 &Op::Reforge {
                     prefix: Marks::NONE,
-                    suffix: Marks::NONE
+                    suffix: Marks::NONE,
+                    bloodmark: vec![]
                 }
             )
             .is_none()
@@ -559,6 +565,7 @@ mod tests {
         let one = Op::Reforge {
             prefix: marks(1, 0),
             suffix: Marks::NONE,
+            bloodmark: vec![],
         };
         let d = m.apply(&s, &one).unwrap();
         assert!(
