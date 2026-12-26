@@ -18,6 +18,9 @@ const ALL: Methods = Methods {
     fracturing: true,
     rune: false,
     catalysts: true,
+    fluxes: false,
+    aldur: false,
+    extra_suffix: false,
 };
 
 fn data() -> &'static GameData {
@@ -92,7 +95,63 @@ fn problems() -> Vec<Problem> {
     let flames = "Perfect Essence of Flames: Gain (25—33)% of Damage as Extra Fire Damage";
     let close = "Desecrated: Projectiles have (27—38)% increased Critical Damage Bonus against Enemies within 2m";
     let rune = Methods { rune: true, ..ALL };
+    let small = Methods {
+        essences: true,
+        desecration: true,
+        fluxes: true,
+        aldur: true,
+        extra_suffix: true,
+        ..Methods::default()
+    };
+    let plain = Methods {
+        desecration: false,
+        ..small
+    };
+    let pierce = "Kolr's Hunt: Surpassing chance to Pierce a target";
+    let magnitude = "Thrud's Might: increased Explicit Fire Modifier magnitudes";
     vec![
+        // Fluxes, runes of Aldur, Serle's Triumph and runes that add mods.
+        problem(
+            "ring",
+            small,
+            &[
+                (1, &[("ChaosResistance", 68)]),
+                (1, &[("FireResistance", 60)]),
+            ],
+        ),
+        problem(
+            "crossbow",
+            plain,
+            &[
+                (2, &[("ColdDamage", 54)]),
+                (1, &[("IncreasedAttackSpeed", 22)]),
+            ],
+        ),
+        problem(
+            "crossbow",
+            plain,
+            &[(1, &[("FireDamage", 54)]), (1, &[(magnitude, 65)])],
+        ),
+        problem(
+            "gloves_dex",
+            plain,
+            &[(1, &[(pierce, 45)]), (1, &[("ColdResistance", 38)])],
+        ),
+        problem(
+            "boots_str",
+            plain,
+            &[
+                (1, &[("Strength", 22)]),
+                (
+                    3,
+                    &[
+                        ("FireResistance", 1),
+                        ("ColdResistance", 1),
+                        ("LightningResistance", 1),
+                    ],
+                ),
+            ],
+        ),
         problem(
             "crossbow",
             ALL,
@@ -219,6 +278,9 @@ fn exact_bench(p: &Problem) -> Bench {
             fracturing: false,
             rune: false,
             catalysts: false,
+            fluxes: false,
+            aldur: false,
+            extra_suffix: false,
         },
         &[(1, &[(normal, 1)])],
     ));
@@ -377,18 +439,17 @@ fn concrete_results_match_the_modeler() {
                     }
                 }
                 // Without room for mods, or on a base that is always Rare, no action uses a Magic item.
-                let magic = |side| b.capacity(ItemRarity::Magic, side);
-                let least = if magic(Side::Prefix) + magic(Side::Suffix) > 0 && !b.starts_rare() {
-                    9
-                } else {
-                    7
-                };
+                let magic = |side| b.capacity(ItemRarity::Magic, side, 0);
+                let magic = magic(Side::Prefix) + magic(Side::Suffix) > 0 && !b.starts_rare();
+                let least = if magic && p.methods.desecration { 9 } else { 7 };
                 assert!(
                     compared.len() >= least,
                     "{}: only {} kinds of actions compared",
                     p.class,
                     compared.len()
                 );
+                // A rune of Aldur needs a nearly finished item, which random crafts rarely make.
+                sampled.remove(&format!("{:?}", std::mem::discriminant(&Op::AldurRune)));
                 assert!(
                     sampled.values().all(|&n| n >= 3),
                     "{}: {sampled:?}",
@@ -758,6 +819,7 @@ fn magic_starts_break_even_at_their_price() {
                 rarity: ItemRarity::Magic,
                 mods,
                 rune: false,
+                runes: 0,
             })
         };
         let a = wanted(family, level);

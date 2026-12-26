@@ -594,11 +594,12 @@ mod tests {
         categories.sort_unstable();
         categories.dedup();
         assert_eq!(categories.len(), count, "a category is split up");
+        let equivalents = db.equivalents().unwrap();
         for info in classes {
             let id = info.id.clone();
             assert_eq!((info.bones.len(), info.forgemarks.len()), (2, 3), "{id}");
             assert!(!db.bases(&id).unwrap().is_empty(), "{id}");
-            let class = ItemClass::from_rows(info, &db.rows(&id).unwrap()).unwrap();
+            let class = ItemClass::from_rows(info, &db.rows(&id).unwrap(), &equivalents).unwrap();
             let mut names: Vec<&str> = class.pool.groups.iter().map(|g| g.name.as_str()).collect();
             names.sort_unstable();
             assert!(names.windows(2).all(|w| w[0] != w[1]), "{id}");

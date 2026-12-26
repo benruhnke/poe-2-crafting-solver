@@ -7,7 +7,7 @@ use poe_calc::craft::{
     side_name,
 };
 use poe_calc::data::{Side, Source};
-use poe_calc::model::Op;
+use poe_calc::model::{ALDUR_RUNE, Op, POOL_RUNE, SUFFIX_RUNE};
 use poe_calc::problem::{GameData, group_label};
 use poe_calc::solution::Solution;
 use serde::{Deserialize, Serialize};
@@ -297,7 +297,7 @@ impl CraftScreen {
             .map_or(Vec::new(), |p| p.answers.picked.clone());
         let mut clicked = None;
         for side in [Side::Prefix, Side::Suffix] {
-            let cap = self.bench.capacity(item.rarity, side);
+            let cap = self.bench.capacity(item.rarity, side, item.runes);
             let here: Vec<usize> = (0..item.mods.len())
                 .filter(|&i| self.bench.side(item.mods[i].kind) == side)
                 .collect();
@@ -342,6 +342,22 @@ impl CraftScreen {
         }
         if item.rune {
             muted(ui, "Astrid's Creativity is socketed");
+        }
+        for r in self.bench.recipes.iter() {
+            let socketed = match r.action.op {
+                Op::PoolRune => POOL_RUNE,
+                Op::SuffixRune => SUFFIX_RUNE,
+                Op::AldurRune => ALDUR_RUNE,
+                _ => continue,
+            };
+            if item.runes & socketed != 0 {
+                let done = if socketed == ALDUR_RUNE {
+                    " and has transformed the mods above"
+                } else {
+                    ""
+                };
+                muted(ui, format!("{} is socketed{done}", r.action.name));
+            }
         }
         if let (Some(i), Some(p)) = (clicked, &self.view.pending) {
             let (action, mut answers) = (p.action, p.answers.clone());
@@ -847,7 +863,7 @@ impl CraftScreen {
             .groups
             .iter()
             .enumerate()
-            .filter(|(_, g)| !matches!(g.source, Source::Desecration(_)))
+            .filter(|(_, g)| !matches!(g.source, Source::Desecration(_) | Source::Transformed))
         {
             let ilvl = b.solution.header.problem.ilvl;
             kinds.extend(
@@ -895,7 +911,7 @@ impl CraftScreen {
         let fits = |r| {
             [Side::Prefix, Side::Suffix]
                 .iter()
-                .all(|&s| b.count(item, s) <= b.capacity(r, s))
+                .all(|&s| b.count(item, s) <= b.capacity(r, s, item.runes))
         };
         if !fits(item.rarity) {
             item.rarity = if fits(ItemRarity::Magic) {
@@ -909,7 +925,7 @@ impl CraftScreen {
     /// Why an item can't exist, as far as the solver cares.
     fn item_problem(&self, it: &Item) -> Option<String> {
         for side in [Side::Prefix, Side::Suffix] {
-            let cap = self.bench.capacity(it.rarity, side);
+            let cap = self.bench.capacity(it.rarity, side, it.runes);
             if self.bench.count(it, side) > cap {
                 return Some(format!(
                     "This {:?} item has room for {cap} {}.",

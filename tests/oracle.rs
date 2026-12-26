@@ -176,6 +176,7 @@ fn check_real_pool(m: &Model, items: usize) {
         rarity: Rarity::Normal,
         mods: vec![],
         rune: false,
+        runes: 0,
     };
     let mut it = start.clone();
     while seen.len() < items {
@@ -569,5 +570,144 @@ fn other_affix_limits() {
             .collect();
         let ops = [all_ops(&m, false), reforge_ops(&m)].concat();
         println!("{} comparisons", compare_items(&m, &sample, &ops));
+    }
+}
+
+/// Fluxes between three groups like the elemental resistances, and into one with other tiers. The
+/// wanted tiers differ, so more than "good" and "bad" matters. `C` is only wanted as a source.
+#[test]
+fn fluxes() {
+    use poe_calc::model::{Conversion, Requirement};
+    let tiers: &[(u32, u32)] = &[(1, 100), (24, 90), (48, 80), (71, 40)];
+    let p = pool(&[
+        ("suffix", "A", tiers),
+        ("suffix", "B", tiers),
+        ("suffix", "C", tiers),
+        ("suffix", "X", &[(16, 60), (44, 30), (68, 20)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("prefix", "P", &[(1, 100), (50, 60)]),
+        ("prefix", "Q", &[(1, 200)]),
+        ("prefix", "R", &[(1, 300)]),
+    ]);
+    let into = |to: usize, from: &[usize]| {
+        let tiers = if to == 3 {
+            vec![0, 0, 1, 2]
+        } else {
+            vec![0, 1, 2, 3]
+        };
+        let one = |&from| Conversion {
+            from,
+            to,
+            tiers: tiers.clone(),
+        };
+        from.iter().map(one).collect::<Vec<_>>()
+    };
+    for (x, stride) in [(68, 3), (16, 3)] {
+        // A at 48, B at 71, X at `x`, C from the lowest tier that helps.
+        let c = if x == 16 { 1 } else { 48 };
+        let targets = [("A", 48), ("B", 71), ("X", x), ("P", 50), ("C", c)];
+        let m = model(p.clone(), &targets, options([0; 3], [0; 3], &[]));
+        let each = [into(0, &[1, 2]), into(1, &[0, 2]), into(3, &[0, 1, 2])];
+        let need = |i| Requirement {
+            members: vec![i],
+            count: 1,
+        };
+        let m = m.with_fluxes(&each.concat()).unwrap();
+        let m = m.with_requirements((0..4).map(need).collect()).unwrap();
+        assert!(m.is_helper(4) && !m.is_helper(0));
+        let mut ops: Vec<Op> = each
+            .map(|conversions| Op::Flux {
+                conversions,
+                not_with: Vec::new(),
+            })
+            .to_vec();
+        ops.extend([all_ops(&m, false), reforge_ops(&m)].concat());
+        // The fixed rule for reveals knows no sources of a flux.
+        ops.retain(|op| !matches!(op, Op::Desecrate { .. }));
+        let items = Oracle::new(&m).all_items();
+        let items: Vec<Item> = items.into_iter().step_by(stride).collect();
+        println!("{} comparisons", compare_items(&m, &items, &ops));
+    }
+}
+
+/// A rune that adds mods to the pool (two of one family, one that shares its family with a normal
+/// mod, one on its own), and the rune for one more suffix.
+#[test]
+fn runes() {
+    let mut p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200)]),
+        ("prefix", "C", &[(1, 300)]),
+        ("prefix", "RuneB", &[(65, 70)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(1, 120)]),
+        ("suffix", "Fire", &[(65, 90)]),
+        ("suffix", "Cold", &[(65, 90)]),
+        ("suffix", "Alone", &[(65, 40)]),
+        ("suffix", "W", &[(1, 120)]),
+        ("suffix", "X", &[(30, 60)]),
+    ]);
+    for (g, family) in [(3, "B"), (7, "Mag"), (8, "Mag"), (9, "Alone")] {
+        p.groups[g].source = Source::Rune(0);
+        p.groups[g].families = vec![family.into()];
+    }
+    for (targets, suffix) in [
+        (&[("A", 50), ("Fire", 65)][..], false),
+        (&[("A", 50), ("Alone", 65)], true),
+        (&[("RuneB", 65), ("S", 46)], true),
+    ] {
+        let mut m = model(p.clone(), targets, options([1, 0, 1], [0, 1, 1], &[]));
+        if suffix {
+            m = m.with_suffix_rune();
+        }
+        let mut ops = all_ops(&m, false);
+        // No essence gives the mods of a rune.
+        ops.retain(|op| {
+            !matches!(
+                op,
+                Op::Essence {
+                    group: 3 | 7 | 8 | 9,
+                    ..
+                }
+            )
+        });
+        ops.extend(reforge_ops(&m));
+        ops.extend([Op::PoolRune, Op::SuffixRune]);
+        let o = Oracle::new(&m);
+        let from_rune = |it: &Item| {
+            (it.mods.iter())
+                .filter(|x| matches!(x.kind, common::oracle::Kind::Regular(3 | 7 | 8 | 9, _)))
+                .any(|_| true)
+        };
+        let mut items = Vec::new();
+        for it in o.all_items() {
+            let clash = |g: usize| {
+                it.mods
+                    .iter()
+                    .any(|x| matches!(x.kind, common::oracle::Kind::Regular(y, _) if y == g))
+            };
+            if clash(1) && clash(3) || clash(7) && clash(8) {
+                continue;
+            }
+            for runes in 0..4 {
+                if (runes & 1 != 0 || !from_rune(&it)) && (runes & 2 == 0 || suffix) {
+                    items.push(Item {
+                        runes,
+                        ..it.clone()
+                    });
+                }
+            }
+        }
+        // Items with 4 suffixes come from an Exalt.
+        if suffix {
+            let more: Vec<Item> = (items.iter().filter(|it| it.runes == 3).step_by(7))
+                .filter_map(|it| o.apply(it, &exalt(0, SUF, 1)))
+                .flat_map(|d| d.into_iter().step_by(3).map(|x| x.0))
+                .collect();
+            items.extend(more);
+        }
+        let items: Vec<Item> = items.into_iter().step_by(61).collect();
+        println!("{} comparisons", compare_items(&m, &items, &ops));
     }
 }

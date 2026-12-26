@@ -76,6 +76,9 @@ fn main() -> Result<(), String> {
         fracturing: false,
         rune: false,
         catalysts: false,
+        fluxes: false,
+        aldur: false,
+        extra_suffix: false,
     };
     let bones = Methods {
         essences: true,

@@ -5,16 +5,18 @@
 //! modifier database.
 
 use crate::data::{
-    Exclusive, Group, ModPool, ModRow, Prices, Side, Source, Tier, exclusives_from_rows,
+    Exclusive, Group, ModPool, ModRow, Prices, Side, Source, Tier, UNKNOWN_WEIGHT,
+    exclusives_from_rows,
 };
 use crate::moddata::{BaseItem, CatalystInfo, ClassInfo, ModData};
 use crate::model::{
-    Action, Catalyst, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, NORMAL_AFFIXES, Op,
-    QUALITY_CAP, Rarity, Requirement, State, TargetMod,
+    Action, Catalyst, Conversion, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions,
+    NORMAL_AFFIXES, Op, POOL_RUNE, QUALITY_CAP, Rarity, Requirement, SUFFIX_RUNE, State, TargetMod,
 };
 use crate::prices::PriceSet;
 use crate::solve::{Control, Mdp, Policy};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -64,6 +66,13 @@ pub struct ItemClass {
     pub forgemarks: Vec<String>,
     /// Empty if there is none for the class, or if no modifiers are known.
     pub bloodvials: Vec<Bloodvial>,
+    /// The runes that add the mods of `Source::Rune`.
+    pub pool_runes: Vec<String>,
+    /// What a flux or a rune of Aldur for each of the `ELEMENTS` makes of the mods, for each pair of
+    /// groups.
+    pub conversions: [Vec<Conversion>; 4],
+    /// For each group: which of the `ELEMENTS` change at least one of its tiers.
+    pub changed_by: Vec<[bool; 4]>,
     /// Empty for everything but rings and amulets.
     pub catalysts: Vec<CatalystInfo>,
     /// The base items the player can choose from.
@@ -84,12 +93,13 @@ impl GameData {
     /// Every class of the modifier database that the solver offers.
     pub fn load(db: &Path, prices: &PriceSet) -> Result<GameData, String> {
         let db = ModData::open(db)?;
+        let equivalents = db.equivalents()?;
         let classes = db
             .solver_classes()?
             .into_iter()
             .map(|c| {
                 let rows = db.rows(&c.id)?;
-                let mut class = ItemClass::from_rows(c, &rows)?;
+                let mut class = ItemClass::from_rows(c, &rows, &equivalents)?;
                 class.bases = db.bases(&class.id)?;
                 if takes_catalysts(&class.id) {
                     class.catalysts = db.catalysts()?;
@@ -164,6 +174,9 @@ fn with_x(stat: &str) -> String {
 
 /// Readable name of a mod family, e.g. "Fire Resistance".
 pub fn group_label(g: &Group) -> String {
+    if g.source == Source::Transformed {
+        return g.name[TRANSFORMED.len()..].to_string();
+    }
     if g.source != Source::Normal {
         return with_x(&g.tiers[0].stat);
     }
@@ -187,7 +200,12 @@ pub fn is_mixed_family(g: &Group) -> bool {
 }
 
 impl ItemClass {
-    pub fn from_rows(info: ClassInfo, rows: &[ModRow]) -> Result<Self, String> {
+    /// `equivalents`: see `ModData::equivalents`.
+    pub fn from_rows(
+        info: ClassInfo,
+        rows: &[ModRow],
+        equivalents: &[[String; 4]],
+    ) -> Result<Self, String> {
         let ClassInfo {
             id,
             name,
@@ -288,6 +306,71 @@ impl ItemClass {
                 });
             }
         }
+        // Mods that a rune like Thrud's Might adds to the pool.
+        let mut pool_runes: Vec<String> = Vec::new();
+        for r in rows.iter().filter(|r| r.section == "rune") {
+            let known = pool_runes.iter().position(|x| *x == r.name);
+            let rune = known.unwrap_or_else(|| {
+                pool_runes.push(r.name.clone());
+                pool_runes.len() - 1
+            });
+            let name = format!("{}: {}", r.name, without_numbers(&r.stat));
+            let side = r.side()?;
+            let group = pool.group_index(&name).unwrap_or_else(|_| {
+                pool.groups.push(Group {
+                    tiers: vec![],
+                    name,
+                    families: r.families(),
+                    source: Source::Rune(rune),
+                    side,
+                    max_quality: 0,
+                });
+                pool.groups.len() - 1
+            });
+            pool.groups[group].tiers.push(Tier {
+                level: r.level,
+                weight: if r.weight <= 1.0 {
+                    UNKNOWN_WEIGHT
+                } else {
+                    r.weight
+                },
+                name: String::new(),
+                stat: r.stat.clone(),
+                tags: r.tags.clone(),
+            });
+            pool.groups[group].tiers.sort_by_key(|t| t.level);
+        }
+        // Chaos mods that only Betrayal of Aldur makes, one per kind of elemental mod.
+        let changes = Changes::new(equivalents);
+        if category.ends_with("Weapons") {
+            for g in 0..normal {
+                let tiers = &pool.groups[g].tiers;
+                let stats = tiers.iter().map(|t| changes.after(&t.stat, 3));
+                let Some(stats) = stats.collect::<Option<Vec<&str>>>() else {
+                    continue;
+                };
+                let name = format!("{TRANSFORMED}{}", without_numbers(stats[0]));
+                let has = |x: &Group| x.tiers.iter().any(|t| plain(&t.stat) == plain(stats[0]));
+                let known = |x: &Group| x.name == name || x.source == Source::Normal && has(x);
+                if pool.groups.iter().any(known) {
+                    continue;
+                }
+                let mut new = pool.groups[g].clone();
+                new.families = vec![name.clone()];
+                new.name = name;
+                new.source = Source::Transformed;
+                for (t, stat) in new.tiers.iter_mut().zip(stats) {
+                    t.weight = 0.0;
+                    t.stat = stat.to_string();
+                }
+                pool.groups.push(new);
+            }
+        }
+        let conversions = [0, 1, 2, 3].map(|e| changes.conversions(&pool, e));
+        let changed =
+            |g: &Group, e: usize| g.tiers.iter().any(|t| changes.after(&t.stat, e).is_some());
+        let changed_by = (pool.groups.iter()).map(|g| [0, 1, 2, 3].map(|e| changed(g, e)));
+        let changed_by = changed_by.collect();
         let mut bloodvials: Vec<Bloodvial> = Vec::new();
         for r in rows.iter().filter(|r| r.section == "bloodforged") {
             let name = format!("Bloodforged: {}", r.stat);
@@ -328,6 +411,9 @@ impl ItemClass {
             bones,
             forgemarks,
             bloodvials,
+            pool_runes,
+            conversions,
+            changed_by,
             catalysts: Vec::new(),
             bases: Vec::new(),
             fingerprint,
@@ -389,6 +475,113 @@ pub fn takes_catalysts(class: &str) -> bool {
     ["amulet", "ring", "grasping_mail"].contains(&class)
 }
 
+/// The four fluxes and the family of the resistance they give.
+pub const FLUXES: [(&str, &str); 4] = [
+    ("Blazing Flux", "FireResistance"),
+    ("Chilling Flux", "ColdResistance"),
+    ("Crackling Flux", "LightningResistance"),
+    ("Void Flux", "ChaosResistance"),
+];
+
+pub const ELEMENTS: [&str; 4] = ["Fire", "Cold", "Lightning", "Chaos"];
+/// The runes that transform mods into those of each of the `ELEMENTS`.
+pub const ALDUR_RUNES: [&str; 4] = [
+    "Passion of Aldur",
+    "Breath of Aldur",
+    "Ire of Aldur",
+    "Betrayal of Aldur",
+];
+/// Families of the normal mods that a rune of Aldur can make.
+const ELEMENTAL: [&str; 6] = [
+    "FireDamage",
+    "ColdDamage",
+    "LightningDamage",
+    "IgniteChanceIncrease",
+    "FreezeDamageIncrease",
+    "ShockChanceIncrease",
+];
+/// Start of the names of groups with `Source::Transformed`.
+const TRANSFORMED: &str = "Transformed: ";
+pub const SUFFIX_RUNE_ITEM: &str = "Serle's Triumph";
+
+/// Augment sockets of a class without special bases. Runes that change crafting can't be removed
+/// or replaced, so each needs one.
+pub fn sockets(category: &str, class: &str) -> usize {
+    match category {
+        _ if class == "quiver" => 0,
+        "Jewellery" => 0,
+        "Two-Handed Weapons" | "Body Armours" => 2,
+        _ => 1,
+    }
+}
+
+/// Looks up which mods are equivalent.
+struct Changes<'a> {
+    /// Fire, cold and lightning stats, with their line in the list.
+    index: HashMap<String, Vec<(usize, usize)>>,
+    rows: &'a [[String; 4]],
+}
+
+/// A stat without spaces and punctuation, to compare texts from different sources.
+fn plain(stat: &str) -> String {
+    let keep = stat
+        .chars()
+        .filter(|c| c.is_alphanumeric() || "%+".contains(*c));
+    keep.collect::<String>().to_lowercase()
+}
+
+impl<'a> Changes<'a> {
+    fn new(rows: &'a [[String; 4]]) -> Self {
+        let mut index: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
+        for (i, row) in rows.iter().enumerate() {
+            for (e, stat) in row[..3].iter().enumerate().filter(|x| !x.1.is_empty()) {
+                index.entry(plain(stat)).or_default().push((i, e));
+            }
+        }
+        Changes { index, rows }
+    }
+
+    /// The stat that a mod turns into; `None` if this element does not change it.
+    fn after(&self, stat: &str, element: usize) -> Option<&'a str> {
+        let found = self.index.get(&plain(stat))?;
+        let new = found
+            .iter()
+            .find(|(i, e)| *e != element && !self.rows[*i][element].is_empty())?;
+        Some(&self.rows[new.0][element])
+    }
+
+    /// All pairs of groups where every tier of one turns into a tier of the other.
+    fn conversions(&self, pool: &ModPool, element: usize) -> Vec<Conversion> {
+        let rank = |g: &Group| match g.source {
+            Source::Normal => 0,
+            Source::Transformed => 1,
+            Source::Desecration(_) => 2,
+            _ => 3,
+        };
+        let mut order: Vec<usize> = (0..pool.groups.len()).collect();
+        order.retain(|&g| rank(&pool.groups[g]) < 3);
+        order.sort_by_key(|&g| rank(&pool.groups[g]));
+        let mut places: HashMap<String, (usize, usize)> = HashMap::new();
+        for &g in &order {
+            for (k, t) in pool.groups[g].tiers.iter().enumerate() {
+                places.entry(plain(&t.stat)).or_insert((g, k));
+            }
+        }
+        let convert = |&from: &usize| {
+            let tiers = pool.groups[from].tiers.iter();
+            let new = tiers.map(|t| places.get(&plain(self.after(&t.stat, element)?)).copied());
+            let new = new.collect::<Option<Vec<_>>>()?;
+            let to = new.first()?.0;
+            new.iter().all(|x| x.0 == to).then(|| Conversion {
+                from,
+                to,
+                tiers: new.iter().map(|x| x.1).collect(),
+            })
+        };
+        order.iter().filter_map(convert).collect()
+    }
+}
+
 // ----- the problem -----
 
 /// A mod that counts for a target line, at a modifier level of at least `min_level`.
@@ -407,7 +600,7 @@ pub struct Line {
 }
 
 /// Which crafting methods the solver may use, on top of the basic currencies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Methods {
     pub essences: bool,
     /// Bones with their omens, and Essence of the Abyss.
@@ -416,12 +609,21 @@ pub struct Methods {
     pub fracturing: bool,
     /// Astrid's Creativity: a second crafted mod.
     pub rune: bool,
+    /// Fluxes: turn an elemental resistance into another one or into chaos resistance.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fluxes: bool,
+    /// The runes of Aldur as the last step on a weapon: they transform its elemental mods.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub aldur: bool,
+    /// Serle's Triumph, room for one more suffix. Always allowed if the target needs it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub extra_suffix: bool,
     /// Catalysts with the Omen of Catalysing Exaltation; only for rings and amulets.
     #[serde(default, skip_serializing_if = "is_false")]
     pub catalysts: bool,
 }
 
-/// Leaves `catalysts` out of the cache key where it has no effect, so that solutions from before
+/// Leaves these methods out of the cache key where it has no effect, so that solutions from before
 /// it existed stay valid.
 fn is_false(x: &bool) -> bool {
     !x
@@ -467,6 +669,10 @@ impl Problem {
     pub fn normalized(&self) -> Problem {
         let mut p = self.clone();
         p.methods.catalysts &= takes_catalysts(&self.class);
+        let families = || self.lines.iter().flat_map(|l| &l.mods).map(|w| &w.family);
+        p.methods.fluxes &= families().any(|f| FLUXES.iter().any(|x| x.1 == f));
+        p.methods.aldur &=
+            families().any(|f| f.starts_with(TRANSFORMED) || ELEMENTAL.iter().any(|e| f == e));
         let key = |w: &Wanted| (w.family.clone(), w.min_level);
         for l in &mut p.lines {
             l.mods.sort_by_key(key);
@@ -525,11 +731,33 @@ impl Problem {
                 format!("{}: {}\n", v.name, mods.join("; "))
             })
             .collect();
-        let mut problem = self.normalized();
+        // The same goes for the mods of runes.
+        let mut runes = String::new();
+        let pool_runes = self.pool_runes(class);
+        for g in &class.pool.groups {
+            if !matches!(g.source, Source::Rune(r) if pool_runes.contains(&r)) {
+                continue;
+            }
+            let tiers = g.tiers.iter().map(|t| format!("{} {}", t.level, t.weight));
+            let tiers = tiers.collect::<Vec<_>>().join(", ");
+            runes += &format!(
+                "{} {:?} {}: {tiers}\n",
+                g.families.join("+"),
+                g.side,
+                g.name
+            );
+        }
+        // And for what turns into what.
+        let normalized = self.normalized();
+        if normalized.methods.fluxes || normalized.methods.aldur {
+            let text = format!("{:?}", class.conversions);
+            runes += &format!("conversions {:016x}\n", fingerprint(&text));
+        }
+        let mut problem = normalized;
         problem.base = None;
         let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
         Ok(format!(
-            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{rare}{limit}{bloodmarks}{}",
+            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{rare}{limit}{bloodmarks}{runes}{}",
             class.fingerprint,
             prices.join("\n")
         ))
@@ -568,11 +796,11 @@ impl Problem {
         }
         let mut needed = [0; 2];
         let mut seen = Vec::new();
-        for l in &self.lines {
+        for (l, most) in self.lines.iter().zip(self.most_per_line(class)) {
             if l.mods.is_empty() {
                 return Err("A target line has no mods.".into());
             }
-            if l.count == 0 || l.count > l.mods.len() {
+            if l.count == 0 || l.count > most.max(1) {
                 return Err(format!(
                     "A line asks for {} of {} mods.",
                     l.count,
@@ -633,6 +861,22 @@ impl Problem {
                             ));
                         }
                     }
+                    Source::Rune(r) => {
+                        let rune = &class.pool_runes[r];
+                        data.prices.get(rune).map_err(|_| {
+                            format!(
+                                "There is no price for {rune}, the only way to get: {}",
+                                group_label(g)
+                            )
+                        })?;
+                    }
+                    Source::Transformed if self.aldur(class)? != Some(3) => {
+                        return Err(format!(
+                            "Allow the runes of Aldur, and don't ask for other elements. Only {} gives: {}",
+                            ALDUR_RUNES[3],
+                            group_label(g)
+                        ));
+                    }
                     _ => {}
                 }
                 seen.push(&w.family);
@@ -641,12 +885,21 @@ impl Problem {
         }
         let max = self.max_affixes(class)?;
         for (i, side) in ["prefixes", "suffixes"].into_iter().enumerate() {
-            if needed[i] > max[i] {
+            let more = i == 1 && sockets(&class.category, &class.id) > 0;
+            if needed[i] > max[i] + usize::from(more) {
                 return Err(format!(
                     "The target needs {} {side}, but the item only has room for {}.",
-                    needed[i], max[i]
+                    needed[i],
+                    max[i] + usize::from(more)
                 ));
             }
+        }
+        let sockets = sockets(&class.category, &class.id);
+        if self.needed_runes(class)? > sockets {
+            return Err(format!(
+                "The target needs {} different runes, but the item has room for {sockets}.",
+                self.needed_runes(class)?
+            ));
         }
         if !self.can_exist(class, 6, 6, 6)? {
             return Err(
@@ -704,7 +957,8 @@ impl Problem {
                 Source::Desecration(_) => [1, 0, 0],
                 Source::Essence => [0, 1, 0],
                 Source::Bloodforged => [0, 0, 1],
-                Source::Normal => [0, 0, 0],
+                Source::Normal | Source::Rune(_) => [0, 0, 0],
+                Source::Transformed => [usize::MAX; 3],
             };
             let mut next = vec![(count, others.clone())];
             next.extend_from_slice(rest);
@@ -724,7 +978,7 @@ impl Problem {
         }
         let group = |w: &Wanted| Ok(&class.pool.groups[class.pool.group_index(&w.family)?]);
         let lines = self
-            .lines
+            .with_equivalents(class)?
             .iter()
             .map(|l| {
                 Ok((
@@ -741,6 +995,210 @@ impl Problem {
             &mut Vec::new(),
             [desecrated, crafted, bloodforged],
         ))
+    }
+
+    /// How the rune of Aldur for this element makes mods of `group`.
+    fn equivalents<'a>(
+        &self,
+        class: &'a ItemClass,
+        group: usize,
+        element: usize,
+    ) -> impl Iterator<Item = &'a Conversion> {
+        let normal = |c: &&Conversion| class.pool.groups[c.from].source == Source::Normal;
+        let mut all = class.conversions[element].iter().filter(normal);
+        std::iter::from_fn(move || all.find(|c| c.to == group))
+    }
+
+    /// The rune of Aldur to offer as the last step, as an index into `ELEMENTS`: the first that turns
+    /// other mods into a wanted one, and leaves enough mods for every line.
+    fn aldur(&self, class: &ItemClass) -> Result<Option<usize>, String> {
+        let other_runes = self.pool_runes(class).len() + usize::from(self.needs_suffix(class)?);
+        if !self.methods.aldur
+            || !class.category.ends_with("Weapons")
+            || other_runes >= sockets(&class.category, &class.id)
+        {
+            return Ok(None);
+        }
+        // Cheapest first.
+        for e in [2, 1, 0, 3] {
+            let mut gains = false;
+            let mut enough = true;
+            for l in &self.lines {
+                let mut left = 0;
+                for w in &l.mods {
+                    let group = class.pool.group_index(&w.family)?;
+                    let new = |c: &&Conversion| !self.wanted(&class.pool.groups[c.from].name);
+                    let new = self.equivalents(class, group, e).filter(new).count();
+                    let stays = class.pool.groups[group].source != Source::Transformed
+                        && !class.changed_by[group][e];
+                    gains |= new > 0;
+                    left += new + usize::from(stays);
+                }
+                enough &= left >= l.count;
+            }
+            if gains && enough {
+                return Ok(Some(e));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The rune of Aldur that is offered.
+    pub fn aldur_rune(&self, class: &ItemClass) -> Option<&'static str> {
+        Some(ALDUR_RUNES[self.aldur(class).ok()??])
+    }
+
+    /// Per line, how many of its mods one item can have at most. A rune of Aldur can make several of
+    /// the same kind.
+    pub fn most_per_line(&self, class: &ItemClass) -> Vec<usize> {
+        let lines = self.with_equivalents(class);
+        let real = |w: &&Wanted| !w.family.starts_with(TRANSFORMED);
+        let count = |l: &Line| l.mods.iter().filter(real).count();
+        lines.unwrap_or_default().iter().map(count).collect()
+    }
+
+    fn wanted(&self, family: &str) -> bool {
+        let mut mods = self.lines.iter().flat_map(|l| &l.mods);
+        mods.any(|w| w.family == family)
+    }
+
+    /// The runes like Thrud's Might whose mods are wanted, as indices into `ItemClass::pool_runes`.
+    fn pool_runes(&self, class: &ItemClass) -> Vec<usize> {
+        let groups = class.pool.groups.iter().filter(|g| self.wanted(&g.name));
+        let runes = groups.filter_map(|g| match g.source {
+            Source::Rune(r) => Some(r),
+            _ => None,
+        });
+        let mut runes: Vec<usize> = runes.collect();
+        runes.sort_unstable();
+        runes.dedup();
+        runes
+    }
+
+    /// Does the target need more suffixes than the base has room for?
+    fn needs_suffix(&self, class: &ItemClass) -> Result<bool, String> {
+        let mut needed = 0;
+        for l in self.lines.iter().filter(|l| !l.mods.is_empty()) {
+            let group = class.pool.group_index(&l.mods[0].family)?;
+            if class.pool.groups[group].side == Side::Suffix {
+                needed += l.count;
+            }
+        }
+        Ok(needed > self.max_affixes(class)?[1])
+    }
+
+    /// Is Serle's Triumph offered?
+    fn suffix_rune(&self, class: &ItemClass) -> Result<bool, String> {
+        let sockets = sockets(&class.category, &class.id);
+        Ok(self.needs_suffix(class)?
+            || self.methods.extra_suffix && self.needed_runes(class)? < sockets)
+    }
+
+    /// Runes without which the target is impossible.
+    fn needed_runes(&self, class: &ItemClass) -> Result<usize, String> {
+        let mut transformed = false;
+        for l in &self.lines {
+            transformed |= l.count > l.mods.len()
+                || (l.mods.iter()).any(|w| w.family.starts_with(TRANSFORMED));
+        }
+        Ok(self.pool_runes(class).len()
+            + usize::from(self.needs_suffix(class)?)
+            + usize::from(transformed)
+            + usize::from(self.methods.rune && !self.can_exist(class, 1, 1, 1)?))
+    }
+
+    /// The lines, each with the mods that a rune of Aldur turns into a wanted one as alternatives.
+    /// Those come after the mods of the line.
+    fn with_equivalents(&self, class: &ItemClass) -> Result<Vec<Line>, String> {
+        let mut lines = self.lines.clone();
+        let Some(element) = self.aldur(class)? else {
+            return Ok(lines);
+        };
+        let mut used: Vec<usize> = Vec::new();
+        for l in &mut lines {
+            for w in l.mods.clone() {
+                let group = class.pool.group_index(&w.family)?;
+                let tiers = &class.pool.groups[group].tiers;
+                for c in self.equivalents(class, group, element) {
+                    let good = |k: &usize| tiers[*k].level >= w.min_level;
+                    let Some(tier) = c.tiers.iter().position(|k| good(k)) else {
+                        continue;
+                    };
+                    let x = &class.pool.groups[c.from];
+                    if !used.contains(&c.from) && !self.wanted(&x.name) {
+                        used.push(c.from);
+                        l.mods.push(Wanted {
+                            family: x.name.clone(),
+                            min_level: x.tiers[tier].level,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(lines)
+    }
+
+    /// Fluxes worth offering, each with what it does: those that can turn a resistance into a wanted
+    /// one of another line.
+    fn fluxes(
+        &self,
+        data: &GameData,
+        class: &ItemClass,
+    ) -> Result<Vec<(&'static str, Vec<Conversion>)>, String> {
+        let mut out = Vec::new();
+        if !self.methods.fluxes {
+            return Ok(out);
+        }
+        for (e, (flux, family)) in FLUXES.into_iter().enumerate() {
+            let line = |f: &str| {
+                let has = |l: &Line| l.mods.iter().any(|w| w.family == f);
+                self.lines.iter().position(has)
+            };
+            let Some(own) = line(family) else { continue };
+            // Resistances that only desecration gives count too.
+            let usable = |c: &&Conversion| {
+                class.pool.groups[c.to].name == family
+                    && (self.methods.desecration
+                        || class.pool.groups[c.from].source == Source::Normal)
+            };
+            let conversions: Vec<Conversion> = class.conversions[e]
+                .iter()
+                .filter(usable)
+                .cloned()
+                .collect();
+            // Within a line, all of its resistances are equally welcome.
+            let useful = |c: &Conversion| line(&class.pool.groups[c.from].name) != Some(own);
+            if data.prices.get(flux).is_ok() && conversions.iter().any(useful) {
+                out.push((flux, conversions));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Unwanted resistances that a flux can use, from the lowest tier that gives a wanted one.
+    fn flux_helpers(&self, class: &ItemClass, fluxes: &[(&str, Vec<Conversion>)]) -> Vec<Wanted> {
+        let mut out: Vec<Wanted> = Vec::new();
+        for c in fluxes.iter().flat_map(|f| &f.1) {
+            let [from, to] = [c.from, c.to].map(|g| &class.pool.groups[g]);
+            let mut mods = self.lines.iter().flat_map(|l| &l.mods);
+            let min = mods
+                .find(|w| w.family == to.name)
+                .map_or(0, |w| w.min_level);
+            let good = |t: &usize| to.tiers[c.tiers[*t]].level >= min;
+            let level = (0..from.tiers.len())
+                .find(good)
+                .map(|t| from.tiers[t].level);
+            let min_level = level.unwrap_or(u32::MAX);
+            match out.iter_mut().find(|w| w.family == from.name) {
+                Some(w) => w.min_level = w.min_level.min(min_level),
+                None if self.wanted(&from.name) => {}
+                None => out.push(Wanted {
+                    family: from.name.clone(),
+                    min_level,
+                }),
+            }
+        }
+        out
     }
 
     /// Different crafted mods one item could get from these essences: at most one from those for
@@ -775,9 +1233,10 @@ impl Problem {
 
     pub fn tuning(&self, class: &ItemClass) -> Tuning {
         // With one or two unwanted families on a side, counting them together saves nothing.
+        let lines = self.with_equivalents(class).unwrap_or_default();
         let unwanted = |side: Side| {
             let wanted = |g: &Group| {
-                self.lines
+                lines
                     .iter()
                     .any(|l| l.mods.iter().any(|w| w.family == g.name))
             };
@@ -922,10 +1381,26 @@ impl Problem {
         let mut targets: Vec<TargetMod> = Vec::new();
         let mut requirements = Vec::new();
         let mut twins: Vec<Vec<usize>> = Vec::new();
-        for l in &self.lines {
+        let fluxes = self.fluxes(data, class)?;
+        let mut before_aldur = Vec::new();
+        let mut lines = self.with_equivalents(class)?;
+        // Resistances that nobody wants, but a flux can use, make a line of their own.
+        let helpers = Line {
+            count: 0,
+            mods: self.flux_helpers(class, &fluxes),
+        };
+        let wanted_lines = lines.len();
+        lines.extend((!helpers.mods.is_empty()).then_some(helpers));
+        for (k, l) in lines.iter().enumerate() {
             let first = targets.len();
-            for w in &l.mods {
+            for (n, w) in l.mods.iter().enumerate() {
                 let group = pool.group_index(&w.family)?;
+                if pool.groups[group].source == Source::Transformed {
+                    continue;
+                }
+                if k < wanted_lines && n >= self.lines[k].mods.len() {
+                    before_aldur.push(targets.len());
+                }
                 targets.push(TargetMod {
                     group,
                     min_level: w.min_level,
@@ -946,6 +1421,8 @@ impl Problem {
                                 targets[a].group,
                                 targets[b].group,
                             )
+                            && before_aldur.contains(&a) == before_aldur.contains(&b)
+                            && same_flux(&fluxes, &data.prices, targets[a].group, targets[b].group)
                     })
                     .collect();
                 left.retain(|x| !same.contains(x));
@@ -969,10 +1446,12 @@ impl Problem {
                     twins.push(same);
                 }
             }
-            requirements.push(Requirement {
-                members,
-                count: l.count,
-            });
+            if k < wanted_lines {
+                requirements.push(Requirement {
+                    members,
+                    count: l.count,
+                });
+            }
         }
         // Desecration-only mods that share a family with a target always count as blocking it.
         // Those that are targets themselves are not among the unwanted ones.
@@ -1023,11 +1502,24 @@ impl Problem {
         };
         twins.retain(|set| !set.iter().any(|&i| clash(&targets[i])));
         let breach: Vec<usize> = self.breach(data, class)?.iter().map(|e| e.group).collect();
+        let lost = self.aldur(class)?.map_or(vec![], |e| {
+            let lost =
+                |i: &usize| !before_aldur.contains(i) && class.changed_by[targets[*i].group][e];
+            (0..targets.len()).filter(lost).collect()
+        });
         let mut model = Model::with_essences(pool, self.ilvl, targets, options, &breach);
         if self.methods.desecration {
             model = model.with_exclusive_families(&exclusives)?;
         }
+        let conversions: Vec<Conversion> = fluxes.into_iter().flat_map(|f| f.1).collect();
+        if !conversions.is_empty() {
+            model = model.with_fluxes(&conversions)?;
+        }
+        if self.suffix_rune(class)? {
+            model = model.with_suffix_rune();
+        }
         model = model.with_requirements(requirements)?;
+        model = model.with_aldur_rune(before_aldur, lost);
         for set in twins {
             model = model.with_interchangeable(set)?;
         }
@@ -1231,9 +1723,41 @@ impl Problem {
                 }
             }
         }
+        let fluxes = self.fluxes(data, class)?;
+        let helpers = self.flux_helpers(class, &fluxes);
+        for (flux, conversions) in fluxes {
+            // It could transform one of these instead.
+            let e = FLUXES.iter().position(|f| f.0 == flux).unwrap_or_default();
+            let mut not_with = Vec::new();
+            for w in self.lines.iter().flat_map(|l| &l.mods).chain(&helpers) {
+                let g = class.pool.group_index(&w.family)?;
+                if class.changed_by[g][e] && !conversions.iter().any(|c| c.from == g) {
+                    not_with.push(g);
+                }
+            }
+            let op = Op::Flux {
+                conversions,
+                not_with,
+            };
+            r.add(flux.into(), op, s(flux))?;
+        }
+        let mut free = sockets(&class.category, &class.id);
+        for i in self.pool_runes(class) {
+            let rune = &class.pool_runes[i];
+            r.add(rune.clone(), Op::PoolRune, s(rune))?;
+            free = free.saturating_sub(1);
+        }
+        if self.suffix_rune(class)? {
+            r.add(SUFFIX_RUNE_ITEM.into(), Op::SuffixRune, s(SUFFIX_RUNE_ITEM))?;
+            free = free.saturating_sub(1);
+        }
+        if let Some(e) = self.aldur(class)? {
+            r.add(ALDUR_RUNES[e].into(), Op::AldurRune, s(ALDUR_RUNES[e]))?;
+            free = free.saturating_sub(1);
+        }
         // The model of the rune is only exact for up to two different crafted mods. If the target
         // needs two, `essences` keeps only those, and there is no room for the Mark.
-        if self.methods.rune && (crafted == 2 || two_needed) {
+        if self.methods.rune && (crafted == 2 && free > 0 || two_needed) {
             r.add(
                 "Astrid's Creativity".into(),
                 Op::CraftedRune,
@@ -1293,7 +1817,8 @@ impl Problem {
                 needed[class.pool.groups[class.pool.group_index(&l.mods[0].family)?].side
                     as usize] += l.count;
             }
-            let max = self.max_affixes(class)?;
+            let mut max = self.max_affixes(class)?;
+            max[1] += usize::from(self.suffix_rune(class)?);
             let mut marks = vec![(Marks::NONE, String::new())];
             for (item, min_level) in class.forgemarks.iter().zip([0, 35, 50]) {
                 if !self.methods.forgemarks || min_level == 0 && !self.takes_normal_forgemarks() {
@@ -1348,7 +1873,8 @@ impl Problem {
         let mut out = Vec::new();
         let two_needed = self.methods.rune && !self.can_exist(class, 1, 1, 1)?;
         let rare_only = self.rare_only(class)?;
-        for w in self.lines.iter().flat_map(|l| &l.mods) {
+        let lines = self.with_equivalents(class)?;
+        for w in lines.iter().flat_map(|l| &l.mods) {
             let group = class.pool.group_index(&w.family)?;
             if two_needed && class.pool.groups[group].source == Source::Normal {
                 continue;
@@ -1428,6 +1954,19 @@ impl Problem {
         }
         out.sort_unstable();
         Ok(out)
+    }
+}
+
+/// Can fluxes make both groups, at nearly the same price, or neither of them?
+fn same_flux(fluxes: &[(&str, Vec<Conversion>)], prices: &Prices, a: usize, b: usize) -> bool {
+    let price = |group: usize| {
+        let flux = fluxes.iter().find(|f| f.1[0].to == group)?;
+        prices.get(flux.0).ok()
+    };
+    match (price(a), price(b)) {
+        (None, None) => true,
+        (Some(x), Some(y)) => (x - y).abs() <= 5.0,
+        _ => false,
     }
 }
 
@@ -1651,12 +2190,31 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
                 .flat_map(|r| &r.members)
                 .any(|&i| s.tgt[i] == 0 && wanted(source(i)))
         };
-        let room: usize = model.options.max_affixes.iter().sum();
+        let room = [Side::Prefix, Side::Suffix].map(|x| model.capacity_with(s.rarity, x, s.runes));
+        let room: usize = room.iter().sum();
+        let rune = missing(|s| matches!(s, Source::Rune(_))) && s.runes & POOL_RUNE == 0;
+        let needed = |r: &&Requirement| model.target_side(r.members[0]) == Side::Suffix;
+        let needed: usize = model
+            .requirements
+            .iter()
+            .filter(needed)
+            .map(|r| r.count)
+            .sum();
+        let suffix = needed > model.options.max_affixes[1] && s.runes & SUFFIX_RUNE == 0;
         let essence = missing(|s| s == Source::Essence);
         let bone = missing(|s| matches!(s, Source::Desecration(_)));
         let blood = missing(|s| s == Source::Bloodforged);
         if model.is_dead(s) {
             return vec!["restart"];
+        }
+        if model.aldur_finishes(s) {
+            return vec!["aldur"];
+        }
+        if rune {
+            return vec!["pool rune"];
+        }
+        if suffix {
+            return vec!["suffix rune"];
         }
         match s.rarity {
             // On some bases a Magic item has no room for mods.
@@ -1698,6 +2256,9 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
             group, side: None, ..
         } if model.pool.groups[group].source == Source::Essence => "perfect essence",
         Op::CraftedRune => "rune",
+        Op::PoolRune => "pool rune",
+        Op::SuffixRune => "suffix rune",
+        Op::AldurRune => "aldur",
         Op::Desecrate {
             min_level: 0,
             side: None,
