@@ -76,8 +76,8 @@ pub fn vaal_chance(class: &ItemClass, ilvl: u32, wish: VaalWish) -> f64 {
 /// Sanctification multiplies the values of each mod by a random factor in this range.
 pub const SANCTIFY: (f64, f64) = (0.78, 1.22);
 
-/// Chance that `mods` mods all get at least this factor. Assumes even odds within the range, and
-/// one factor per mod.
+/// Chance that `mods` mods all get at least this factor. The factor is uniform in the range
+/// (community testing). Assumes one factor per mod.
 pub fn sanctify_chance(mods: u32, factor: f64) -> f64 {
     let (lo, hi) = SANCTIFY;
     ((hi - factor) / (hi - lo))

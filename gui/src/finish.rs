@@ -95,7 +95,7 @@ impl FinishCard {
                     });
                     muted(
                         ui,
-                        "Each mod is multiplied by a random factor from 0.78 to 1.22. Assumes even odds.",
+                        "Each mod is multiplied by a random factor from 0.78 to 1.22. All values in that range are equally likely.",
                     );
                     Gamble {
                         chance: sanctify_chance(self.mods, self.factor),
