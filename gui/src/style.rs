@@ -13,7 +13,7 @@ const CARD: Color32 = Color32::from_rgb(36, 34, 33);
 const EDGE: Color32 = Color32::from_rgb(66, 61, 55);
 /// Backgrounds of mods, by side.
 const PREFIX: Color32 = Color32::from_rgb(43, 52, 66);
-const SUFFIX: Color32 = Color32::from_rgb(62, 49, 41);
+const SUFFIX: Color32 = Color32::from_rgb(70, 53, 40);
 
 pub fn setup(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
@@ -85,14 +85,26 @@ pub fn mod_row(ui: &mut Ui, side: Side, tier: &str, name: &str) {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if !tier.is_empty() {
-                    ui.scope(|ui| {
-                        ui.set_width(27.0);
-                        ui.label(RichText::new(tier).size(13.0).strong().color(GOLD));
-                    });
-                }
+                // Mods without tiers keep the space, so that all names line up.
+                ui.scope(|ui| {
+                    ui.set_width(31.0);
+                    ui.label(RichText::new(tier).size(13.0).strong().color(GOLD));
+                });
                 ui.add(egui::Label::new(RichText::new(name).size(13.0)).wrap());
             });
+        });
+}
+
+/// A box around things that belong together, with a small heading.
+pub fn group(ui: &mut Ui, heading: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0, MUTED.gamma_multiply(0.6)))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(heading).small().color(MUTED));
+            add(ui);
         });
 }
 
