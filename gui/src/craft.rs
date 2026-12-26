@@ -1,5 +1,6 @@
 //! Craft along screen: shows the item and the best next action, and asks what the game did.
 
+use crate::icons;
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, Color32, RichText, Ui};
 use poe_calc::craft::{
@@ -8,7 +9,7 @@ use poe_calc::craft::{
 };
 use poe_calc::data::{Side, Source};
 use poe_calc::model::{ALDUR_RUNE, Op, POOL_RUNE, SUFFIX_RUNE};
-use poe_calc::problem::{GameData, group_label};
+use poe_calc::problem::{GameData, Recipe, group_label};
 use poe_calc::solution::Solution;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -163,6 +164,10 @@ impl CraftScreen {
         self.error = std::fs::write(&self.file, text)
             .err()
             .map(|e| format!("Progress is not saved: {e}"));
+    }
+
+    pub fn recipes(&self) -> &[Recipe] {
+        &self.bench.recipes
     }
 
     fn money(&self, ex: f64) -> String {
@@ -377,7 +382,10 @@ impl CraftScreen {
                 } else {
                     ""
                 };
-                muted(ui, format!("{} is socketed{done}", r.action.name));
+                ui.horizontal(|ui| {
+                    icons::items(ui, &r.items, icons::SMALL);
+                    muted(ui, format!("{} is socketed{done}", r.action.name));
+                });
             }
         }
         if let (Some(i), Some(p)) = (clicked, &self.view.pending) {
@@ -410,7 +418,13 @@ impl CraftScreen {
         } else {
             &r.action.name
         };
-        ui.label(RichText::new(name).size(22.0).strong().color(style::GOLD));
+        ui.horizontal(|ui| {
+            // A base has no picture.
+            if r.items.iter().any(|i| icons::exists(ui, &i.item)) {
+                icons::items(ui, &r.items, 44.0);
+            }
+            ui.label(RichText::new(name).size(22.0).strong().color(style::GOLD));
+        });
         ui.horizontal_wrapped(|ui| {
             if r.items.is_empty() {
                 let price = bench.solution.header.problem.base_price;
@@ -428,19 +442,17 @@ impl CraftScreen {
                     }
                 })
                 .collect();
-            ui.label(format!(
-                "Uses {} ({})",
-                items.join(" + "),
-                self.money(r.price())
-            ));
+            let uses = format!("Uses {}: ", items.join(" + "));
+            icons::price(ui, &uses, r.price(), self.divine, |t| t);
         });
         if !self.view.marks.is_empty() {
             ui.label(format!("Mark: {}", self.view.marks.join("; ")));
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("Expected cost to finish: {}", self.money(self.view.advice.cost))).strong());
+            icons::price(ui, "Expected cost to finish: ", self.view.advice.cost, self.divine, |t| t.strong());
             let fresh = bench.solution.header.overview.expected;
-            muted(ui, format!("(starting over: {})", self.money(fresh)));
+            ui.add_space(8.0);
+            icons::price(ui, "Starting over: ", fresh, self.divine, style::quiet);
             if !self.view.advice.exact {
                 ui.label(RichText::new("estimate").color(style::LOW)).on_hover_text("This item is outside the paths the solver looked at, so the advice only looks a step ahead.");
             }
@@ -484,7 +496,7 @@ impl CraftScreen {
                     for o in self.view.outcomes.iter().take(9) {
                         ui.label(percent(o.chance));
                         ui.label(&o.text);
-                        ui.label(self.money(o.cost));
+                        icons::price(ui, "", o.cost, self.divine, |t| t);
                         let text = if o.discard > 0.999 {
                             "discard"
                         } else if o.discard > 0.5 {
@@ -521,24 +533,28 @@ impl CraftScreen {
         );
         ui.label("Use the first currency in this list whose result you see.");
         let mut chosen = None;
-        let width = (ui.available_width() - 480.0).max(120.0);
+        // What the pictures and the numbers leave.
+        let text = (ui.available_width() - 370.0).max(240.0);
+        let (names, width) = (0.5 * text, 0.5 * text);
         egui::ScrollArea::vertical()
             .id_salt("foreseen")
             .max_height(360.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 egui::Grid::new("foreseen")
-                    .num_columns(4)
+                    .num_columns(5)
                     .striped(true)
                     .spacing([14.0, 4.0])
                     .show(ui, |ui| {
-                        for t in ["Currency", "Cost to finish", "Chance", "Shows"] {
+                        for t in ["", "Currency", "Cost to finish", "Chance", "Shows"] {
                             muted(ui, t);
                         }
                         ui.end_row();
                         for f in self.view.foreseen.iter().take(150) {
-                            let name = &self.bench.recipes[f.action].action.name;
-                            if ui.button(style::action_name(name)).clicked() {
+                            let recipe = &self.bench.recipes[f.action];
+                            let name = &recipe.action.name;
+                            icons::items(ui, &recipe.items, icons::SMALL);
+                            if action_button(ui, name, names) {
                                 chosen = Some(f.action);
                             }
                             let text = if f.mixed {
@@ -546,7 +562,7 @@ impl CraftScreen {
                             } else {
                                 f.text.clone()
                             };
-                            ui.label(self.money(f.cost));
+                            icons::price(ui, "", f.cost, self.divine, |t| t);
                             muted(ui, percent(f.chance));
                             let hint = if f.mixed {
                                 "Some results like this leave a worse item than now"
@@ -588,12 +604,13 @@ impl CraftScreen {
             let words = self.search.to_lowercase();
             let best = self.view.advice.cost;
             let mut chosen = None;
+            let names = (ui.available_width() - 350.0).max(160.0);
             egui::ScrollArea::vertical()
                 .max_height(320.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     egui::Grid::new("others")
-                        .num_columns(3)
+                        .num_columns(4)
                         .striped(true)
                         .spacing([14.0, 4.0])
                         .show(ui, |ui| {
@@ -610,22 +627,17 @@ impl CraftScreen {
                                 })
                                 .take(80)
                             {
-                                if ui
-                                    .button(style::action_name(&self.bench.recipes[a].action.name))
-                                    .clicked()
-                                {
+                                icons::items(ui, &self.bench.recipes[a].items, icons::SMALL);
+                                if action_button(ui, &self.bench.recipes[a].action.name, names) {
                                     chosen = Some(a);
                                 }
-                                ui.label(self.money(cost));
+                                icons::price(ui, "", cost, self.divine, |t| t);
                                 let more = cost - best;
-                                muted(
-                                    ui,
-                                    if more < 0.01 * best.max(1.0) {
-                                        "as good".into()
-                                    } else {
-                                        format!("+{}", self.money(more))
-                                    },
-                                );
+                                if more < 0.01 * best.max(1.0) {
+                                    muted(ui, "as good");
+                                } else {
+                                    icons::price(ui, "+", more, self.divine, style::quiet);
+                                }
                                 ui.end_row();
                             }
                         });
@@ -773,11 +785,9 @@ impl CraftScreen {
             self.bench.solution.header.problem.base_price
         };
         let spent: f64 = h.iter().map(|r| r.cost).fold(first, |a, b| a + b);
-        ui.label(format!("Spent: {}", self.money(spent)));
-        ui.label(format!(
-            "Average for this target: {}",
-            self.money(self.bench.solution.header.overview.expected)
-        ));
+        icons::price(ui, "Spent: ", spent, self.divine, |t| t);
+        let average = self.bench.solution.header.overview.expected;
+        icons::price(ui, "Average for this target: ", average, self.divine, |t| t);
         muted(
             ui,
             format!(
@@ -812,6 +822,14 @@ impl CraftScreen {
                         } else {
                             &r.action
                         });
+                        let recipe = self
+                            .bench
+                            .recipes
+                            .iter()
+                            .find(|x| x.action.name == r.action);
+                        if let Some(x) = recipe.filter(|x| !x.items.is_empty()) {
+                            icons::items(ui, &x.items, 20.0);
+                        }
                     });
                 }
             });
@@ -1174,14 +1192,24 @@ fn mod_rows<'a>(
                     String::new()
                 });
                 let cost = row.iter().filter_map(|o| o.2).fold(f64::INFINITY, f64::min);
-                ui.label(if cost.is_finite() {
-                    format!("{} to finish", money(cost, divine))
+                if cost.is_finite() {
+                    icons::price(ui, "to finish: ", cost, divine, |t| t);
                 } else {
-                    String::new()
-                });
+                    ui.label("");
+                }
                 ui.end_row();
             }
         });
+}
+
+/// Button to use an action. Long names wrap at this width. True if clicked.
+fn action_button(ui: &mut Ui, name: &str, width: f32) -> bool {
+    ui.scope(|ui| {
+        ui.set_max_width(width);
+        ui.add(egui::Button::new(style::action_name(name)).wrap())
+            .clicked()
+    })
+    .inner
 }
 
 /// Text of a mod: green if wanted, orange if its tier is too low.

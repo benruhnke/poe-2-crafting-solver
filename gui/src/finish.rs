@@ -1,7 +1,8 @@
 //! Card on the overview: gamble with the finished item, with or without Hinekora's Lock.
 
+use crate::icons;
 use crate::style::{self, money, percent};
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 use poe_calc::finish::{Gamble, VaalWish, sanctify_chance, vaal_adds_socket, vaal_chance};
 use poe_calc::problem::{CLEAR_FORESIGHT, GameData, LOCK};
 use poe_calc::solution::Header;
@@ -60,8 +61,10 @@ impl FinishCard {
                 "A failed gamble costs the item. With Hinekora's Lock you see the result first. What a failed item still sells for is not counted.",
             );
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.kind, Kind::Vaal, "Vaal Orb").on_hover_text("Nothing, 1-3 new mods, an enchantment, a socket or quality: about 1 in 4 each, from community tests.");
-                ui.selectable_value(&mut self.kind, Kind::Sanctify, "Sanctification");
+                let vaal = icons::labelled(ui, Some("Vaal Orb"), "Vaal Orb");
+                let sanctify = icons::labelled(ui, Some("Omen of Sanctification"), "Sanctification");
+                ui.selectable_value(&mut self.kind, Kind::Vaal, vaal).on_hover_text("Nothing, 1-3 new mods, an enchantment, a socket or quality: about 1 in 4 each, from community tests.");
+                ui.selectable_value(&mut self.kind, Kind::Sanctify, sanctify);
             });
             let gamble = match self.kind {
                 Kind::Vaal => {
@@ -127,24 +130,26 @@ impl FinishCard {
                 .show(ui, |ui| {
                     let with_item = "Includes the item itself.";
                     let rows = [
-                        ("Chance per try", percent(gamble.chance), false, ""),
                         (
                             "Average cost without a Lock",
-                            money(c.without_lock, divine),
+                            c.without_lock,
                             !best,
                             with_item,
                         ),
                         (
                             "Average cost with Locks",
-                            money(c.with_lock, divine),
+                            c.with_lock,
                             best,
                             "Includes the item itself. A preview that shows nothing useful gets cleared with a Divine Orb, which also rerolls the values.",
                         ),
-                        ("Price of a Lock", money(lock, divine), false, ""),
-                        ("A Lock helps below", money(c.limit, divine), false, ""),
+                        ("Price of a Lock", lock, false, ""),
+                        ("A Lock helps below", c.limit, false, ""),
                     ];
+                    ui.label("Chance per try");
+                    ui.label(percent(gamble.chance));
+                    ui.end_row();
                     // Without the rows about Locks if they can't be worth it.
-                    let shown = if too_cheap { 2 } else { rows.len() };
+                    let shown = if too_cheap { 1 } else { rows.len() };
                     for (name, value, strong, tip) in rows.into_iter().take(shown) {
                         ui.horizontal(|ui| {
                             ui.label(name);
@@ -152,11 +157,12 @@ impl FinishCard {
                                 style::info(ui, tip);
                             }
                         });
-                        let text = RichText::new(value);
-                        ui.label(if strong {
-                            text.strong().color(style::GOOD)
-                        } else {
-                            text
+                        icons::price(ui, "", value, divine, |t| {
+                            if strong {
+                                t.strong().color(style::GOOD)
+                            } else {
+                                t
+                            }
                         });
                         ui.end_row();
                     }
