@@ -1,7 +1,7 @@
 import requests
 import os
-
-ref_endpoint = "https://poe.ninja/poe2/api/economy/exchange/current/overview?league=Conquerors%20of%20Wraeclast&type="
+league = "Conquerors%20of%20Wraeclast"
+ref_endpoint = f"https://poe.ninja/poe2/api/economy/exchange/current/overview?league={league}&type="
 types = ["Currency", "Fragments", "Abyss", "Essences", "SoulCores", "Idols", "Runes", "Ritual", "Expedition", "Delirium", "Breach", "Verisium", "Forgemarks"]
 
 asset_endpoint = "https://assets.poe.ninja/poe2/items/"
@@ -32,6 +32,9 @@ with requests.Session() as session:
         if response.status_code == 200:
             data = response.json()
             asset_urls = get_asset_urls(data)
-            load_assets(asset_urls, session, type)
+            if any(name for name in asset_urls.keys() if not os.path.isfile(f"{DESTINATION_FOLDER}/{type}/{name}.webp")):
+                load_assets(asset_urls, session, type)
+            else:
+                print(f"All assets for {type} already exist.")
         else:
             print(f"Failed to fetch data for {type}: {response.status_code}")
