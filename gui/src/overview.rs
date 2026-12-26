@@ -5,10 +5,18 @@ use crate::finish::FinishCard;
 use crate::icons;
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, RichText, Ui};
-use poe_calc::craft::{FracturedStart, MagicStart};
+use poe_calc::craft::{FracturedStart, Item, MagicStart};
 use poe_calc::problem::{BUY_RARE, GameData, LOCK, Recipe};
 use poe_calc::solution::Header;
 
+/// An item from the tables, to start a craft with.
+pub struct Start {
+    pub item: Item,
+    /// How many unwanted mods it has besides.
+    pub unwanted: usize,
+}
+
+/// Returns an item if the player wants to start a craft with it.
 pub fn ui(
     ui: &mut Ui,
     h: &Header,
@@ -17,7 +25,8 @@ pub fn ui(
     fractured: &[FracturedStart],
     finish: &mut FinishCard,
     data: &GameData,
-) {
+) -> Option<Start> {
+    let mut start = None;
     let (o, div) = (&h.overview, h.divine);
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.columns(4, |cols| {
@@ -37,10 +46,10 @@ pub fn ui(
         if SHOW_EXAMPLE {
             example(ui, h);
         }
-        magic_starts(ui, starts, div);
-        fractured_starts(ui, h, fractured);
-        ui.columns(2, |cols| {
-            style::card(&mut cols[0], |ui| {
+        magic_starts(ui, starts, div, &mut start);
+        fractured_starts(ui, h, fractured, &mut start);
+        let shopping = |ui: &mut Ui| {
+            style::card(ui, |ui| {
                 style::title_info(ui, "Shopping list", "Average per finished item");
                 egui::Grid::new("shopping").num_columns(4).min_col_width(22.0).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
                     for p in o.shopping.iter().filter(|p| p.count * p.price >= 0.002 * o.expected || p.count >= 1.0) {
@@ -54,7 +63,9 @@ pub fn ui(
                     }
                 });
             });
-            style::card(&mut cols[1], |ui| {
+        };
+        let discards = |ui: &mut Ui| {
+            style::card(ui, |ui| {
                 let tip = format!("{} items per finished one. Some may be worth selling.", number(o.total_discards));
                 style::title_info(ui, "What you throw away", &tip);
                 let w = ui.available_width() - 100.0;
@@ -66,7 +77,17 @@ pub fn ui(
                     }
                 });
             });
-        });
+        };
+        // One above the other if there is no room side by side.
+        if ui.available_width() < 760.0 {
+            shopping(ui);
+            discards(ui);
+        } else {
+            ui.columns(2, |cols| {
+                shopping(&mut cols[0]);
+                discards(&mut cols[1]);
+            });
+        }
         style::card(ui, |ui| {
             style::title_info(ui, "The plan by progress", "What the best plan does most, grouped by how many of the wanted mods the item has. Counts are per finished item.");
             let total = o.stages.len();
@@ -99,6 +120,7 @@ pub fn ui(
             format!("{} item states, solved in {:.0} s, {} simulated crafts", number(h.states as f64), h.solve_seconds, number(o.runs as f64)),
         );
     });
+    start
 }
 
 /// Hidden for now: it didn't help much (Ben, 2026-12-26).
@@ -141,7 +163,7 @@ fn example(ui: &mut Ui, h: &Header) {
 }
 
 /// Magic items to buy instead of a Normal base.
-fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64) {
+fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64, start: &mut Option<Start>) {
     if !starts.iter().any(worth_buying) {
         return;
     }
@@ -151,7 +173,7 @@ fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64) {
             "Magic items worth buying",
             "Below these prices, starting from the bought Magic item is cheaper on average than starting from a Normal base.",
         );
-        let w = ui.available_width() - 320.0;
+        let w = ui.available_width() - 390.0;
         egui::Grid::new("starts")
             .num_columns(3)
             .striped(true)
@@ -163,12 +185,18 @@ fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64) {
                 ui.end_row();
                 for s in starts.iter().filter(|s| worth_buying(s)) {
                     wrapped(ui, &s.mods.join(" and "), w);
-                    for x in [Some(s.price), s.price_with_unwanted] {
-                        match x {
-                            Some(x) if x >= 0.1 => icons::price(ui, "below ", x, div, |t| t),
-                            Some(_) => muted(ui, "not worth it"),
-                            None => ui.label(""),
-                        };
+                    let prices = [Some(s.price), s.price_with_unwanted];
+                    for (unwanted, price) in prices.into_iter().enumerate() {
+                        ui.horizontal(|ui| match price {
+                            Some(x) if x >= 0.1 => {
+                                icons::price(ui, "below ", x, div, |t| t);
+                                start_button(ui, &s.item, unwanted, start);
+                            }
+                            Some(_) => {
+                                muted(ui, "not worth it");
+                            }
+                            None => {}
+                        });
                     }
                     ui.end_row();
                 }
@@ -212,7 +240,7 @@ fn lock_value(ui: &mut Ui, h: &Header) {
 }
 
 /// Rare items with one fractured mod to buy instead of a base.
-fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart]) {
+fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart], start: &mut Option<Start>) {
     let Some(first) = starts.first() else {
         return;
     };
@@ -237,7 +265,9 @@ fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart]) {
             return;
         }
         let columns = first.offers.len();
-        let w = ui.available_width();
+        let gaps = 14.0 * columns as f32;
+        let w = ui.available_width() - gaps;
+        let cell = 0.7 * w / columns as f32;
         egui::Grid::new("fractured")
             .num_columns(1 + columns)
             .striped(true)
@@ -245,28 +275,32 @@ fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart]) {
             .show(ui, |ui| {
                 muted(ui, "Fractured mod");
                 for (i, o) in first.offers.iter().enumerate() {
-                    muted(
-                        ui,
-                        match o.unwanted {
-                            0 => "No other mod".into(),
-                            n if i + 1 == columns => format!("Full ({n} unwanted mods)"),
-                            n => format!("{n} unwanted mods"),
-                        },
-                    );
+                    let head: String = match o.unwanted {
+                        0 => "No other mod".into(),
+                        n if i + 1 == columns => format!("Full ({n} unwanted mods)"),
+                        n => format!("{n} unwanted mods"),
+                    };
+                    ui.scope(|ui| {
+                        ui.set_width(cell);
+                        ui.add(egui::Label::new(style::quiet(RichText::new(head))).wrap());
+                    });
                 }
                 ui.end_row();
                 for s in rows {
                     wrapped(ui, &s.fractured, 0.28 * w);
                     for o in &s.offers {
                         ui.vertical(|ui| {
-                            ui.set_width(0.6 * w / columns as f32);
+                            ui.set_width(cell);
                             if !worth(o.price) {
                                 muted(ui, "not worth it");
                                 return;
                             }
                             let step = style::action_name(&h.actions[o.action]);
-                            icons::price(ui, "below ", o.price, h.divine, |t| t)
-                                .on_hover_text(format!("First step: {step}"));
+                            ui.horizontal_wrapped(|ui| {
+                                icons::price(ui, "below ", o.price, h.divine, |t| t)
+                                    .on_hover_text(format!("First step: {step}"));
+                                start_button(ui, &s.item, o.unwanted, start);
+                            });
                         });
                     }
                     ui.end_row();
@@ -277,6 +311,17 @@ fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart]) {
             muted(ui, format!("Not worth it: {}", names.join(", ")));
         }
     });
+}
+
+fn start_button(ui: &mut Ui, item: &Item, unwanted: usize, start: &mut Option<Start>) {
+    let tip =
+        "Start a craft with this item. You can first enter what you paid and correct its mods.";
+    if ui.small_button("Start").on_hover_text(tip).clicked() {
+        *start = Some(Start {
+            item: item.clone(),
+            unwanted,
+        });
+    }
 }
 
 /// Text that wraps inside a grid cell of this width.

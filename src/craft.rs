@@ -210,6 +210,8 @@ pub struct MagicStart {
     pub price: f64,
     /// The same with one unwanted mod, for items with one wanted mod.
     pub price_with_unwanted: Option<f64>,
+    /// The item without any other mod, at the lowest good tiers.
+    pub item: Item,
 }
 
 /// What a Rare item with one fractured, wanted mod is worth. See `Bench::fractured_starts`.
@@ -219,6 +221,8 @@ pub struct FracturedStart {
     pub fractured: String,
     /// Without other mods, then with 3 unwanted ones, then with all affix slots taken.
     pub offers: Vec<Offer>,
+    /// The item without other mods, at the lowest good tier.
+    pub item: Item,
 }
 
 #[derive(Clone, Debug)]
@@ -267,6 +271,17 @@ impl Bench {
     fn room(&self, it: &Item, side: Side) -> usize {
         self.capacity(it.rarity, side, it.runes, &it.mods)
             .saturating_sub(self.count(it, side))
+    }
+
+    /// Add unwanted mods, each on the side with more room.
+    pub fn add_unwanted(&self, it: &mut Item, count: usize) {
+        for _ in 0..count {
+            let [p, s] = [Side::Prefix, Side::Suffix].map(|side| self.room(it, side));
+            let side = if p > s { Side::Prefix } else { Side::Suffix };
+            if p.max(s) > 0 {
+                it.mods.push(ItemMod::new(Kind::Other(side.into())));
+            }
+        }
     }
 
     /// Group of a mod in the pool, if it is known.
@@ -600,6 +615,7 @@ impl Bench {
                 mods: c.iter().map(|&k| wanted[k].0.join(" or ")).collect(),
                 price: fresh - cost,
                 price_with_unwanted: spoiled.map(|cost| fresh - cost),
+                item,
             });
         }
         out.sort_by(|a, b| b.price.total_cmp(&a.price));
@@ -690,6 +706,14 @@ impl Bench {
                 out.push(FracturedStart {
                     fractured: x.0.join(" or "),
                     offers,
+                    item: Item {
+                        rarity: ItemRarity::Rare,
+                        mods: vec![ItemMod {
+                            fractured: true,
+                            ..x.2
+                        }],
+                        ..Item::base()
+                    },
                 });
             }
         }
