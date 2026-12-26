@@ -59,7 +59,7 @@ pub fn vaal_adds_socket(class: &ItemClass) -> bool {
         || ["wand", "staff"]
             .iter()
             .any(|c| class.id == *c || class.id.starts_with(&format!("{c}_")));
-    !caster && class.id != "quiver" && class.category != "Jewellery"
+    !caster && class.id != "quiver" && class.category != "Jewellery" && !class.is_jewel()
 }
 
 /// Chance that a Vaal Orb gives something from the wish. All enchantments are equally likely.

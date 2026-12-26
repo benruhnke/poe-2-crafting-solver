@@ -38,6 +38,7 @@ cargo run --release --bin moddb -- --help
 - `coe.json`: the data export of Craft of Exile. It has the base items, and the modifiers of every class without files of its own.
 - `<class>_mods_poe2db.tsv` (normal pool) and `<class>_special_mods_poe2db.tsv` (desecrated, essence, perfect_essence and corrupted mods): optional, used instead of the export.
 - `desecrated_lich.tsv` and `extra_mods.tsv`: optional, fill gaps in the export.
+- `liquid_emotions.tsv`: optional, what liquid emotions add to jewels.
 - `bloodforged_mods.tsv`: optional, the modifiers from Bloodmarks of all classes.
 - `rune_mods.tsv`: optional, the modifiers that Thrud's Might and similar runes add.
 - `mod_equivalents.tsv`: optional, what fluxes and the runes of Aldur turn a modifier into.
