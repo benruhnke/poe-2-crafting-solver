@@ -893,7 +893,7 @@ impl Oracle {
                 let n = d.len() as f64;
                 d.into_iter().map(|x| (x, 1.0 / n)).collect()
             }
-            Op::Restart => unreachable!(),
+            Op::Restart | Op::Lock | Op::ClearForesight => unreachable!(),
             #[allow(unreachable_patterns)]
             other => {
                 panic!("the oracle has no rules for {other:?} yet: add them from 03_systems.md")

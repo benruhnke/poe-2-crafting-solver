@@ -5,9 +5,10 @@
 //! asks for what the game did (which mod left, which one came), one mod at a time.
 
 use crate::data::{Group, Side, Source};
+use crate::lock::{self, LockRule, can_foresee};
 use crate::model::{
-    ALDUR_RUNE, Abyss, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op, POOL_RUNE, Rarity,
-    SUFFIX_RUNE, State, TWO_CRAFTED,
+    ALDUR_RUNE, Abyss, Action, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op, POOL_RUNE,
+    Rarity, SUFFIX_RUNE, State, TWO_CRAFTED,
 };
 use crate::problem::{ItemClass, Line, Recipe, group_label, start_rare};
 use crate::solution::Solution;
@@ -94,6 +95,9 @@ pub struct Item {
     pub mods: Vec<ItemMod>,
     /// Astrid's Creativity is socketed.
     pub rune: bool,
+    /// It foresees the result of the next currency (Hinekora's Lock).
+    #[serde(default)]
+    pub foresight: bool,
     /// Other runes, as in `State::runes`.
     #[serde(default)]
     pub runes: u8,
@@ -105,6 +109,7 @@ impl Item {
             rarity: ItemRarity::Normal,
             mods: Vec::new(),
             rune: false,
+            foresight: false,
             runes: 0,
         }
     }
@@ -181,6 +186,19 @@ pub struct Outcome {
     pub cost: f64,
     /// Share of these results that are best discarded.
     pub discard: f64,
+}
+
+/// A result that is worth taking if an item with foresight shows it.
+#[derive(Clone, Debug)]
+pub struct Foreseen {
+    pub action: usize,
+    pub text: String,
+    /// Chance that this action shows it.
+    pub chance: f64,
+    /// Average expected cost to finish, with the price of the action.
+    pub cost: f64,
+    /// Some results that look like this are not worth taking.
+    pub mixed: bool,
 }
 
 /// A Magic item to buy instead of starting from a Normal base. See `Bench::magic_starts`.
@@ -701,6 +719,9 @@ impl Bench {
     /// `None` if the action can't be used, or leads to unknown states.
     fn cost_with(&self, s: &State, action: usize) -> Option<f64> {
         let a = &self.recipes[action].action;
+        if matches!(a.op, Op::Lock) {
+            return self.lock_cost(s);
+        }
         let mut cost = a.cost;
         for (n, p) in self.model.apply(s, &a.op)? {
             cost += p * self.known_cost(&n)?;
@@ -712,6 +733,14 @@ impl Bench {
     pub fn alternatives(&self, it: &Item) -> Vec<(usize, f64)> {
         let s = self.state(it);
         let cost = |a: usize| {
+            match self.recipes[a].action.op {
+                // A second Lock does not change the result.
+                Op::Lock if it.foresight => return None,
+                Op::ClearForesight if it.foresight => {
+                    return Some(self.recipes[a].action.cost + self.known_cost(&s)?);
+                }
+                _ => {}
+            }
             let known_as = self.solver_action(it, &s, a)?;
             Some(
                 self.cost_with(&s, known_as)? - self.recipes[known_as].action.cost
@@ -835,6 +864,86 @@ impl Bench {
         }
     }
 
+    // ----- Hinekora's Lock -----
+
+    fn lock_rule(&self) -> Option<LockRule> {
+        let actions: Vec<Action> = self.recipes.iter().map(|r| r.action.clone()).collect();
+        LockRule::new(&actions)
+    }
+
+    /// Expected cost to finish with a Lock now.
+    fn lock_cost(&self, s: &State) -> Option<f64> {
+        let rule = self.lock_rule().filter(|_| self.model.can_lock(s))?;
+        let limit = rule.foresight.clear_cost + self.known_cost(s)?;
+        let mut states: Vec<State> = Vec::new();
+        let mut known: Vec<Option<Vec<lock::Outcome>>> = vec![None; self.recipes.len()];
+        for a in rule.foresight.actions() {
+            let Some(d) = self.model.apply(s, &self.recipes[a].action.op) else {
+                continue;
+            };
+            let first = states.len();
+            known[a] = d
+                .iter()
+                .enumerate()
+                .map(|(i, (n, p))| Some((self.known_cost(n)?, *p, first + i)))
+                .collect();
+            states.extend(d.into_iter().map(|x| x.0));
+        }
+        let used = rule.foresight.best_use(
+            &self.model,
+            s,
+            |a| known[a].clone(),
+            |i| &states[i],
+            limit,
+            f64::INFINITY,
+        )?;
+        Some(rule.price + used.cost)
+    }
+
+    /// With foresight on the item: every result that beats clearing the foresight, best first.
+    pub fn foreseen(&self, it: &Item) -> Vec<Foreseen> {
+        let s = self.state(it);
+        let clear = self.lock_rule().map_or(0.0, |r| r.foresight.clear_cost);
+        let limit = clear + self.advice(&s).cost;
+        let mut out: Vec<Foreseen> = Vec::new();
+        for a in (0..self.recipes.len()).filter(|&a| can_foresee(&self.recipes[a].action.op)) {
+            let first = out.len();
+            let mut refused = Vec::new();
+            for (n, p) in self.kernel(it, a).unwrap_or_default() {
+                let text = self.difference(&s, &n);
+                let cost = self.recipes[a].action.cost + self.advice(&n).cost;
+                if cost >= limit {
+                    refused.push(text);
+                    continue;
+                }
+                match out[first..].iter_mut().find(|o| o.text == text) {
+                    Some(o) => {
+                        o.cost += p * cost;
+                        o.chance += p;
+                    }
+                    None => out.push(Foreseen {
+                        action: a,
+                        text,
+                        chance: p,
+                        cost: p * cost,
+                        mixed: false,
+                    }),
+                }
+            }
+            for o in &mut out[first..] {
+                o.cost /= o.chance;
+                o.mixed = refused.contains(&o.text);
+            }
+        }
+        out.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+        out
+    }
+
+    /// The action that takes the foresight away.
+    pub fn clear_action(&self) -> Option<usize> {
+        self.lock_rule().map(|r| r.clear)
+    }
+
     // ----- recording what happened -----
 
     /// Can the action be used on this item?
@@ -859,7 +968,9 @@ impl Bench {
             return Step::Pick { question, from };
         }
         let mut cur = it.clone();
+        cur.foresight = matches!(op, Op::Lock);
         match op {
+            Op::Lock | Op::ClearForesight => return Step::Done(cur),
             Op::Restart => return Step::Done(Item::base()),
             Op::CraftedRune => {
                 cur.rune = true;

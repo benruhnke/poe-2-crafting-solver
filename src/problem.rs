@@ -8,6 +8,7 @@ use crate::data::{
     Exclusive, Group, ModPool, ModRow, Prices, Side, Source, Tier, UNKNOWN_WEIGHT,
     exclusives_from_rows,
 };
+use crate::lock::LockRule;
 use crate::moddata::{BaseItem, CatalystInfo, ClassInfo, ModData};
 use crate::model::{
     Action, Catalyst, Conversion, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions,
@@ -75,6 +76,8 @@ pub struct ItemClass {
     pub changed_by: Vec<[bool; 4]>,
     /// Empty for everything but rings and amulets.
     pub catalysts: Vec<CatalystInfo>,
+    /// Enchantments that a Vaal Orb can add: modifier level and text.
+    pub corruptions: Vec<(u32, String)>,
     /// The base items the player can choose from.
     pub bases: Vec<BaseItem>,
     /// Changes when any mod data of the class changes.
@@ -415,6 +418,11 @@ impl ItemClass {
             conversions,
             changed_by,
             catalysts: Vec::new(),
+            corruptions: rows
+                .iter()
+                .filter(|r| r.section == "corrupted")
+                .map(|r| (r.level, r.stat.clone()))
+                .collect(),
             bases: Vec::new(),
             fingerprint,
         })
@@ -621,6 +629,9 @@ pub struct Methods {
     /// Catalysts with the Omen of Catalysing Exaltation; only for rings and amulets.
     #[serde(default, skip_serializing_if = "is_false")]
     pub catalysts: bool,
+    /// Hinekora's Lock.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lock: bool,
 }
 
 /// Leaves these methods out of the cache key where it has no effect, so that solutions from before
@@ -1873,6 +1884,14 @@ impl Problem {
                 }
             }
         }
+        if self.methods.lock {
+            r.add(LOCK.into(), Op::Lock, s(LOCK))?;
+            r.add(
+                "Divine Orb to clear the foresight".into(),
+                Op::ClearForesight,
+                s(CLEAR_FORESIGHT),
+            )?;
+        }
         Ok(r.list)
     }
 
@@ -2015,6 +2034,9 @@ pub const BASE_ITEM: &str = "Normal base";
 pub const RARE_BASE_ITEM: &str = "Rare base";
 /// The first action with such a base: see which mods it has.
 pub const BUY_RARE: &str = "Buy a Rare base";
+pub const LOCK: &str = "Hinekora's Lock";
+/// Changes only the values of the mods, so it takes the foresight away at no other loss.
+pub const CLEAR_FORESIGHT: &str = "Divine Orb";
 /// Amanamu, Ulaman, Kurgal.
 pub const LICH_OMENS: [&str; 3] = [
     "Omen of the Liege",
@@ -2152,7 +2174,13 @@ pub fn solve_with(
         p.phase = "Looking for the cheapest plan".into();
         p.round = 1;
     });
-    let (mut policy, mut values, _) = mdp.optimize(initial_policy(&model, &mdp, &actions)?)?;
+    let lock = LockRule::new(&actions);
+    let optimize = |mdp: &mut Mdp, model: &Model, init: Policy| match &lock {
+        Some(rule) => mdp.optimize_with_lock(init, rule, model),
+        None => mdp.optimize(init),
+    };
+    let init = initial_policy(&model, &mdp, &actions)?;
+    let (mut policy, mut values, _) = optimize(&mut mdp, &model, init)?;
     let mut rounds = vec![values[mdp.start]];
     // Let reveals pick the option with the lowest remaining cost and solve again, until the cost
     // stops changing (policy iteration over the picks).
@@ -2173,7 +2201,7 @@ pub fn solve_with(
                     .collect(),
             );
             mdp.refresh(&model, &actions, |a| matches!(a.op, Op::Desecrate { .. }))?;
-            (policy, values, _) = mdp.optimize(policy)?;
+            (policy, values, _) = optimize(&mut mdp, &model, policy)?;
             rounds.push(values[mdp.start]);
             let n = rounds.len();
             if (rounds[n - 2] - rounds[n - 1]).abs() < 1e-6 * rounds[n - 1] {

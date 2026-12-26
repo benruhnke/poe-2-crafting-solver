@@ -2,6 +2,7 @@
 
 use poe_calc::craft::*;
 use poe_calc::data::Side;
+use poe_calc::lock::can_foresee;
 use poe_calc::moddata::repo_db;
 use poe_calc::model::{Op, State};
 use poe_calc::prices::PriceSet;
@@ -18,6 +19,7 @@ const ALL: Methods = Methods {
     fracturing: true,
     rune: false,
     catalysts: true,
+    lock: false,
     fluxes: false,
     aldur: false,
     extra_suffix: false,
@@ -278,6 +280,7 @@ fn exact_bench(p: &Problem) -> Bench {
             fracturing: false,
             rune: false,
             catalysts: false,
+            lock: false,
             fluxes: false,
             aldur: false,
             extra_suffix: false,
@@ -822,6 +825,7 @@ fn magic_starts_break_even_at_their_price() {
                 rarity: ItemRarity::Magic,
                 mods,
                 rune: false,
+                foresight: false,
                 runes: 0,
             })
         };
@@ -874,6 +878,149 @@ fn magic_starts_fit_the_base() {
     assert_eq!(starts("amulet", Some("Distorted Amulet")), [1, 1]);
     // Never Magic.
     assert!(starts("ring", Some("Penumbra Ring")).is_empty());
+}
+
+/// What a Lock shows on a concrete item: a result for every currency. A side omen shows the same as
+/// the currency without it, unless it forces the change to the other side.
+fn shown(b: &Bench, it: &Item, rng: &mut Rng) -> Vec<(usize, Item)> {
+    let op = |a: usize| &b.recipes[a].action.op;
+    let side = |a: usize| match op(a) {
+        Op::Exalt { side, .. } | Op::Annul { side, .. } | Op::Chaos { side, .. } => *side,
+        _ => None,
+    };
+    let key = |a: usize| {
+        let mut o = op(a).clone();
+        if let Op::Exalt { side, .. } | Op::Annul { side, .. } | Op::Chaos { side, .. } = &mut o {
+            *side = None;
+        }
+        format!("{o:?}")
+    };
+    let usable: Vec<usize> = (0..b.recipes.len())
+        .filter(|&a| can_foresee(op(a)) && b.usable(it, a))
+        .collect();
+    let mut plain: HashMap<String, Item> = HashMap::new();
+    let mut out = Vec::new();
+    for &a in usable.iter().filter(|&&a| side(a).is_none()) {
+        let x = random_result(b, it, a, rng);
+        plain.insert(key(a), x.clone());
+        out.push((a, x));
+    }
+    for &a in usable.iter().filter(|&&a| side(a).is_some()) {
+        // Sides of the removed mod, or else of the added ones.
+        let same = plain.get(&key(a)).filter(|x| {
+            let gone = it.mods.iter().find(|m| !x.mods.contains(m));
+            let changed: Vec<Side> = match gone {
+                Some(m) => vec![b.side(m.kind)],
+                None => x.mods[it.mods.len()..]
+                    .iter()
+                    .map(|m| b.side(m.kind))
+                    .collect(),
+            };
+            changed.iter().all(|s| Some(*s) == side(a))
+        });
+        let x = same
+            .cloned()
+            .unwrap_or_else(|| random_result(b, it, a, rng));
+        out.push((a, x));
+    }
+    out
+}
+
+/// Whole crafts with cheap Locks: take the best result that is shown, if it is worth it.
+#[test]
+fn crafting_with_a_lock_costs_what_the_solver_says() {
+    let mut prices = data().prices.clone();
+    prices.set(LOCK, 60.0);
+    prices.set(CLEAR_FORESIGHT, 20.0);
+    let data = data().with_prices(prices, "cheap Locks".into());
+    let mut p = problem(
+        "crossbow",
+        Methods {
+            desecration: false,
+            forgemarks: false,
+            lock: true,
+            ..ALL
+        },
+        &[
+            (1, &[("PhysicalDamage", 54)]),
+            (1, &[("LocalPhysicalDamagePercent", 60)]),
+            (1, &[("IncreasedAttackSpeed", 30)]),
+        ],
+    );
+    let expected = |p: &Problem| {
+        let s = solve(&data, p, Arc::<Control>::default()).unwrap();
+        (s.cost(), s)
+    };
+    let (cost, solved) = expected(&p);
+    let solution = Arc::new(Solution::new(&solved, &data, 0.0).unwrap());
+    let b = Bench {
+        class: Arc::new(data.class(&p.class).unwrap().clone()),
+        model: solution.model(&data).unwrap(),
+        recipes: Arc::new(solution.header.problem.recipes(&data).unwrap()),
+        solution: solution.clone(),
+    };
+    p.methods.lock = false;
+    let (without, plain) = expected(&p);
+    assert!(cost < 0.99 * without, "{cost} with, {without} without");
+    let plain = Solution::new(&plain, &data, 0.0).unwrap();
+    let limit = plain.header.overview.lock.unwrap();
+    assert!(limit.limit > 60.0);
+    assert!(solution.header.overview.lock.is_none());
+    let shopping = &solution.header.overview.shopping;
+    let spent: f64 = shopping.iter().map(|x| x.count * x.price).sum();
+    assert!((spent / solution.header.overview.expected - 1.0).abs() < 0.03);
+
+    let clear = b.clear_action().unwrap();
+    let price = |a: usize| b.recipes[a].action.cost;
+    let mut rng = Rng(77);
+    let (mut costs, mut locks) = (Vec::new(), 0);
+    for _ in 0..3000 {
+        let (mut it, mut spent) = (Item::base(), 0.0);
+        loop {
+            let advice = b.advise(&it);
+            assert!(advice.exact);
+            let Some(mut a) = advice.action else { break };
+            spent += price(a);
+            if matches!(b.recipes[a].action.op, Op::Lock) {
+                locks += 1;
+                let same = b.alternatives(&it).into_iter().find(|x| x.0 == a).unwrap();
+                assert!((same.1 / advice.cost - 1.0).abs() < 1e-3);
+                let Step::Done(ready) = b.step(&it, a, &Answers::default()) else {
+                    panic!("a Lock asks nothing")
+                };
+                assert!(ready.foresight);
+                assert!(!b.foreseen(&ready).is_empty());
+                // The solver compares either single or double Exalts per Lock. For this target double
+                // ones are better, so the player leaves out the others.
+                let single =
+                    |a: usize| matches!(b.recipes[a].action.op, Op::Exalt { count: 1, .. });
+                let results = shown(&b, &ready, &mut rng)
+                    .into_iter()
+                    .filter(|x| !single(x.0));
+                let (total, used, next) = results
+                    .map(|(a, x)| (price(a) + b.advise(&x).cost, a, x))
+                    .min_by(|x, y| x.0.total_cmp(&y.0))
+                    .unwrap();
+                assert!(!next.foresight);
+                if total < price(clear) + advice.cost {
+                    spent += price(used);
+                    it = next;
+                    continue;
+                }
+                a = clear;
+                spent += price(clear);
+                it = ready;
+            }
+            it = random_result(&b, &it, a, &mut rng);
+        }
+        costs.push(spent);
+    }
+    let n = costs.len() as f64;
+    let mean = costs.iter().sum::<f64>() / n;
+    let error = (costs.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / n / n).sqrt();
+    println!("{mean:.1} +- {error:.1}, solver {cost:.1}, {locks} Locks");
+    assert!(locks > 100);
+    assert!((mean - cost).abs() < 4.0 * error + 0.01 * cost);
 }
 
 /// What bought fractured items are worth: against solving again with the item on offer, and against

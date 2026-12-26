@@ -76,6 +76,7 @@ fn main() -> Result<(), String> {
         fracturing: false,
         rune: false,
         catalysts: false,
+        lock: false,
         fluxes: false,
         aldur: false,
         extra_suffix: false,

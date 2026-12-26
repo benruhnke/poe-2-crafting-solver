@@ -52,6 +52,7 @@ fn examples() -> Vec<(&'static str, Problem)> {
         fracturing: false,
         rune: false,
         catalysts: true,
+        lock: false,
         fluxes: true,
         aldur: false,
         extra_suffix: false,
@@ -489,6 +490,7 @@ impl TargetScreen {
                 ui.checkbox(&mut m.extra_suffix, SUFFIX_RUNE_ITEM).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
             }
             ui.checkbox(&mut m.rune, "Astrid's Creativity").on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
+            ui.checkbox(&mut m.lock, "Hinekora's Lock").on_hover_text("Rarely worth its price. The Overview shows up to which price it would help, even if it is not allowed here.");
         });
         if self.problem.methods.essences {
             let text = if self.essences.is_empty() {

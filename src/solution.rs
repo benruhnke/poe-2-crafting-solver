@@ -5,9 +5,12 @@
 //! Transitions are not stored: `Model::apply` recomputes them for one item at a time.
 
 use crate::data::Prices;
+use crate::lock::Foresight;
 use crate::model::{Fractured, GOOD, Model, Op, Rarity, State};
 use crate::prices::PriceSet;
-use crate::problem::{BASE_ITEM, GameData, Problem, RARE_BASE_ITEM, Solved, start_rare};
+use crate::problem::{
+    BASE_ITEM, CLEAR_FORESIGHT, GameData, LOCK, Problem, RARE_BASE_ITEM, Solved, start_rare,
+};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -37,6 +40,20 @@ pub struct Overview {
     pub total_discards: f64,
     /// How the finished item of a typical run was made, without the detours.
     pub example: Vec<Step>,
+    /// What Hinekora's Lock is worth. Missing in files from before it existed.
+    #[serde(default)]
+    pub lock: Option<LockValue>,
+}
+
+/// Up to which price Hinekora's Lock helps, if it is not part of the plan.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LockValue {
+    pub price: f64,
+    /// Highest price at which it helps.
+    pub limit: f64,
+    /// The item where that is so, and the currency whose preview saves the most.
+    pub item: String,
+    pub action: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -157,7 +174,10 @@ impl Solution {
                 states: mdp.states.len(),
                 solve_seconds,
                 actions: mdp.action_names.clone(),
-                overview: overview(solved),
+                overview: Overview {
+                    lock: lock_value(solved, data)?,
+                    ..overview(solved)
+                },
             },
             width,
             keys: order.iter().flat_map(|&i| key(i).iter().copied()).collect(),
@@ -374,6 +394,27 @@ pub fn done_count(m: &Model, s: &State) -> usize {
         .sum()
 }
 
+/// `None` if the plan already uses Locks, or if none would ever help.
+fn lock_value(solved: &Solved, data: &GameData) -> Result<Option<LockValue>, String> {
+    let (m, mdp) = (&solved.model, &solved.mdp);
+    let used = |s: usize| mdp.lock_used(&solved.policy, s).is_some();
+    if mdp.locks.keys().any(|&s| used(s)) {
+        return Ok(None);
+    }
+    let actions: Vec<_> = solved.recipes.iter().map(|r| r.action.clone()).collect();
+    let f = Foresight::new(&actions, data.prices.get(CLEAR_FORESIGHT)?);
+    let limit = mdp.lock_limit(&solved.policy, &solved.values, &f, m);
+    let (Some((limit, s, main)), Ok(price)) = (limit, data.prices.get(LOCK)) else {
+        return Ok(None);
+    };
+    Ok(Some(LockValue {
+        price,
+        limit,
+        item: describe(m, &mdp.states[s]),
+        action: actions[main].name.clone(),
+    }))
+}
+
 fn overview(solved: &Solved) -> Overview {
     let Solved {
         model,
@@ -395,6 +436,12 @@ fn overview(solved: &Solved) -> Overview {
     };
     let action = |s: usize| mdp.choices[s][policy[s]].action;
     let is_restart = |s: usize| matches!(recipes[action(s)].action.op, Op::Restart);
+    let name = |s: usize| recipes[action(s)].action.name.clone();
+    // Average cost of what to do in a state (a Lock with what follows it).
+    let spent = |s: usize| match mdp.lock_used(policy, s) {
+        Some(_) => mdp.choices[s][policy[s]].cost,
+        None => recipes[action(s)].price(),
+    };
 
     let mut shopping: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
     for (r, uses) in recipes.iter().zip(&sim.action_uses).filter(|x| *x.1 > 0.0) {
@@ -427,30 +474,30 @@ fn overview(solved: &Solved) -> Overview {
             situations: Vec::new(),
         })
         .collect();
-    let mut groups: BTreeMap<(usize, String, usize), (f64, f64)> = BTreeMap::new();
+    let mut groups: BTreeMap<(usize, String, String), [f64; 3]> = BTreeMap::new();
     let mut discards: BTreeMap<String, f64> = BTreeMap::new();
     for s in (0..mdp.states.len()).filter(|&s| sim.visits[s] > 0.0 && !mdp.terminal[s]) {
         let (state, visits) = (&mdp.states[s], sim.visits[s]);
         // Complete but for a rune of Aldur counts as the last stage.
         let stage = &mut stages[done_count(model, state).min(total - 1)];
-        stage.spend += visits * recipes[action(s)].price();
+        stage.spend += visits * spent(s);
         if is_restart(s) {
             stage.discards += visits;
             *discards.entry(describe_discard(model, state)).or_default() += visits;
         }
         let g = groups
-            .entry((stage.done, describe(model, state), action(s)))
+            .entry((stage.done, describe(model, state), name(s)))
             .or_default();
-        g.0 += visits;
-        g.1 += visits * values[s];
+        g[0] += visits;
+        g[1] += visits * values[s];
+        g[2] += visits * spent(s);
     }
-    for ((done, item, a), (uses, value)) in groups {
-        let r = &recipes[a].action;
+    for ((done, item, action), [uses, value, spend]) in groups {
         stages[done].situations.push(Situation {
             item,
-            action: r.name.clone(),
+            action,
             uses,
-            spend: uses * recipes[a].price(),
+            spend,
             remaining: value / uses,
         });
     }
@@ -510,7 +557,7 @@ fn overview(solved: &Solved) -> Overview {
                 .sum();
             Step {
                 item: item.clone(),
-                action: recipes[action(*s)].action.name.clone(),
+                action: name(*s),
                 chance,
                 remaining: values[*s],
             }
@@ -528,6 +575,7 @@ fn overview(solved: &Solved) -> Overview {
         discards,
         total_discards,
         example,
+        lock: None,
     }
 }
 

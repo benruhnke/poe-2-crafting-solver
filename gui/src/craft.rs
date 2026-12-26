@@ -3,8 +3,8 @@
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, Color32, RichText, Ui};
 use poe_calc::craft::{
-    Advice, Answers, Bench, FracturedStart, Item, ItemMod, ItemRarity, Kind, MagicStart, Outcome,
-    SideRef, Step, side_name,
+    Advice, Answers, Bench, Foreseen, FracturedStart, Item, ItemMod, ItemRarity, Kind, MagicStart,
+    Outcome, SideRef, Step, side_name,
 };
 use poe_calc::data::{Side, Source};
 use poe_calc::model::{ALDUR_RUNE, Op, POOL_RUNE, SUFFIX_RUNE};
@@ -55,6 +55,8 @@ struct View {
     outcomes: Vec<Outcome>,
     /// Which mods to put Forgemarks on, if the advice is a Reforge.
     marks: Vec<String>,
+    /// With foresight on the item: the results worth taking.
+    foreseen: Vec<Foreseen>,
     /// Costs of all usable actions; only computed when the list is open.
     alternatives: Option<Vec<(usize, f64)>>,
     /// Action being recorded, the answers so far, and the current question.
@@ -88,6 +90,11 @@ impl View {
             }
         }
         View {
+            foreseen: if item.foresight {
+                b.foreseen(item)
+            } else {
+                vec![]
+            },
             advice,
             outcomes,
             marks,
@@ -238,7 +245,11 @@ impl CraftScreen {
                     if self.view.pending.is_some() {
                         style::card(ui, |ui| self.question(ui));
                     } else {
-                        style::card(ui, |ui| self.advice(ui));
+                        if self.session.item.foresight && self.view.advice.action.is_some() {
+                            style::card(ui, |ui| self.foresight(ui));
+                        } else {
+                            style::card(ui, |ui| self.advice(ui));
+                        }
                         style::card(ui, |ui| self.others(ui));
                     }
                 });
@@ -350,6 +361,9 @@ impl CraftScreen {
         if item.rune {
             muted(ui, "Astrid's Creativity is socketed");
         }
+        if item.foresight {
+            muted(ui, "Foresees the result of the next currency");
+        }
         for r in self.bench.recipes.iter() {
             let socketed = match r.action.op {
                 Op::PoolRune => POOL_RUNE,
@@ -449,7 +463,14 @@ impl CraftScreen {
             self.record(action, Answers::default());
             return;
         }
-        if !restart {
+        let lock = matches!(r.action.op, Op::Lock);
+        if lock {
+            ui.label("Then look at every currency and take the best result.");
+            if bench.solution.header.problem.methods.catalysts {
+                muted(ui, "Catalysts have to be on the item before the Lock.");
+            }
+        }
+        if !restart && !lock {
             ui.add_space(4.0);
             egui::Grid::new("odds")
                 .num_columns(4)
@@ -504,6 +525,63 @@ impl CraftScreen {
                     "Making many bases at once? Skip the failures and enter the first one worth keeping with \"Set item...\"."
                 },
             );
+        }
+    }
+
+    /// What to do with an item that foresees the next result.
+    fn foresight(&mut self, ui: &mut Ui) {
+        style::title(ui, "What does the Lock show?");
+        ui.label("Hold each currency over the item, with its omens active, and use the first one in this list whose result you see. A side omen only shows something new if it forces the change to the other side.");
+        let mut chosen = None;
+        let width = (ui.available_width() - 480.0).max(120.0);
+        egui::ScrollArea::vertical()
+            .id_salt("foreseen")
+            .max_height(360.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                egui::Grid::new("foreseen")
+                    .num_columns(4)
+                    .striped(true)
+                    .spacing([14.0, 4.0])
+                    .show(ui, |ui| {
+                        for t in ["Currency", "Cost to finish", "Chance", "Shows"] {
+                            muted(ui, t);
+                        }
+                        ui.end_row();
+                        for f in self.view.foreseen.iter().take(150) {
+                            let name = &self.bench.recipes[f.action].action.name;
+                            if ui.button(style::action_name(name)).clicked() {
+                                chosen = Some(f.action);
+                            }
+                            let text = if f.mixed {
+                                format!("{} (only some)", f.text)
+                            } else {
+                                f.text.clone()
+                            };
+                            ui.label(self.money(f.cost));
+                            muted(ui, percent(f.chance));
+                            let hint = if f.mixed {
+                                "Some results like this leave a worse item than now"
+                            } else {
+                                "Click the currency to use it"
+                            };
+                            ui.scope(|ui| {
+                                ui.set_width(width);
+                                ui.add(egui::Label::new(text).wrap()).on_hover_text(hint);
+                            });
+                            ui.end_row();
+                        }
+                    });
+            });
+        ui.add_space(4.0);
+        if let Some(clear) = self.bench.clear_action() {
+            ui.label("None of them? A harmless change such as a Divine Orb takes the foresight away, so that the next Lock shows new results.");
+            if ui.button("I used a Divine Orb").clicked() {
+                chosen = Some(clear);
+            }
+        }
+        if let Some(a) = chosen {
+            self.record(a, Answers::default());
         }
     }
 

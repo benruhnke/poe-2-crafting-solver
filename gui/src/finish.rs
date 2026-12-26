@@ -1,0 +1,188 @@
+//! Card on the overview: gamble with the finished item, with or without Hinekora's Lock.
+
+use crate::style::{self, money, muted, percent};
+use eframe::egui::{self, RichText, Ui};
+use poe_calc::finish::{Gamble, VaalWish, sanctify_chance, vaal_adds_socket, vaal_chance};
+use poe_calc::problem::{CLEAR_FORESIGHT, GameData, LOCK};
+use poe_calc::solution::Header;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Vaal,
+    Sanctify,
+}
+
+/// What the player wants from the gamble.
+pub struct FinishCard {
+    kind: Kind,
+    enchantments: Vec<bool>,
+    socket: bool,
+    any_harmless: bool,
+    mods: u32,
+    factor: f64,
+    /// Cost of another finished item in Divine Orbs, if it is not the average cost.
+    item: Option<f64>,
+}
+
+impl Default for FinishCard {
+    fn default() -> Self {
+        FinishCard {
+            kind: Kind::Vaal,
+            enchantments: Vec::new(),
+            socket: true,
+            any_harmless: false,
+            mods: 3,
+            factor: 1.0,
+            item: None,
+        }
+    }
+}
+
+impl FinishCard {
+    pub fn ui(&mut self, ui: &mut Ui, h: &Header, data: &GameData) {
+        let Ok(class) = data.class(&h.problem.class) else {
+            return;
+        };
+        let price = |name: &str| data.prices.get(name);
+        let (Ok(divine), Ok(lock), Ok(clear), Ok(vaal), Ok(omen)) = (
+            price("Divine Orb"),
+            price(LOCK),
+            price(CLEAR_FORESIGHT),
+            price("Vaal Orb"),
+            price("Omen of Sanctification"),
+        ) else {
+            return;
+        };
+        style::card(ui, |ui| {
+            style::title(ui, "Gamble with the finished item");
+            muted(
+                ui,
+                "A failed gamble costs the item. With Hinekora's Lock you see the result first. What a failed item still sells for is not counted.",
+            );
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.kind, Kind::Vaal, "Vaal Orb");
+                ui.selectable_value(&mut self.kind, Kind::Sanctify, "Sanctification");
+            });
+            let gamble = match self.kind {
+                Kind::Vaal => {
+                    self.vaal(ui, class, h.problem.ilvl);
+                    let wish = VaalWish {
+                        enchantments: self.enchantments.iter().filter(|x| **x).count(),
+                        socket: self.socket,
+                        any_harmless: self.any_harmless,
+                    };
+                    Gamble {
+                        chance: vaal_chance(class, h.problem.ilvl, wish),
+                        price: vaal,
+                    }
+                }
+                Kind::Sanctify => {
+                    ui.horizontal(|ui| {
+                        ui.label("At least");
+                        ui.add(
+                            egui::DragValue::new(&mut self.factor)
+                                .range(0.78..=1.21)
+                                .speed(0.005)
+                                .fixed_decimals(2),
+                        );
+                        ui.label("times the value on");
+                        ui.add(
+                            egui::DragValue::new(&mut self.mods)
+                                .range(1..=6)
+                                .speed(0.05),
+                        );
+                        ui.label("mods that matter");
+                    });
+                    muted(
+                        ui,
+                        "Each mod is multiplied by a random factor from 0.78 to 1.22. All values in that range are equally likely.",
+                    );
+                    Gamble {
+                        chance: sanctify_chance(self.mods, self.factor),
+                        price: divine + omen,
+                    }
+                }
+            };
+            let mut item = self.item.unwrap_or(h.overview.expected / h.divine);
+            ui.horizontal(|ui| {
+                ui.label("Cost of another finished item:");
+                let field = egui::DragValue::new(&mut item)
+                    .range(0.0..=1e6)
+                    .speed(1.0)
+                    .max_decimals(1)
+                    .suffix(" Div");
+                if ui.add(field).changed() {
+                    self.item = Some(item);
+                }
+                if self.item.is_some() && ui.button("Use the average").clicked() {
+                    self.item = None;
+                }
+            });
+            let Some(c) = gamble.cost(item * divine, lock, clear) else {
+                ui.label("Choose at least one result.");
+                return;
+            };
+            let best = c.with_lock < c.without_lock;
+            egui::Grid::new("gamble")
+                .num_columns(2)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    let rows = [
+                        ("Chance per try", percent(gamble.chance), false),
+                        (
+                            "Average cost without a Lock",
+                            money(c.without_lock, divine),
+                            !best,
+                        ),
+                        ("Average cost with Locks", money(c.with_lock, divine), best),
+                        ("A Lock helps below", money(c.limit, divine), false),
+                    ];
+                    for (name, value, strong) in rows {
+                        ui.label(name);
+                        let text = RichText::new(value);
+                        ui.label(if strong {
+                            text.strong().color(style::GOOD)
+                        } else {
+                            text
+                        });
+                        ui.end_row();
+                    }
+                });
+            muted(
+                ui,
+                format!(
+                    "Both with the item itself. A Lock costs {} now. A preview that shows nothing useful gets cleared with a Divine Orb, which also rerolls the values.",
+                    money(lock, divine)
+                ),
+            );
+        });
+    }
+
+    fn vaal(&mut self, ui: &mut Ui, class: &poe_calc::problem::ItemClass, ilvl: u32) {
+        self.enchantments.resize(class.corruptions.len(), false);
+        ui.checkbox(
+            &mut self.any_harmless,
+            "Anything that keeps the mods is fine",
+        );
+        ui.add_enabled_ui(!self.any_harmless, |ui| {
+            if vaal_adds_socket(class) {
+                ui.checkbox(&mut self.socket, "An extra augment socket");
+            } else {
+                self.socket = false;
+            }
+            egui::CollapsingHeader::new("Enchantments you want").show(ui, |ui| {
+                for (on, (level, stat)) in self.enchantments.iter_mut().zip(&class.corruptions) {
+                    if *level <= ilvl {
+                        ui.checkbox(on, stat);
+                    } else {
+                        *on = false;
+                    }
+                }
+            });
+        });
+        muted(
+            ui,
+            "Nothing, 1-3 new mods, an enchantment, a socket or quality: about 1 in 4 each, from community tests.",
+        );
+    }
+}

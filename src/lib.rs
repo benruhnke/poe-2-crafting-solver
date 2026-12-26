@@ -11,6 +11,8 @@
 
 pub mod craft;
 pub mod data;
+pub mod finish;
+pub mod lock;
 pub mod moddata;
 pub mod model;
 pub mod prices;

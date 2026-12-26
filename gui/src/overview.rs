@@ -1,13 +1,21 @@
 //! Overview screen: what a solution costs, what to buy, and how the plan works.
 
 use crate::craft::worth_buying;
+use crate::finish::FinishCard;
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::{FracturedStart, MagicStart};
-use poe_calc::problem::BUY_RARE;
+use poe_calc::problem::{BUY_RARE, GameData};
 use poe_calc::solution::Header;
 
-pub fn ui(ui: &mut Ui, h: &Header, starts: &[MagicStart], fractured: &[FracturedStart]) {
+pub fn ui(
+    ui: &mut Ui,
+    h: &Header,
+    starts: &[MagicStart],
+    fractured: &[FracturedStart],
+    finish: &mut FinishCard,
+    data: &GameData,
+) {
     let (o, div) = (&h.overview, h.divine);
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.columns(4, |cols| {
@@ -52,6 +60,8 @@ pub fn ui(ui: &mut Ui, h: &Header, starts: &[MagicStart], fractured: &[Fractured
         });
         magic_starts(ui, starts, div);
         fractured_starts(ui, h, fractured);
+        lock_value(ui, h);
+        finish.ui(ui, h, data);
         ui.columns(2, |cols| {
             style::card(&mut cols[0], |ui| {
                 style::title(ui, "Shopping list");
@@ -145,6 +155,26 @@ fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64) {
                     ui.end_row();
                 }
             });
+    });
+}
+
+/// What Hinekora's Lock is worth for this target.
+fn lock_value(ui: &mut Ui, h: &Header) {
+    let Some(l) = &h.overview.lock else { return };
+    let money = |x: f64| money(x, h.divine);
+    style::card(ui, |ui| {
+        style::title(ui, "Is Hinekora's Lock worth it while crafting?");
+        let verdict = if l.price < l.limit {
+            "Yes: allow it in the methods and solve again."
+        } else {
+            "No."
+        };
+        ui.label(format!(
+            "{verdict} It costs {} now, and starts to help below {}.",
+            money(l.price),
+            money(l.limit)
+        ));
+        muted(ui, format!("Most useful for {} on: {}", l.action, l.item));
     });
 }
 
