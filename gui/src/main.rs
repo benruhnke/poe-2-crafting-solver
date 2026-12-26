@@ -7,14 +7,17 @@
 mod craft;
 mod finish;
 mod icons;
+mod market;
 mod overview;
 mod style;
 mod target;
 
 use craft::CraftScreen;
 use eframe::egui::{self, RichText, Ui};
+use market::Market;
+use overview::Trade;
 use poe_calc::data::{Side, Source};
-use poe_calc::prices::{MAX_AGE, PriceSet};
+use poe_calc::prices::PriceSet;
 use poe_calc::problem::{GameData, ItemClass, NORMAL_QUALITY, Problem, Wanted, group_label, solve};
 use poe_calc::solution::{Cache, Entry, Solution, Status};
 use poe_calc::solve::{CANCELLED, Control};
@@ -75,73 +78,11 @@ struct Job {
     result: mpsc::Receiver<Result<PathBuf, String>>,
 }
 
-/// Prices in use, and the download of newer ones.
-struct Market {
-    file: PathBuf,
-    set: PriceSet,
-    /// Nothing was downloaded within `MAX_AGE` before the start.
-    stale: bool,
-    download: Option<mpsc::Receiver<Result<PriceSet, String>>>,
-    /// Why the last download or its saving failed.
-    error: Option<String>,
-}
-
-impl Market {
-    fn new(file: PathBuf) -> Market {
-        let saved = PriceSet::load(&file).ok();
-        let stale = saved.as_ref().is_none_or(|s| s.age() > MAX_AGE);
-        let set = saved.unwrap_or_else(PriceSet::built_in);
-        Market {
-            file,
-            set,
-            stale,
-            download: None,
-            error: None,
-        }
-    }
-
-    fn start(&mut self, ctx: &egui::Context) {
-        if self.download.is_some() {
-            return;
-        }
-        let (send, receive) = mpsc::channel();
-        let (last, ctx) = (self.set.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let _ = send.send(PriceSet::download(&last));
-            ctx.request_repaint();
-        });
-        self.download = Some(receive);
-        self.error = None;
-    }
-
-    /// True if new prices have arrived.
-    fn poll(&mut self) -> bool {
-        let Some(d) = &self.download else {
-            return false;
-        };
-        let result = match d.try_recv() {
-            Ok(r) => r,
-            Err(mpsc::TryRecvError::Empty) => return false,
-            Err(mpsc::TryRecvError::Disconnected) => Err("The download stopped.".into()),
-        };
-        self.download = None;
-        match result {
-            Ok(set) => {
-                self.error = set.save(&self.file).err();
-                self.set = set;
-                true
-            }
-            Err(e) => {
-                self.error = Some(e);
-                false
-            }
-        }
-    }
-}
-
 struct Open {
     path: PathBuf,
     solution: Arc<Solution>,
+    /// The base to look for on the trade site. Equal ones share a solution.
+    base: Option<String>,
     /// Error text if the model can't be rebuilt.
     craft: Result<CraftScreen, String>,
     finish: finish::FinishCard,
@@ -217,14 +158,14 @@ impl App {
             icons::setup(ctx, &d.join("data/assets"));
         }
         let cache_dir = dir.clone().unwrap_or_default().join("cache");
-        let mut market = Market::new(cache_dir.join("prices.json"));
+        let mut market = Market::new(cache_dir.clone());
         let data = dir
             .as_ref()
             .ok_or(format!("{DATABASE} was not found."))
             .and_then(|d| GameData::load(&d.join(DATABASE), &market.set))
             .map(Arc::new);
         if data.is_ok() && market.stale {
-            market.start(ctx);
+            market.refresh(ctx);
         }
         let cache = Arc::new(Cache { dir: cache_dir });
         let mut app = App {
@@ -244,6 +185,15 @@ impl App {
             app.target.problem = last.header.problem.clone();
         }
         app
+    }
+
+    /// After a change of the prices.
+    fn use_prices(&mut self) {
+        if let Ok(d) = &self.data {
+            let set = &self.market.set;
+            self.data = Ok(Arc::new(d.with_prices(set.prices.clone(), set.label())));
+            self.refresh_list();
+        }
     }
 
     fn refresh_list(&mut self) {
@@ -297,6 +247,7 @@ impl App {
                     CraftScreen::new(data, solution.clone(), path.with_extension("craft.json"));
                 self.open = Some(Open {
                     path,
+                    base: solution.header.problem.base.clone(),
                     solution,
                     craft,
                     finish: Default::default(),
@@ -363,6 +314,16 @@ impl App {
                     .collect();
                     let status = match e.status {
                         Status::Current => None,
+                        Status::OtherPrices
+                            if PriceSet::league_of(&h.price_label)
+                                .is_some_and(|l| l != self.market.set.league) =>
+                        {
+                            Some((
+                                "other league",
+                                style::MUTED,
+                                "Solved with the prices of another league. Solve it again to use those of this one.",
+                            ))
+                        }
                         Status::OtherPrices => Some((
                             "older prices",
                             style::MUTED,
@@ -451,12 +412,8 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        if self.market.poll()
-            && let Ok(d) = &self.data
-        {
-            let set = &self.market.set;
-            self.data = Ok(Arc::new(d.with_prices(set.prices.clone(), set.label())));
-            self.refresh_list();
+        if self.market.poll() {
+            self.use_prices();
         }
         let data = match &self.data {
             Ok(d) => d.clone(),
@@ -521,6 +478,10 @@ impl eframe::App for App {
                     fractured,
                     &mut o.finish,
                     &data,
+                    &Trade {
+                        league: &self.market.set.league,
+                        base: o.base.as_ref(),
+                    },
                 );
                 if let (Some(s), Ok(c)) = (start, &mut o.craft) {
                     c.start_with(s.item, s.unwanted);
@@ -554,10 +515,18 @@ impl eframe::App for App {
                         if let Some(path) = self.cache.find(&p, &data) {
                             self.load(&data, path, Tab::Overview);
                             // Keep the chosen base: equal ones share a solution.
+                            if let Some(o) = &mut self.open {
+                                o.base = p.base.clone();
+                            }
                             self.target.problem = p;
                         }
                     }
-                    Some(Request::Prices) => self.market.start(&ctx),
+                    Some(Request::Prices) => self.market.refresh(&ctx),
+                    Some(Request::League(league)) => {
+                        if self.market.choose(league, &ctx) {
+                            self.use_prices();
+                        }
+                    }
                     None => {}
                 }
             }

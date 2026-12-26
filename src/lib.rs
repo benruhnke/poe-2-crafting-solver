@@ -8,6 +8,7 @@
 //! * `problem` – general setup: from a target item and allowed methods to a solved model.
 //! * `solution` – solved problems as compact files (cache), with the overview numbers.
 //! * `craft` – a concrete item that follows a solution step by step.
+//! * `trade` – links to searches on the trade site.
 
 pub mod craft;
 pub mod data;
@@ -20,6 +21,7 @@ pub mod prices;
 pub mod problem;
 pub mod solution;
 pub mod solve;
+pub mod trade;
 
 #[cfg(test)]
 mod tests {
