@@ -13,7 +13,7 @@
 use super::coe::Export;
 use poe_calc::problem::fingerprint;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::path::Path;
 
@@ -126,9 +126,8 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
                 .into());
             };
             let mut warnings = Vec::new();
-            let text = export
-                .mods_tsv(id, &mut warnings)
-                .map_err(|e| format!("{}: {e}", class.name))?;
+            let text =
+                all_mods(export, id, &mut warnings).map_err(|e| format!("{}: {e}", class.name))?;
             let more = extra_mods(&extra, class.name)?;
             let text = without_replaced(&text, &more);
             // A tier the export lacks may be among the extra rows.
@@ -165,7 +164,7 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
             params![fingerprint(&hashed) as i64, class.name],
         )?;
         if let (Some(export), Some(id)) = (&export, class.coe) {
-            base_items(&tx, class.name, export, id)
+            base_items(&tx, class, export, id)
                 .map_err(|e| format!("base items of {}: {e}", class.name))?;
         }
     }
@@ -235,7 +234,8 @@ pub fn create_schema(conn: &Connection) -> rusqlite::Result<()> {
 /// A line of `item_classes.tsv`.
 struct ItemClass<'a> {
     name: &'a str,
-    /// `id_base` in the export of Craft of Exile.
+    /// `id_base` in the export of Craft of Exile. Several with a `+` in between if the export doesn't
+    /// have the class, but it has the modifiers of all of these: a Diamond.
     coe: Option<&'a str>,
     label: &'a str,
     category: &'a str,
@@ -288,12 +288,32 @@ impl<'a> ItemClass<'a> {
     }
 }
 
+/// The modifiers of a class in the export. Those that several of its `ids` have count once.
+fn all_mods(
+    export: &Export,
+    ids: &str,
+    warnings: &mut Vec<String>,
+) -> Result<String, Box<dyn Error>> {
+    let mut seen = HashSet::new();
+    let mut out = String::new();
+    for id in ids.split('+') {
+        for line in export.mods_tsv(id, warnings)?.lines() {
+            if !ids.contains('+') || seen.insert(line.to_string()) {
+                out += line;
+                out.push('\n');
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn base_items(
     tx: &Transaction,
-    class: &str,
+    item_class: &ItemClass,
     export: &Export,
     id: &str,
 ) -> Result<(), Box<dyn Error>> {
+    let class = item_class.name;
     let known_weights: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM mods WHERE class = ?1 AND section = 'normal' AND weight_known)",
         [class],
@@ -306,7 +326,19 @@ fn base_items(
     )?;
     // Jewels have room for one prefix and one suffix less. The export has this elsewhere.
     let less = u32::from(jewel);
-    for (i, b) in export.bases(id, known_weights)?.iter().enumerate() {
+    // A class that is not in the export has one base with its name, otherwise like the others.
+    let bases = match id.split_once('+') {
+        Some((first, _)) => {
+            let mut bases = export.bases(first, known_weights)?;
+            bases.truncate(1);
+            bases
+                .iter_mut()
+                .for_each(|b| b.name = item_class.label.into());
+            bases
+        }
+        None => export.bases(id, known_weights)?,
+    };
+    for (i, b) in bases.iter().enumerate() {
         tx.execute(
             "INSERT INTO base_item SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 FROM item_class WHERE name = ?1",
             params![

@@ -2,10 +2,11 @@
 
 use poe_calc::data::{Side, Source};
 use poe_calc::moddata::repo_db;
-use poe_calc::model::Op;
+use poe_calc::model::{Op, Rarity};
 use poe_calc::prices::PriceSet;
 use poe_calc::problem::*;
 use poe_calc::solve::Control;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 fn data() -> GameData {
@@ -172,5 +173,71 @@ fn fast_is_close() {
         p.detail = Detail::Fine;
         let fine = cost(&p);
         assert!((fast / fine - 1.0).abs() < 0.02, "{fast} {fine}");
+    }
+}
+
+/// A Diamond has the mods of the other three. Those that several of them have count once.
+#[test]
+fn diamond() {
+    let d = data();
+    let names = |id: &str| -> BTreeSet<String> {
+        let groups = &d.class(id).unwrap().pool.groups;
+        assert!(groups.iter().all(|g| match g.source {
+            Source::Normal => g.tiers[0].weight == 100.0,
+            _ => true,
+        }));
+        let normal = |s| matches!(s, Source::Normal | Source::Desecration(_));
+        let groups = groups.iter().filter(|g| normal(g.source));
+        // A family can have several mods, then the name contains the text.
+        let name = |g: &poe_calc::data::Group| format!("{:?} {:?} {}", g.side, g.source, g.name);
+        groups.map(name).collect()
+    };
+    let diamond = names("diamond");
+    assert_eq!(diamond.len(), 158 + 30);
+    let sum: usize = ["ruby", "emerald", "sapphire"]
+        .iter()
+        .map(|id| names(id).len())
+        .sum();
+    assert_eq!(sum, 189 + 90);
+    let class = d.class("diamond").unwrap();
+    assert_eq!(class.essences.len(), 5);
+    assert_eq!(class.bases.len(), 1);
+    assert_eq!(class.bases[0].name, "Diamond");
+    // The bigger pool makes the same target harder.
+    let target = [(1, SHIELD), (1, CRIT), (1, CAST)];
+    let of = |class| cost(&jewel(class, false, &target));
+    let (sapphire, diamond) = (of("sapphire"), of("diamond"));
+    println!("Sapphire {sapphire:.1}, Diamond {diamond:.1}");
+    assert!(diamond > 2.0 * sapphire);
+}
+
+/// Jewels are never Normal: every craft starts with a bought Magic one with 1 mod.
+#[test]
+fn starts_as_magic() {
+    let d = data();
+    for base_price in [1.0, 100.0] {
+        let mut p = jewel("sapphire", false, &[(1, SHIELD), (1, CRIT)]);
+        p.base_price = base_price;
+        let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
+        let start = &s.mdp.choices[s.mdp.start];
+        assert_eq!(start.len(), 1 + 1); // and the pointless Restart
+        let first = &start[s.policy[s.mdp.start]];
+        assert_eq!(s.recipes[first.action].action.name, BUY_MAGIC);
+        for &n in &s.mdp.next_state[first.start..first.end] {
+            let item = &s.mdp.states[n as usize];
+            assert_eq!(item.rarity, Rarity::Magic);
+            assert_eq!(s.model.total_mods(item), 1);
+        }
+        let o = poe_calc::solution::Solution::new(&s, &d, 0.0).unwrap();
+        let o = o.header.overview;
+        assert!((o.expected - s.cost() - base_price).abs() < 1e-6);
+        let of = |name| o.shopping.iter().find(|p| p.item == name).map(|p| p.count);
+        assert_eq!(of(BASE_ITEM), None);
+        assert_eq!(of("Orb of Transmutation"), None);
+        println!(
+            "{base_price} Ex: {:.1} Ex, {:.2} jewels",
+            o.expected,
+            of(MAGIC_BASE_ITEM).unwrap()
+        );
     }
 }

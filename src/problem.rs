@@ -759,10 +759,10 @@ impl Problem {
         } else {
             String::new()
         };
-        let rare = if self.rare_only(class)? {
-            "Rare base\n"
-        } else {
-            ""
+        let start = match self.start_rarity(class)? {
+            Rarity::Normal => "",
+            Rarity::Magic => "Magic base\n",
+            Rarity::Rare => "Rare base\n",
         };
         // Solutions from before this limit was known are out of date.
         let limit =
@@ -815,7 +815,7 @@ impl Problem {
         problem.base = None;
         let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
         Ok(format!(
-            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{rare}{limit}{fractured}{bloodmarks}{runes}{}",
+            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{start}{limit}{fractured}{bloodmarks}{runes}{}",
             class.fingerprint,
             prices.join("\n")
         ))
@@ -1405,10 +1405,17 @@ impl Problem {
         Ok(base.map_or(class.normal_affixes(), BaseItem::max_affixes))
     }
 
-    /// Can the base only be bought as a Rare item? The solver assumes that it then has 4 random
-    /// mods, like after an Orb of Alchemy.
-    pub fn rare_only(&self, class: &ItemClass) -> Result<bool, String> {
-        Ok(self.base_item(class)?.is_some_and(|b| b.rare_only))
+    /// How the base is found at best. Some can only be bought as a Rare item. The solver assumes that
+    /// it then has 4 random mods, like after an Orb of Alchemy. Jewels are never Normal: a Magic one
+    /// is assumed to have 1 random mod, like after an Orb of Transmutation.
+    pub fn start_rarity(&self, class: &ItemClass) -> Result<Rarity, String> {
+        Ok(if self.base_item(class)?.is_some_and(|b| b.rare_only) {
+            Rarity::Rare
+        } else if class.is_jewel() {
+            Rarity::Magic
+        } else {
+            Rarity::Normal
+        })
     }
 
     /// The base item; `None` for any ordinary one.
@@ -1719,7 +1726,7 @@ impl Problem {
 
     pub fn recipes_with(&self, data: &GameData, tuning: &Tuning) -> Result<Vec<Recipe>, String> {
         let class = data.class(&self.class)?;
-        let rare_only = self.rare_only(class)?;
+        let start = self.start_rarity(class)?;
         let mut r = Recipes {
             prices: &data.prices,
             list: Vec::new(),
@@ -1747,12 +1754,14 @@ impl Problem {
             if class.is_jewel() && r_lvl > 0 {
                 continue; // usable, but no better: all of its mods have level 1
             }
-            if !rare_only {
+            if start == Rarity::Normal {
                 r.add(
                     format!("{pre}Transmute"),
                     Op::Transmute(f(t_lvl)),
                     s(&format!("{pre}Orb of Transmutation")),
                 )?;
+            }
+            if start != Rarity::Rare {
                 r.add(
                     format!("{pre}Augment"),
                     Op::Augment(f(t_lvl)),
@@ -1811,8 +1820,12 @@ impl Problem {
                 )?;
             }
         }
-        if rare_only {
-            // The Normal state stands for the next item, which a Restart has already paid for.
+        // Without a Normal base, the Normal state stands for the next item, which a Restart has
+        // already paid for.
+        if start == Rarity::Magic {
+            r.add(BUY_MAGIC.into(), Op::Transmute(LevelFilter::NONE), vec![])?;
+        }
+        if start == Rarity::Rare {
             r.add(BUY_RARE.into(), Op::Alchemy, vec![])?;
         } else {
             r.add("Alchemy".into(), Op::Alchemy, s("Orb of Alchemy"))?;
@@ -1824,7 +1837,7 @@ impl Problem {
                 cost: self.base_price,
             },
             items: vec![Consumed {
-                item: if rare_only { RARE_BASE_ITEM } else { BASE_ITEM }.into(),
+                item: base_item(start).into(),
                 count: 1,
                 price: self.base_price,
             }],
@@ -2050,7 +2063,7 @@ impl Problem {
         let class = data.class(&self.class)?;
         let mut out = Vec::new();
         let two_needed = self.methods.rune && !self.can_exist(class, 1, 1, 1)?;
-        let rare_only = self.rare_only(class)?;
+        let rare_only = self.start_rarity(class)? == Rarity::Rare;
         let lines = self.with_equivalents(class)?;
         for w in lines.iter().flat_map(|l| &l.mods) {
             let group = class.pool.group_index(&w.family)?;
@@ -2180,8 +2193,11 @@ fn lowest_good_level(pool: &ModPool, t: &TargetMod) -> u32 {
 pub const BASE_ITEM: &str = "Normal base";
 /// The same for a base that is only found as a Rare item.
 pub const RARE_BASE_ITEM: &str = "Rare base";
+/// The same for jewels, which are never Normal.
+pub const MAGIC_BASE_ITEM: &str = "Magic base";
 /// The first action with such a base: see which mods it has.
 pub const BUY_RARE: &str = "Buy a Rare base";
+pub const BUY_MAGIC: &str = "Buy a Magic base";
 pub const LOCK: &str = "Hinekora's Lock";
 /// Changes only the values of the mods, so it takes the foresight away at no other loss.
 pub const CLEAR_FORESIGHT: &str = "Divine Orb";
@@ -2199,9 +2215,26 @@ pub struct Recipe {
     pub items: Vec<Consumed>,
 }
 
-/// Do these recipes start from a base that is only found as a Rare item?
-pub fn start_rare(recipes: &[Recipe]) -> bool {
-    recipes.iter().any(|r| r.action.name == BUY_RARE)
+/// Name of a base that is found with this rarity in `Consumed::item`.
+pub fn base_item(start: Rarity) -> &'static str {
+    match start {
+        Rarity::Normal => BASE_ITEM,
+        Rarity::Magic => MAGIC_BASE_ITEM,
+        Rarity::Rare => RARE_BASE_ITEM,
+    }
+}
+
+/// The rarity of the base that a plan with these actions starts from.
+pub fn start_rarity<'a>(actions: impl IntoIterator<Item = &'a str>) -> Rarity {
+    let mut start = Rarity::Normal;
+    for name in actions {
+        match name {
+            BUY_MAGIC => start = Rarity::Magic,
+            BUY_RARE => start = Rarity::Rare,
+            _ => {}
+        }
+    }
+    start
 }
 
 impl Recipe {

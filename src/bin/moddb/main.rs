@@ -587,7 +587,7 @@ mod tests {
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let db = ModData::open(&path).unwrap();
         let classes = db.solver_classes().unwrap();
-        assert_eq!(classes.len(), 64);
+        assert_eq!(classes.len(), 65);
         let mut categories: Vec<&str> = classes.iter().map(|c| c.category.as_str()).collect();
         categories.dedup();
         let count = categories.len();
@@ -610,7 +610,7 @@ mod tests {
             assert!(names.windows(2).all(|w| w[0] != w[1]), "{id}");
         }
         let all = query(&conn, "SELECT name FROM item_class", &[]).unwrap();
-        assert_eq!(all.rows.len(), 80);
+        assert_eq!(all.rows.len(), 81);
         for class in all.rows.iter().flatten() {
             assert!(!db.rows(class).unwrap().is_empty());
             assert!(!db.bases(class).unwrap().is_empty());

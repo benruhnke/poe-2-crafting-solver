@@ -6,7 +6,8 @@ use crate::icons;
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::{FracturedStart, Item, MagicStart};
-use poe_calc::problem::{BUY_RARE, GameData, LOCK, Recipe};
+use poe_calc::model::Rarity;
+use poe_calc::problem::{GameData, LOCK, Recipe, start_rarity};
 use poe_calc::solution::Header;
 
 /// An item from the tables, to start a craft with.
@@ -46,7 +47,7 @@ pub fn ui(
         if SHOW_EXAMPLE {
             example(ui, h);
         }
-        magic_starts(ui, starts, div, &mut start);
+        magic_starts(ui, h, starts, div, &mut start);
         fractured_starts(ui, h, fractured, &mut start);
         let shopping = |ui: &mut Ui| {
             style::card(ui, |ui| {
@@ -162,8 +163,23 @@ fn example(ui: &mut Ui, h: &Header) {
     });
 }
 
-/// Magic items to buy instead of a Normal base.
-fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64, start: &mut Option<Start>) {
+/// What a craft usually starts from.
+fn ordinary_base(h: &Header) -> &'static str {
+    match start_rarity(h.actions.iter().map(String::as_str)) {
+        Rarity::Normal => "a Normal base",
+        Rarity::Magic => "any Magic one",
+        Rarity::Rare => "any Rare one",
+    }
+}
+
+/// Magic items to buy instead of the usual base.
+fn magic_starts(
+    ui: &mut Ui,
+    h: &Header,
+    starts: &[MagicStart],
+    div: f64,
+    start: &mut Option<Start>,
+) {
     if !starts.iter().any(worth_buying) {
         return;
     }
@@ -171,7 +187,10 @@ fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64, start: &mut Option
         style::title_info(
             ui,
             "Magic items worth buying",
-            "Below these prices, starting from the bought Magic item is cheaper on average than starting from a Normal base.",
+            &format!(
+                "Below these prices, starting from the bought Magic item is cheaper on average than starting from {}.",
+                ordinary_base(h)
+            ),
         );
         let w = ui.available_width() - 390.0;
         egui::Grid::new("starts")
@@ -247,11 +266,7 @@ fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart], start: &
     // Nobody sells one for less than the cheapest usual price.
     let worth = |price: f64| price >= 1.0;
     style::card(ui, |ui| {
-        let base = if h.actions.iter().any(|a| a == BUY_RARE) {
-            "an ordinary Rare one"
-        } else {
-            "a Normal base"
-        };
+        let base = ordinary_base(h);
         style::title_info(
             ui,
             "Fractured items worth buying",

@@ -10,7 +10,7 @@ use crate::model::{
     ALDUR_RUNE, Abyss, Action, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op, POOL_RUNE,
     Rarity, SUFFIX_RUNE, State, TWO_CRAFTED,
 };
-use crate::problem::{ItemClass, Line, Recipe, group_label, start_rare};
+use crate::problem::{ItemClass, Line, Recipe, group_label, start_rarity};
 use crate::solution::Solution;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -559,12 +559,12 @@ impl Bench {
     }
 
     /// Every Magic item with only wanted mods, as many as it has room for, and the price below which buying it
-    /// beats starting from a Normal base. Most valuable first.
+    /// beats starting from the usual base. Most valuable first.
     ///
     /// That price is the cost of starting over minus the cost to finish the Magic item. It is
     /// exact: at this price both starts cost the same, so having the offer changes no other choice.
     pub fn magic_starts(&self) -> Vec<MagicStart> {
-        if self.starts_rare() {
+        if self.start_rarity() == ItemRarity::Rare {
             return Vec::new();
         }
         let m = &self.model;
@@ -729,9 +729,13 @@ impl Bench {
         (price.max(0.0), a.exact)
     }
 
-    /// Is the base only found as a Rare item? Then a Normal item stands for the next one to buy.
-    pub fn starts_rare(&self) -> bool {
-        start_rare(&self.recipes)
+    /// How the base is found. If it is never Normal, a Normal item stands for the next one to buy.
+    pub fn start_rarity(&self) -> ItemRarity {
+        match start_rarity(self.recipes.iter().map(|r| r.action.name.as_str())) {
+            Rarity::Normal => ItemRarity::Normal,
+            Rarity::Magic => ItemRarity::Magic,
+            Rarity::Rare => ItemRarity::Rare,
+        }
     }
 
     pub fn is_restart(&self, action: usize) -> bool {
@@ -1017,11 +1021,17 @@ impl Bench {
             }
             Op::Flux { conversions, .. } => {
                 let changed = &mut cur.mods[ans.picked[0]];
-                if let Kind::Regular { group, tier } = &mut changed.kind {
-                    let c = conversions.iter().find(|c| c.from == *group);
-                    let c = c.expect("only these can be picked");
-                    (*group, *tier) = (c.to, c.tiers[*tier]);
-                }
+                let from = match changed.kind {
+                    Kind::Regular { group, tier } => Some((group, tier)),
+                    kind => self.group(kind).map(|group| (group, 0)),
+                };
+                let (group, tier) = from.expect("only these can be picked");
+                let c = conversions.iter().find(|c| c.from == group);
+                let c = c.expect("only these can be picked");
+                changed.kind = Kind::Regular {
+                    group: c.to,
+                    tier: c.tiers[tier],
+                };
                 return Step::Done(cur);
             }
             Op::Fracture => {

@@ -575,6 +575,7 @@ impl Oracle {
         let needs = match op {
             Op::Transmute(_) => it.rarity == Rarity::Normal,
             Op::Augment(_) | Op::Regal(_) | Op::Essence { .. } => it.rarity == Rarity::Magic,
+            Op::Alchemy if self.jewel => it.rarity == Rarity::Magic,
             Op::Alchemy => it.rarity != Rarity::Rare,
             Op::Reforge { .. } | Op::Flux { .. } => it.rarity != Rarity::Normal,
             Op::PoolRune | Op::SuffixRune => true,

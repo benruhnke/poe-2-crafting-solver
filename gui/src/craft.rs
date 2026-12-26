@@ -291,7 +291,8 @@ impl CraftScreen {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(
-                    if item.rarity == ItemRarity::Normal && self.bench.starts_rare() {
+                    if item.rarity == ItemRarity::Normal
+                        && self.bench.start_rarity() != ItemRarity::Normal {
                         format!("Next {base}")
                     } else {
                         format!("{:?} {base}", item.rarity)
@@ -315,9 +316,9 @@ impl CraftScreen {
                         .clicked()
                 {
                     self.editing = Some(item.clone());
-                    if self.bench.starts_rare() {
+                    if item.rarity == ItemRarity::Normal {
                         self.editing = Some(Item {
-                            rarity: ItemRarity::Rare,
+                            rarity: self.bench.start_rarity(),
                             ..item.clone()
                         });
                     }
@@ -800,7 +801,7 @@ impl CraftScreen {
     fn history(&mut self, ui: &mut Ui) {
         let h = &self.session.history;
         style::title(ui, "This craft");
-        // Actions assume a Normal base at hand, so add the first one.
+        // Actions assume a base at hand, so add the first one.
         let first = if h.is_empty() {
             0.0
         } else {
@@ -884,7 +885,7 @@ impl CraftScreen {
         style::title(ui, title);
         ui.horizontal(|ui| {
             let all = [ItemRarity::Normal, ItemRarity::Magic, ItemRarity::Rare];
-            let first = if self.bench.starts_rare() { 2 } else { 0 };
+            let first = self.bench.start_rarity() as usize;
             for &r in &all[first..] {
                 ui.selectable_value(&mut item.rarity, r, format!("{r:?}"));
             }
@@ -950,7 +951,7 @@ impl CraftScreen {
             if style::main_button(ui, confirm, problem.is_none()).clicked() {
                 let before = std::mem::replace(&mut self.session.item, item.clone());
                 let (action, cost) = if self.paid > 0.0 {
-                    // It replaces an unused Normal base, which is already counted.
+                    // It replaces an unused base, which is already counted.
                     let unused = before == Item::base();
                     let base = self.bench.solution.header.problem.base_price;
                     (
