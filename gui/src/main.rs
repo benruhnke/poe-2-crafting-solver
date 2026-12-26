@@ -6,6 +6,7 @@
 
 mod craft;
 mod finish;
+mod icons;
 mod overview;
 mod style;
 mod target;
@@ -164,6 +165,8 @@ struct WantedMod {
     side: Side,
     /// E.g. "T3+"; empty for mods that have no tiers.
     tier: String,
+    /// What gives a mod that has no tiers.
+    item: Option<String>,
     name: String,
 }
 
@@ -173,7 +176,8 @@ fn wanted_mods(data: &GameData, p: &Problem) -> Vec<(usize, Vec<WantedMod>)> {
         return Vec::new();
     };
     let wanted = |w: &Wanted| {
-        let g = class.pool.groups.iter().find(|g| g.name == w.family)?;
+        let gi = class.pool.groups.iter().position(|g| g.name == w.family)?;
+        let g = &class.pool.groups[gi];
         let tier = if g.source == Source::Normal && !class.is_jewel() {
             let first = g.tiers.iter().position(|t| t.level >= w.min_level)?;
             let n = g.tiers.len() - first;
@@ -184,6 +188,7 @@ fn wanted_mods(data: &GameData, p: &Problem) -> Vec<(usize, Vec<WantedMod>)> {
         Some(WantedMod {
             side: g.side,
             tier,
+            item: icons::mod_item(class, gi).map(str::to_string),
             name: group_label(g),
         })
     };
@@ -208,6 +213,9 @@ fn base_name(class: &ItemClass, p: &Problem) -> String {
 impl App {
     fn new(ctx: &egui::Context) -> App {
         let dir = project_dir();
+        if let Some(d) = &dir {
+            icons::setup(ctx, &d.join("data/assets"));
+        }
         let cache_dir = dir.clone().unwrap_or_default().join("cache");
         let mut market = Market::new(cache_dir.join("prices.json"));
         let data = dir
@@ -371,14 +379,20 @@ impl App {
                             ui.label(RichText::new(base).strong());
                             let right = egui::Layout::right_to_left(egui::Align::Center);
                             ui.with_layout(right, |ui| {
-                                let cost = style::money(h.overview.expected, h.divine);
-                                ui.label(RichText::new(cost).strong().color(style::GOLD));
+                                icons::price(ui, "", h.overview.expected, h.divine, |t| {
+                                    t.strong().color(style::GOLD)
+                                });
                             });
                         });
-                        for (count, mods) in wanted_mods(data, &h.problem) {
+                        let wanted = wanted_mods(data, &h.problem);
+                        // Most jewels have nothing to show in front of the mods.
+                        let mut all = wanted.iter().flat_map(|l| &l.1);
+                        let front = all.any(|m| !m.tier.is_empty() || m.item.is_some());
+                        for (count, mods) in wanted {
                             let rows = |ui: &mut Ui| {
                                 for m in &mods {
-                                    style::mod_row(ui, m.side, &m.tier, &m.name);
+                                    let tier = front.then_some(m.tier.as_str());
+                                    style::mod_row(ui, m.side, tier, m.item.as_deref(), &m.name);
                                 }
                             };
                             if mods.len() > 1 {
@@ -496,11 +510,13 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| match (self.tab, &mut self.open) {
             (Tab::Overview, Some(o)) => {
                 let craft = o.craft.as_ref().ok();
+                let recipes = craft.map_or(&[][..], |c| c.recipes());
                 let starts = craft.map_or(&[][..], |c| &c.starts);
                 let fractured = craft.map_or(&[][..], |c| &c.fractured);
                 overview::ui(
                     ui,
                     &o.solution.header,
+                    recipes,
                     starts,
                     fractured,
                     &mut o.finish,

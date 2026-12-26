@@ -9,6 +9,7 @@ cargo run --release -p poe_gui
 Everything the app needs is in this repository:
 
 - `data/mods.sqlite`: the modifier database. Generated, never edit it by hand.
+- `data/assets/`: pictures of the currencies, named after them. `data/load_assets.py` downloads them from poe.ninja. Without the folder, the app shows text only.
 - `data/prices/`: fixed price lists. The tests and the samples (`--bin crossbow`, `--bin boots_str`) use them, and the app until its first download.
 - `cache/` (not in git): solutions, craft progress and the downloaded prices (`prices.json`).
 

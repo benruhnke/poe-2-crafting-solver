@@ -2,15 +2,17 @@
 
 use crate::craft::worth_buying;
 use crate::finish::FinishCard;
+use crate::icons;
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::{FracturedStart, MagicStart};
-use poe_calc::problem::{BUY_RARE, GameData};
+use poe_calc::problem::{BUY_RARE, GameData, LOCK, Recipe};
 use poe_calc::solution::Header;
 
 pub fn ui(
     ui: &mut Ui,
     h: &Header,
+    recipes: &[Recipe],
     starts: &[MagicStart],
     fractured: &[FracturedStart],
     finish: &mut FinishCard,
@@ -28,8 +30,7 @@ pub fn ui(
             for (ui, (name, cost, note)) in cols.iter_mut().zip(cards) {
                 style::card(ui, |ui| {
                     muted(ui, name).on_hover_text(note);
-                    ui.label(RichText::new(money(cost, div)).size(25.0).strong())
-                        .on_hover_text(note);
+                    icons::price(ui, "", cost, div, |t| t.size(25.0).strong()).on_hover_text(note);
                 });
             }
         });
@@ -41,11 +42,14 @@ pub fn ui(
         ui.columns(2, |cols| {
             style::card(&mut cols[0], |ui| {
                 style::title_info(ui, "Shopping list", "Average per finished item");
-                egui::Grid::new("shopping").num_columns(3).striped(true).spacing([14.0, 5.0]).show(ui, |ui| {
+                egui::Grid::new("shopping").num_columns(4).min_col_width(22.0).striped(true).spacing([10.0, 4.0]).show(ui, |ui| {
                     for p in o.shopping.iter().filter(|p| p.count * p.price >= 0.002 * o.expected || p.count >= 1.0) {
                         ui.label(number(p.count));
+                        if icons::icon(ui, &p.item, icons::SMALL).is_none() {
+                            ui.label("");
+                        }
                         ui.label(&p.item);
-                        muted(ui, money(p.count * p.price, div));
+                        icons::price(ui, "", p.count * p.price, div, style::quiet);
                         ui.end_row();
                     }
                 });
@@ -70,17 +74,19 @@ pub fn ui(
                 let share = 100.0 * s.spend / o.expected;
                 let head = format!("{} of {total} wanted mods:  {} spent ({share:.0}%), {} items discarded", s.done, money(s.spend, div), number(s.discards));
                 egui::CollapsingHeader::new(RichText::new(head).strong()).id_salt(s.done).default_open(share >= 25.0).show(ui, |ui| {
-                    let w = ui.available_width() - 210.0;
-                    egui::Grid::new(("stage", s.done)).num_columns(4).striped(true).spacing([14.0, 5.0]).show(ui, |ui| {
-                        for t in ["Times", "Item", "Do this", "Spent"] {
+                    let w = ui.available_width() - 320.0;
+                    egui::Grid::new(("stage", s.done)).num_columns(5).striped(true).spacing([14.0, 5.0]).show(ui, |ui| {
+                        for t in ["Times", "Item", "", "Do this", "Spent"] {
                             muted(ui, t);
                         }
                         ui.end_row();
                         for x in s.situations.iter().take(12) {
                             ui.label(number(x.uses));
                             wrapped(ui, &x.item, 0.6 * w);
+                            let recipe = recipes.iter().find(|r| r.action.name == x.action);
+                            icons::items(ui, recipe.map_or(&[], |r| &r.items), icons::SMALL);
                             wrapped(ui, style::action_name(&x.action), 0.4 * w);
-                            muted(ui, money(x.spend, div));
+                            icons::price(ui, "", x.spend, div, style::quiet);
                             ui.end_row();
                         }
                     });
@@ -157,15 +163,13 @@ fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64) {
                 ui.end_row();
                 for s in starts.iter().filter(|s| worth_buying(s)) {
                     wrapped(ui, &s.mods.join(" and "), w);
-                    let price = |x: f64| {
-                        if x >= 0.1 {
-                            format!("below {}", money(x, div))
-                        } else {
-                            "not worth it".into()
-                        }
-                    };
-                    ui.label(price(s.price));
-                    ui.label(s.price_with_unwanted.map_or(String::new(), price));
+                    for x in [Some(s.price), s.price_with_unwanted] {
+                        match x {
+                            Some(x) if x >= 0.1 => icons::price(ui, "below ", x, div, |t| t),
+                            Some(_) => muted(ui, "not worth it"),
+                            None => ui.label(""),
+                        };
+                    }
                     ui.end_row();
                 }
             });
@@ -177,11 +181,14 @@ fn lock_value(ui: &mut Ui, h: &Header) {
     let Some(l) = &h.overview.lock else { return };
     let money = |x: f64| money(x, h.divine);
     style::card(ui, |ui| {
-        style::title_info(
-            ui,
-            "Is Hinekora's Lock worth it while crafting?",
-            &format!("Most useful for {} on: {}", l.action, l.item),
-        );
+        ui.horizontal(|ui| {
+            icons::icon(ui, LOCK, 28.0);
+            style::title_info(
+                ui,
+                "Is Hinekora's Lock worth it while crafting?",
+                &format!("Most useful for {} on: {}", l.action, l.item),
+            );
+        });
         // It can save at most what the whole item costs.
         if h.overview.expected <= l.price {
             ui.label(format!(
@@ -258,7 +265,7 @@ fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart]) {
                                 return;
                             }
                             let step = style::action_name(&h.actions[o.action]);
-                            ui.label(format!("below {}", money(o.price, h.divine)))
+                            icons::price(ui, "below ", o.price, h.divine, |t| t)
                                 .on_hover_text(format!("First step: {step}"));
                         });
                     }

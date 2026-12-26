@@ -1,5 +1,6 @@
 //! Colours, number formats and small widgets shared by the screens.
 
+use crate::icons;
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Ui};
 use poe_calc::data::Side;
 
@@ -75,8 +76,9 @@ pub fn info(ui: &mut Ui, tip: &str) {
     r.on_hover_text(tip);
 }
 
-/// One wanted mod in a list: its tier and name on a background that tells prefixes and suffixes apart.
-pub fn mod_row(ui: &mut Ui, side: Side, tier: &str, name: &str) {
+/// One wanted mod in a list: its tier, or the item it comes from, and its name on a background that tells prefixes and suffixes apart.
+/// Without a `tier`, there is no space for one either.
+pub fn mod_row(ui: &mut Ui, side: Side, tier: Option<&str>, item: Option<&str>, name: &str) {
     egui::Frame::new()
         .fill(if side == Side::Prefix { PREFIX } else { SUFFIX })
         .corner_radius(CornerRadius::same(3))
@@ -85,11 +87,16 @@ pub fn mod_row(ui: &mut Ui, side: Side, tier: &str, name: &str) {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                // Mods without tiers keep the space, so that all names line up.
-                ui.scope(|ui| {
-                    ui.set_width(31.0);
-                    ui.label(RichText::new(tier).size(13.0).strong().color(GOLD));
-                });
+                // An empty one keeps the space, so that all names line up.
+                if let Some(tier) = tier {
+                    ui.scope(|ui| {
+                        ui.set_width(31.0);
+                        if let Some(item) = item {
+                            icons::icon(ui, item, 18.0);
+                        }
+                        ui.label(RichText::new(tier).size(13.0).strong().color(GOLD));
+                    });
+                }
                 ui.add(egui::Label::new(RichText::new(name).size(13.0)).wrap());
             });
         });
@@ -162,13 +169,28 @@ pub fn main_button(ui: &mut Ui, text: &str, enabled: bool) -> egui::Response {
     ui.horizontal(|ui| ui.add_enabled(enabled, b)).inner
 }
 
-/// Exalted below one Divine, Divine above.
-pub fn money(ex: f64, divine: f64) -> String {
+/// Exalted below one Divine, Divine above: the number and the currency.
+pub fn amount(ex: f64, divine: f64) -> (String, &'static str) {
     if ex.abs() >= divine {
-        format!("{} Div", number(ex / divine))
+        (number(ex / divine), "Divine Orb")
     } else {
-        format!("{} Ex", number(ex))
+        (number(ex), "Exalted Orb")
     }
+}
+
+/// The same as a text.
+pub fn money(ex: f64, divine: f64) -> String {
+    let (number, currency) = amount(ex, divine);
+    let short = if currency == "Divine Orb" {
+        "Div"
+    } else {
+        "Ex"
+    };
+    format!("{number} {short}")
+}
+
+pub fn quiet(text: RichText) -> RichText {
+    text.color(MUTED)
 }
 
 pub fn number(x: f64) -> String {

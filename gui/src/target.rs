@@ -1,14 +1,15 @@
 //! Target screen: describe the item, choose the methods, start the solver.
 
 use crate::Market;
+use crate::icons::{self, labelled};
 use crate::style::{self, money, muted, number};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::side_name;
 use poe_calc::data::{Group, Side, Source};
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
-    Detail, FLUXES, GameData, ItemClass, Line, Methods, NORMAL_QUALITY, Problem, SUFFIX_RUNE_ITEM,
-    Wanted, group_label, is_mixed_family, sockets, takes_catalysts,
+    Detail, FLUXES, GameData, ItemClass, LOCK, Line, Methods, NORMAL_QUALITY, Problem,
+    SUFFIX_RUNE_ITEM, Wanted, group_label, is_mixed_family, sockets, takes_catalysts,
 };
 use poe_calc::solution::Cache;
 use poe_calc::solve::Progress;
@@ -377,6 +378,7 @@ impl TargetScreen {
         let resistances = class.is_some_and(|c| c.pool.group_index(FLUXES[0].1).is_ok());
         let weapon = class.is_some_and(|c| c.category.ends_with("Weapons"));
         let sockets = class.map_or(0, |c| sockets(&c.category, &c.id));
+        let material = class.and_then(|c| c.forgemarks.last()).map(String::as_str);
         let jewel = class.is_some_and(ItemClass::is_jewel);
         let m = &mut self.problem.methods;
         egui::Grid::new("methods")
@@ -385,13 +387,15 @@ impl TargetScreen {
             .show(ui, |ui| {
                 muted(ui, "Expensive currencies");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut m.fracturing, "Fracturing Orb").on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
-                    ui.checkbox(&mut m.lock, "Hinekora's Lock").on_hover_text("Rarely worth its price. The Overview shows up to which price it would help, even if it is not allowed here.");
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.checkbox(&mut m.fracturing, labelled(ui, Some("Fracturing Orb"), "Fracturing Orb")).on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
+                    ui.checkbox(&mut m.lock, labelled(ui, Some(LOCK), LOCK)).on_hover_text("Rarely worth its price. The Overview shows up to which price it would help, even if it is not allowed here.");
                 });
                 ui.end_row();
                 muted(ui, "Temporary mechanics");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut m.forgemarks, "Forgemarks").on_hover_text(if jewel {
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.checkbox(&mut m.forgemarks, labelled(ui, material, "Forgemarks")).on_hover_text(if jewel {
                         "Mark mods with Raw Bloodstone and reforge. Slower to solve."
                     } else {
                         "Mark mods and reforge. Slower to solve. Crimson Iron, Scarlet Hide and Vermilion Gold only work up to item level 64, so better bases need the Greater or Perfect material."
@@ -403,25 +407,27 @@ impl TargetScreen {
                     (m.rune, m.aldur, m.extra_suffix) = (false, false, false);
                 } else {
                     muted(ui, "Special runes");
-                ui.horizontal(|ui| {
-                    if weapon {
-                        ui.checkbox(&mut m.aldur, "Runes of Aldur").on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
-                    }
-                    if sockets > 0 {
-                        ui.checkbox(&mut m.extra_suffix, SUFFIX_RUNE_ITEM).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
-                    }
-                    ui.checkbox(&mut m.rune, "Astrid's Creativity").on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
-                });
-                ui.end_row();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 18.0;
+                        if weapon {
+                            ui.checkbox(&mut m.aldur, labelled(ui, Some("Breath of Aldur"), "Runes of Aldur")).on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
+                        }
+                        if sockets > 0 {
+                            ui.checkbox(&mut m.extra_suffix, labelled(ui, Some(SUFFIX_RUNE_ITEM), SUFFIX_RUNE_ITEM)).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
+                        }
+                        ui.checkbox(&mut m.rune, labelled(ui, Some("Astrid's Creativity"), "Astrid's Creativity")).on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
+                    });
+                    ui.end_row();
                 }
                 if jewellery || resistances {
                     muted(ui, "Other");
                     ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 18.0;
                         if jewellery {
-                            ui.checkbox(&mut m.catalysts, "Catalysts").on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
+                            ui.checkbox(&mut m.catalysts, labelled(ui, Some("Flesh Catalyst"), "Catalysts")).on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
                         }
                         if resistances {
-                            ui.checkbox(&mut m.fluxes, "Fluxes").on_hover_text("Turn a random elemental resistance into a wanted one, or into chaos resistance. Slower to solve.");
+                            ui.checkbox(&mut m.fluxes, labelled(ui, Some("Blazing Flux"), "Fluxes")).on_hover_text("Turn a random elemental resistance into a wanted one, or into chaos resistance. Slower to solve.");
                         }
                     });
                     ui.end_row();
@@ -744,7 +750,10 @@ fn mod_picker(
                     section = Some(g.source);
                     heading(ui, &source_text(class, g.source));
                 }
-                let r = ui.selectable_label(g.name == w.family, group_label(g));
+                let r = {
+                    let text = labelled(ui, icons::mod_item(class, gi), group_label(g));
+                    ui.selectable_label(g.name == w.family, text)
+                };
                 let r = match (class.only_essence(gi), vial_names(class, gi)) {
                     (Some(e), _) => r.on_hover_text(&e.currency),
                     (_, vials) if !vials.is_empty() => r.on_hover_text(vials),
@@ -789,6 +798,9 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
                 (_, vials) if !vials.is_empty() => vials,
                 _ => source_text(class, g.source),
             };
+            if let Some(item) = icons::mod_item(class, gi) {
+                icons::icon(ui, item, icons::SMALL);
+            }
             muted(ui, from).on_hover_text(&g.tiers[0].stat);
             if class.is_jewel() {
                 return;
