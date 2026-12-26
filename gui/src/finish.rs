@@ -151,7 +151,7 @@ impl FinishCard {
             muted(
                 ui,
                 format!(
-                    "Both with the item itself. A Lock costs {} now.",
+                    "Both with the item itself. A Lock costs {} now. A preview that shows nothing useful gets cleared with a Divine Orb, which also rerolls the values.",
                     money(lock, divine)
                 ),
             );

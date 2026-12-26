@@ -473,8 +473,17 @@ impl eframe::App for App {
             .show(ui, |ui| self.solved_list(ui, &data));
         egui::CentralPanel::default().show(ui, |ui| match (self.tab, &mut self.open) {
             (Tab::Overview, Some(o)) => {
-                let starts = o.craft.as_ref().map_or(&[][..], |c| &c.starts);
-                overview::ui(ui, &o.solution.header, starts, &mut o.finish, &data)
+                let craft = o.craft.as_ref().ok();
+                let starts = craft.map_or(&[][..], |c| &c.starts);
+                let fractured = craft.map_or(&[][..], |c| &c.fractured);
+                overview::ui(
+                    ui,
+                    &o.solution.header,
+                    starts,
+                    fractured,
+                    &mut o.finish,
+                    &data,
+                )
             }
             (Tab::Craft, Some(o)) => match &mut o.craft {
                 Ok(c) => c.ui(ui),
