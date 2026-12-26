@@ -18,6 +18,8 @@ Everything the app needs is in this repository:
 
 The app gets the prices and the list of leagues from [poe.ninja](https://poe.ninja/docs/api). It uses the current challenge league until you choose another one next to the prices. Leagues with too little trade can't be chosen, because most prices are missing there. At the start it asks on its own if there was no download within the last day, and otherwise only with "Get new prices", at most once an hour. If that fails, it keeps the prices it has.
 
+The price of a base is a fixed one, unless you turn on "The price rises" below it. Then the solver also needs the number of bases on the market and the price of the 50th cheapest. It assumes the same percentage more for each base up to the 50th and the same amount more after it, and it plans differently for every number of bases already used (`src/rising.rs`). Craft along counts the bases you use.
+
 A solution keeps the prices it was solved with. After a price change it can still be opened and used to craft along; the list says that it was solved with other prices.
 
 poe.ninja asks clients to name a contact. If you set the environment variable `POE_NINJA_CONTACT`, it is sent with each request. Otherwise none is.

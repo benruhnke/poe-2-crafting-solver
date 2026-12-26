@@ -9,6 +9,8 @@ use crate::lock::Foresight;
 use crate::model::{Fractured, GOOD, Model, Op, Rarity, State};
 use crate::prices::PriceSet;
 use crate::problem::{CLEAR_FORESIGHT, GameData, LOCK, Problem, Solved, base_item, start_rarity};
+use crate::rising::{Chain, Need, StartLine};
+use crate::solve::Policy;
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -94,6 +96,9 @@ pub struct Step {
 /// First part of a solution file, readable without the rest.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Header {
+    /// With a rising base price: the plans, seen from a new base.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plans: Vec<StartLine>,
     /// See `Problem::key`.
     pub key: String,
     pub problem: Problem,
@@ -110,14 +115,31 @@ pub struct Header {
     pub overview: Overview,
 }
 
+#[derive(Clone)]
 pub struct Solution {
-    pub header: Header,
+    pub header: Arc<Header>,
+    table: Arc<Table>,
+    /// With a rising base price: the costs by the number of bases bought, and that number.
+    chain: Option<(Arc<Chain>, usize)>,
+}
+
+struct Table {
     /// Bytes per packed state.
     width: usize,
     /// Packed states, sorted.
     keys: Vec<u8>,
+    /// With a rising base price, for the first base.
     costs: Vec<f32>,
     /// Index into `Header::actions`; `DONE` for finished items.
+    best: Vec<u16>,
+    /// One for each of `Header::plans`.
+    plans: Vec<PlanTable>,
+}
+
+/// See the module `rising`.
+struct PlanTable {
+    x: Vec<f32>,
+    y: Vec<f32>,
     best: Vec<u16>,
 }
 
@@ -136,6 +158,23 @@ fn pack(model: &Model, s: &State, out: &mut Vec<u8>) {
 }
 
 impl Header {
+    /// How many bases a craft needs.
+    pub fn need(&self) -> Need {
+        match self.chain() {
+            Some(c) => c.need(),
+            None => {
+                let given_up = self.overview.total_discards;
+                Need::constant(given_up / (1.0 + given_up))
+            }
+        }
+    }
+
+    fn chain(&self) -> Option<Chain> {
+        let rising = self.problem.rising.as_ref()?;
+        let prices = rising.prices(self.problem.base_price);
+        (!self.plans.is_empty()).then(|| Chain::new(&prices, &self.plans))
+    }
+
     /// The game data with the prices this was solved with.
     pub fn data(&self, data: &GameData) -> GameData {
         let prices = self.prices.clone();
@@ -155,15 +194,34 @@ impl Solution {
         let mut order: Vec<usize> = (0..mdp.states.len()).collect();
         let key = |i: usize| &keys[i * width..(i + 1) * width];
         order.sort_unstable_by(|&a, &b| key(a).cmp(key(b)));
-        let best = |s: usize| {
-            if mdp.terminal[s] {
-                DONE
-            } else {
-                mdp.choices[s][solved.policy[s]].action as u16
-            }
+        let best = |policy: &Policy| {
+            let action = |&s: &usize| {
+                if mdp.terminal[s] {
+                    DONE
+                } else {
+                    mdp.choices[s][policy[s]].action as u16
+                }
+            };
+            order.iter().map(action).collect()
         };
-        Ok(Solution {
-            header: Header {
+        let sorted = |v: &[f64]| order.iter().map(|&s| v[s] as f32).collect();
+        let plans = solved.plans.iter().flat_map(|p| &p.best);
+        let table = Table {
+            width,
+            keys: order.iter().flat_map(|&i| key(i).iter().copied()).collect(),
+            costs: sorted(&solved.values),
+            best: best(&solved.policy),
+            plans: plans
+                .map(|b| PlanTable {
+                    x: sorted(&b.cycle.x),
+                    y: sorted(&b.cycle.y),
+                    best: best(&b.policy),
+                })
+                .collect(),
+        };
+        Ok(Solution::with_table(
+            Header {
+                plans: solved.plans.iter().flat_map(|p| p.lines.clone()).collect(),
                 key: solved.problem.key(data)?,
                 problem: solved.problem.clone(),
                 price_label: data.price_label.clone(),
@@ -177,31 +235,70 @@ impl Solution {
                     ..overview(solved)
                 },
             },
-            width,
-            keys: order.iter().flat_map(|&i| key(i).iter().copied()).collect(),
-            costs: order.iter().map(|&i| solved.values[i] as f32).collect(),
-            best: order.iter().map(|&i| best(i)).collect(),
-        })
+            table,
+        ))
+    }
+
+    fn with_table(header: Header, table: Table) -> Solution {
+        Solution {
+            chain: header.chain().map(|c| (Arc::new(c), 1)),
+            header: Arc::new(header),
+            table: Arc::new(table),
+        }
+    }
+
+    /// The same solution for a player who has bought this many bases. 0 = before the first one, which
+    /// is the time to compare it with other items on the market.
+    pub fn after_bases(&self, bases: usize) -> Solution {
+        let chain = self.chain.as_ref().map(|(c, _)| (c.clone(), bases));
+        Solution {
+            chain,
+            ..self.clone()
+        }
+    }
+
+    /// Price of the next base.
+    pub fn next_base(&self) -> f64 {
+        match &self.chain {
+            Some((c, bases)) => c.next_price(*bases),
+            None => self.header.problem.base_price,
+        }
+    }
+
+    /// Expected cost to finish from a new base, with its price.
+    pub fn from_new_base(&self) -> f64 {
+        match &self.chain {
+            Some((c, bases)) => c.back(*bases) + self.header.problem.base_price,
+            None => self.header.overview.expected,
+        }
     }
 
     /// Expected remaining cost and best action of a state (`None` = finished).
     pub fn lookup(&self, model: &Model, s: &State) -> Option<(f64, Option<usize>)> {
-        let mut key = Vec::with_capacity(self.width);
+        let t = &*self.table;
+        let mut key = Vec::with_capacity(t.width);
         pack(model, s, &mut key);
-        if key.len() != self.width {
+        if key.len() != t.width {
             return None;
         }
-        let (mut lo, mut hi) = (0, self.costs.len());
+        let (mut lo, mut hi) = (0, t.costs.len());
         while lo < hi {
             let mid = (lo + hi) / 2;
-            match self.keys[mid * self.width..(mid + 1) * self.width].cmp(&key) {
+            match t.keys[mid * t.width..(mid + 1) * t.width].cmp(&key) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
                 std::cmp::Ordering::Equal => {
-                    return Some((
-                        f64::from(self.costs[mid]),
-                        (self.best[mid] != DONE).then_some(self.best[mid] as usize),
-                    ));
+                    let (cost, best) = match &self.chain {
+                        None => (f64::from(t.costs[mid]), t.best[mid]),
+                        Some((c, bases)) => {
+                            let back = c.back(*bases);
+                            let cost =
+                                |p: &PlanTable| f64::from(p.x[mid]) + f64::from(p.y[mid]) * back;
+                            let all = t.plans.iter().map(|p| (cost(p), p.best[mid]));
+                            all.min_by(|a, b| a.0.total_cmp(&b.0))?
+                        }
+                    };
+                    return Some((cost, (best != DONE).then_some(best as usize)));
                 }
             }
         }
@@ -224,21 +321,23 @@ impl Solution {
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let err = |e: std::io::Error| format!("{}: {e}", path.display());
-        let header = serde_json::to_vec(&self.header).map_err(|e| e.to_string())?;
+        let header = serde_json::to_vec(&*self.header).map_err(|e| e.to_string())?;
         let mut out = MAGIC.to_vec();
         out.extend((header.len() as u64).to_le_bytes());
         out.extend(header);
-        out.extend((self.width as u64).to_le_bytes());
+        let t = &*self.table;
+        out.extend((t.width as u64).to_le_bytes());
         let mut z = DeflateEncoder::new(out, Compression::fast());
-        z.write_all(&self.keys).map_err(err)?;
-        self.costs
-            .iter()
-            .try_for_each(|c| z.write_all(&c.to_le_bytes()))
-            .map_err(err)?;
-        self.best
-            .iter()
-            .try_for_each(|b| z.write_all(&b.to_le_bytes()))
-            .map_err(err)?;
+        let floats = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|c| c.to_le_bytes()).collect() };
+        let actions = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|c| c.to_le_bytes()).collect() };
+        z.write_all(&t.keys).map_err(err)?;
+        z.write_all(&floats(&t.costs)).map_err(err)?;
+        z.write_all(&actions(&t.best)).map_err(err)?;
+        for p in &t.plans {
+            z.write_all(&floats(&p.x)).map_err(err)?;
+            z.write_all(&floats(&p.y)).map_err(err)?;
+            z.write_all(&actions(&p.best)).map_err(err)?;
+        }
         let out = z.finish().map_err(err)?;
         // Write next to it first: an interrupted save must not leave half a file.
         let part = path.with_extension("part");
@@ -261,29 +360,41 @@ impl Solution {
         DeflateDecoder::new(&bytes[at + 8..])
             .read_to_end(&mut body)
             .map_err(|_| broken())?;
-        let n = header.states;
-        if width > 1024 || body.len() != n.checked_mul(width + 6).ok_or_else(broken)? {
+        let (n, plans) = (header.states, header.plans.len());
+        if width > 1024
+            || plans > 1024
+            || body.len() != n.checked_mul(width + 6 + 10 * plans).ok_or_else(broken)?
+        {
             return Err(broken());
         }
-        let (keys, rest) = body.split_at(n * width);
-        let (costs, best) = rest.split_at(n * 4);
-        Ok(Solution {
-            header,
+        let mut rest = &body[..];
+        let mut take = |bytes: usize| {
+            let part;
+            (part, rest) = rest.split_at(n * bytes);
+            part
+        };
+        let floats = |b: &[u8]| -> Vec<f32> {
+            let all = b.as_chunks::<4>().0.iter();
+            all.map(|&c| f32::from_le_bytes(c)).collect()
+        };
+        let actions = |b: &[u8]| -> Vec<u16> {
+            let all = b.as_chunks::<2>().0.iter();
+            all.map(|&c| u16::from_le_bytes(c)).collect()
+        };
+        let table = Table {
             width,
-            keys: keys.to_vec(),
-            costs: costs
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&c| f32::from_le_bytes(c))
+            keys: take(width).to_vec(),
+            costs: floats(take(4)),
+            best: actions(take(2)),
+            plans: (0..plans)
+                .map(|_| PlanTable {
+                    x: floats(take(4)),
+                    y: floats(take(4)),
+                    best: actions(take(2)),
+                })
                 .collect(),
-            best: best
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|&c| u16::from_le_bytes(c))
-                .collect(),
-        })
+        };
+        Ok(Solution::with_table(header, table))
     }
 }
 
@@ -395,8 +506,8 @@ pub fn done_count(m: &Model, s: &State) -> usize {
 /// `None` if the plan already uses Locks, or if none would ever help.
 fn lock_value(solved: &Solved, data: &GameData) -> Result<Option<LockValue>, String> {
     let (m, mdp) = (&solved.model, &solved.mdp);
-    let used = |s: usize| mdp.lock_used(&solved.policy, s).is_some();
-    if mdp.locks.keys().any(|&s| used(s)) {
+    let used = |p: &Policy| mdp.locks.keys().any(|&(s, choice)| p[s] == choice);
+    if used(&solved.policy) {
         return Ok(None);
     }
     let actions: Vec<_> = solved.recipes.iter().map(|r| r.action.clone()).collect();
@@ -413,6 +524,113 @@ fn lock_value(solved: &Solved, data: &GameData) -> Result<Option<LockValue>, Str
     }))
 }
 
+/// Simulated crafts from the first base to the finished item, with the price of all bases.
+struct Runs {
+    /// Sorted.
+    costs: Vec<f64>,
+    /// Uses of each action per finished item.
+    uses: Vec<f64>,
+    /// Average price of a base.
+    base_price: f64,
+    /// Everything done in a state, by the action.
+    done: Vec<Done>,
+}
+
+struct Done {
+    state: usize,
+    choice: usize,
+    /// Per finished item.
+    visits: f64,
+    spent: f64,
+    /// Sum of the expected cost to finish.
+    remaining: f64,
+}
+
+fn simulate(solved: &Solved) -> Runs {
+    let (mdp, base) = (&solved.mdp, solved.problem.base_price);
+    let (max_runs, max_steps, seed) = (20_000, 200_000_000, 777);
+    // Average cost of what to do in a state (a Lock with what follows it).
+    let cost = |s: usize, choice: usize| {
+        let c = &mdp.choices[s][choice];
+        match mdp.locks.get(&(s, choice)) {
+            Some(_) => c.cost,
+            None => solved.recipes[c.action].price(),
+        }
+    };
+    let Some(plans) = &solved.plans else {
+        let sim = mdp.simulate(&solved.policy, max_runs, max_steps, seed);
+        let seen = (0..mdp.states.len()).filter(|&s| sim.visits[s] > 0.0 && !mdp.terminal[s]);
+        return Runs {
+            base_price: base,
+            done: seen
+                .map(|s| {
+                    let (choice, visits) = (solved.policy[s], sim.visits[s]);
+                    Done {
+                        state: s,
+                        choice,
+                        visits,
+                        spent: visits * cost(s, choice),
+                        remaining: visits * solved.values[s],
+                    }
+                })
+                .collect(),
+            costs: sim.costs.iter().map(|c| c + base).collect(),
+            uses: sim.action_uses,
+        };
+    };
+    let chain = &plans.chain;
+    // How much more than the first base the next one costs, and the cost of a new start.
+    let (runs, visits) = mdp.simulate_returns(
+        |returns| &plans.best[chain.plan(returns + 1)].policy,
+        |returns| {
+            let bases = returns + 1;
+            let more = chain.next_price(bases) - base;
+            (chain.plan(bases), [more, chain.back(bases)])
+        },
+        max_runs,
+        max_steps,
+        seed,
+    );
+    let most = runs.iter().map(|r| r.1).max().unwrap_or(0);
+    let mut paid = vec![base]; // for the first n + 1 bases
+    for n in 1..=most {
+        paid.push(paid[n - 1] + chain.next_price(n));
+    }
+    let mut costs: Vec<f64> = (runs.iter())
+        .map(|&(cost, n)| cost - n as f64 * base + paid[n])
+        .collect();
+    costs.sort_by(f64::total_cmp);
+    let mut uses = vec![0.0; mdp.action_names.len()];
+    let mut done = Vec::new();
+    let mut visits: Vec<_> = visits.into_iter().collect();
+    visits.sort_unstable_by_key(|v| v.0);
+    for ((plan, state), [visits, more, back]) in visits {
+        let b = &plans.best[plan];
+        let choice = b.policy[state];
+        let action = mdp.choices[state][choice].action;
+        match mdp.locks.get(&(state, choice)) {
+            Some(l) => (l.uses.iter()).for_each(|(a, n)| uses[*a] += visits * n),
+            None => uses[action] += visits,
+        }
+        let restart = matches!(solved.recipes[action].action.op, Op::Restart);
+        done.push(Done {
+            state,
+            choice,
+            visits,
+            spent: visits * cost(state, choice) + if restart { more } else { 0.0 },
+            remaining: visits * b.cycle.x[state] + b.cycle.y[state] * back,
+        });
+    }
+    let all_paid: f64 = runs.iter().map(|r| paid[r.1]).sum();
+    let all_bases: usize = runs.iter().map(|r| r.1 + 1).sum();
+    Runs {
+        base_price: all_paid / all_bases as f64,
+        costs,
+        uses,
+        done,
+    }
+}
+
 fn overview(solved: &Solved) -> Overview {
     let Solved {
         model,
@@ -422,7 +640,7 @@ fn overview(solved: &Solved) -> Overview {
         values,
         ..
     } = solved;
-    let sim = mdp.simulate(policy, 20_000, 200_000_000, 777);
+    let sim = simulate(solved);
     // For a base that is never Normal, that state means that the next one isn't bought yet.
     let start = start_rarity(recipes.iter().map(|r| r.action.name.as_str()));
     let describe = |m: &Model, s: &State| {
@@ -432,17 +650,10 @@ fn overview(solved: &Solved) -> Overview {
             describe(m, s)
         }
     };
-    let action = |s: usize| mdp.choices[s][policy[s]].action;
-    let is_restart = |s: usize| matches!(recipes[action(s)].action.op, Op::Restart);
-    let name = |s: usize| recipes[action(s)].action.name.clone();
-    // Average cost of what to do in a state (a Lock with what follows it).
-    let spent = |s: usize| match mdp.lock_used(policy, s) {
-        Some(_) => mdp.choices[s][policy[s]].cost,
-        None => recipes[action(s)].price(),
-    };
+    let recipe = |s: usize, choice: usize| &recipes[mdp.choices[s][choice].action].action;
 
     let mut shopping: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
-    for (r, uses) in recipes.iter().zip(&sim.action_uses).filter(|x| *x.1 > 0.0) {
+    for (r, uses) in recipes.iter().zip(&sim.uses).filter(|x| *x.1 > 0.0) {
         for i in &r.items {
             let e = shopping.entry(&i.item).or_insert((0.0, i.price));
             e.0 += uses * f64::from(i.count);
@@ -450,7 +661,8 @@ fn overview(solved: &Solved) -> Overview {
     }
     // The first base, which the solver takes for granted.
     let base = solved.problem.base_price;
-    shopping.entry(base_item(start)).or_insert((0.0, base)).0 += 1.0;
+    let bases = shopping.entry(base_item(start)).or_default();
+    *bases = (bases.0 + 1.0, sim.base_price);
     shopping.retain(|_, x| x.0 > 0.0);
     let mut shopping: Vec<Purchase> = shopping
         .into_iter()
@@ -473,21 +685,22 @@ fn overview(solved: &Solved) -> Overview {
         .collect();
     let mut groups: BTreeMap<(usize, String, String), [f64; 3]> = BTreeMap::new();
     let mut discards: BTreeMap<String, f64> = BTreeMap::new();
-    for s in (0..mdp.states.len()).filter(|&s| sim.visits[s] > 0.0 && !mdp.terminal[s]) {
-        let (state, visits) = (&mdp.states[s], sim.visits[s]);
+    for d in &sim.done {
+        let (state, visits) = (&mdp.states[d.state], d.visits);
+        let action = recipe(d.state, d.choice);
         // Complete but for a rune of Aldur counts as the last stage.
         let stage = &mut stages[done_count(model, state).min(total - 1)];
-        stage.spend += visits * spent(s);
-        if is_restart(s) {
+        stage.spend += d.spent;
+        if matches!(action.op, Op::Restart) {
             stage.discards += visits;
             *discards.entry(describe_discard(model, state)).or_default() += visits;
         }
         let g = groups
-            .entry((stage.done, describe(model, state), name(s)))
+            .entry((stage.done, describe(model, state), action.name.clone()))
             .or_default();
         g[0] += visits;
-        g[1] += visits * values[s];
-        g[2] += visits * spent(s);
+        g[1] += d.remaining;
+        g[2] += d.spent;
     }
     for ((done, item, action), [uses, value, spend]) in groups {
         stages[done].situations.push(Situation {
@@ -554,19 +767,20 @@ fn overview(solved: &Solved) -> Overview {
                 .sum();
             Step {
                 item: item.clone(),
-                action: name(*s),
+                action: recipe(*s, policy[*s]).name.clone(),
                 chance,
                 remaining: values[*s],
             }
         })
         .collect();
+    let part = |f: f64| sim.costs[((sim.costs.len() as f64 - 1.0) * f).round() as usize];
     Overview {
         expected: solved.cost() + base,
-        runs: sim.runs,
-        p10: sim.p10 + base,
-        median: sim.median + base,
-        p90: sim.p90 + base,
-        p99: sim.p99 + base,
+        runs: sim.costs.len(),
+        p10: part(0.1),
+        median: part(0.5),
+        p90: part(0.9),
+        p99: part(0.99),
         shopping,
         stages,
         discards,

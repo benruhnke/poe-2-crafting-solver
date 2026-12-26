@@ -6,7 +6,7 @@ use common::*;
 use poe_calc::data::Side;
 use poe_calc::lock::{Foresight, LockRule, can_foresee};
 use poe_calc::model::*;
-use poe_calc::solve::{Mdp, Policy};
+use poe_calc::solve::{Back, Mdp, Policy};
 
 fn small_model() -> Model {
     let p = pool(&[
@@ -268,7 +268,10 @@ fn compare_costs(m: &Model, more: &[Action]) {
         let mut mdp = Mdp::build(m, &acts);
         let init = simple_policy(m, &mdp);
         let rule = LockRule::new(&acts).unwrap();
-        let (pol, v, _) = mdp.optimize_with_lock(init, &rule, m).unwrap();
+        let best = mdp
+            .optimize_with_lock(init, &rule, m, Back::Same(0.0))
+            .unwrap();
+        let (pol, v) = (best.policy, best.values);
         let w = value_iteration(m, &mdp, &acts);
         for s in 0..v.len() {
             assert!(
@@ -309,7 +312,10 @@ fn the_price_limit_is_sharp() {
         let mut mdp = Mdp::build(&m, &acts);
         let init = simple_policy(&m, &mdp);
         let rule = LockRule::new(&acts).unwrap();
-        let (_, v, _) = mdp.optimize_with_lock(init, &rule, &m).unwrap();
+        let v = mdp
+            .optimize_with_lock(init, &rule, &m, Back::Same(0.0))
+            .unwrap()
+            .values;
         (v[mdp.start], v[s])
     };
     assert!(cost_at(0.99 * limit).1 < v[s] * (1.0 - 1e-6));

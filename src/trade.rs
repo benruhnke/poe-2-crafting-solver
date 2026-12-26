@@ -536,6 +536,7 @@ mod tests {
             class: "ring".into(),
             ilvl: 82,
             base_price: 1.0,
+            rising: None,
             lines,
             methods: Methods::default(),
             detail: Detail::Fast,

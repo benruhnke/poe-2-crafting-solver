@@ -260,6 +260,7 @@ fn differences_from_the_plan() {
         ilvl,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines: vec![Line {
             count: 1,
             mods: vec![Wanted {

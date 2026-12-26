@@ -65,10 +65,40 @@ const LOOSE: f64 = 1e-7;
 const LOOSE_VS_SUCCESS: f64 = 1e-3;
 
 /// x and y of `evaluate_with`, and P(success before restart) from the start state.
-struct Cycle {
-    x: Vec<f64>,
-    y: Vec<f64>,
-    p_success: f64,
+#[derive(Clone)]
+pub struct Cycle {
+    pub x: Vec<f64>,
+    pub y: Vec<f64>,
+    pub p_success: f64,
+}
+
+/// What a return to the start state costs from there on.
+#[derive(Clone, Copy)]
+pub enum Back {
+    /// This much more than the first time, every time. 0 = the craft just begins again.
+    Same(f64),
+    /// This much in total, whatever the plan is.
+    Cost(f64),
+}
+
+impl Back {
+    fn cost(self, x: f64, y: f64, p_success: f64) -> f64 {
+        match self {
+            Back::Same(more) => (x + y * more) / p_success + more,
+            Back::Cost(u) => u,
+        }
+    }
+}
+
+/// The best plan for one cost of returning to the start state.
+pub struct Best {
+    pub policy: Policy,
+    /// Expected remaining cost per state.
+    pub values: Vec<f64>,
+    pub iterations: usize,
+    /// The cost of a return it is for.
+    pub back: f64,
+    pub cycle: Cycle,
 }
 
 /// One available action in one state.
@@ -90,8 +120,10 @@ pub struct Mdp {
     pub next_state: Vec<u32>,
     pub next_prob: Vec<f32>,
     pub action_names: Vec<String>,
-    /// States with a Hinekora's Lock choice, and what is behind it.
-    pub locks: FxHashMap<usize, LockChoice>,
+    /// What is behind the choices that use Hinekora's Lock, by (state, position in `choices`).
+    pub locks: FxHashMap<(usize, usize), LockChoice>,
+    /// The Lock choice of each state that a better one may replace.
+    open_locks: FxHashMap<usize, usize>,
     control: Arc<Control>,
 }
 
@@ -99,8 +131,6 @@ pub struct Mdp {
 /// and the state after the accepted result, so the repeats are not transitions.
 #[derive(Clone, Debug)]
 pub struct LockChoice {
-    /// Position in `choices[state]`.
-    choice: usize,
     /// Average number of uses of each action until a result is accepted, with the Lock itself.
     pub uses: Vec<(usize, f64)>,
     /// Chance that one Lock leads back to the same state.
@@ -150,8 +180,17 @@ fn dot(a: &[f64], b: &[f64]) -> f64 {
 /// Policy: for every state, an index into `choices[state]` (ignored for terminal states).
 pub type Policy = Vec<usize>;
 
+/// For every (group, state): visits, and the sums of the group's two numbers over them.
+pub type Visits = FxHashMap<(usize, usize), [f64; 3]>;
+
+fn add(to: &mut [f64; 3], what: [f64; 3]) {
+    to.iter_mut().zip(what).for_each(|(t, w)| *t += w);
+}
+
 pub struct SimStats {
     pub runs: usize,
+    /// Of every run, sorted.
+    pub costs: Vec<f64>,
     pub mean: f64,
     pub median: f64,
     pub p10: f64,
@@ -279,6 +318,7 @@ impl Mdp {
             next_prob,
             action_names: actions.iter().map(|a| a.name.clone()).collect(),
             locks: FxHashMap::default(),
+            open_locks: FxHashMap::default(),
             control,
         })
     }
@@ -406,10 +446,12 @@ impl Mdp {
         mask: &[bool],
         cost: &dyn Fn(usize, &Choice) -> f64,
     ) -> Result<Vec<f64>, String> {
-        self.evaluate_from(pol, mask, cost, TIGHT, &mut None)
+        self.evaluate_from(pol, mask, cost, TIGHT, &mut None, Back::Same(0.0))
+            .map(|x| x.0)
     }
 
     /// `warm` holds x and y of an earlier policy as a starting point, and gets the new ones.
+    /// Also returns the cost of a return to the start state.
     fn evaluate_from(
         &self,
         pol: &Policy,
@@ -417,7 +459,8 @@ impl Mdp {
         cost: &dyn Fn(usize, &Choice) -> f64,
         tol: f64,
         warm: &mut Option<Cycle>,
-    ) -> Result<Vec<f64>, String> {
+        back: Back,
+    ) -> Result<(Vec<f64>, f64), String> {
         let n = self.states.len();
         let start = self.start;
         let active: Vec<bool> = (0..n).map(|s| mask[s] && !self.terminal[s]).collect();
@@ -474,23 +517,24 @@ impl Mdp {
             }
             p_success = q[start];
         }
-        if p_success <= 0.0 {
+        // With a given cost of returning, giving up every time is a possible plan.
+        if p_success <= 0.0 && matches!(back, Back::Same(_)) {
             return Err("policy never succeeds from the start state".into());
         }
-        let v_start = x[start] / p_success;
+        let back = back.cost(x[start], y[start], p_success);
         let v = (0..n)
             .map(|s| {
                 if self.terminal[s] {
                     0.0
                 } else if active[s] {
-                    x[s] + y[s] * v_start
+                    x[s] + y[s] * back
                 } else {
                     f64::NAN
                 }
             })
             .collect();
         *warm = Some(Cycle { x, y, p_success });
-        Ok(v)
+        Ok((v, back))
     }
 
     fn cycle_matrix(&self, pol: &Policy, active: &[bool]) -> Result<CycleMatrix, String> {
@@ -673,6 +717,12 @@ impl Mdp {
     /// Intermediate policies are evaluated roughly. Once they stop improving, the last steps use
     /// the tight tolerance, so the result does not depend on the rough phase.
     pub fn optimize(&self, init: Policy) -> Result<(Policy, Vec<f64>, usize), String> {
+        let b = self.optimize_from(init, Back::Same(0.0))?;
+        Ok((b.policy, b.values, b.iterations))
+    }
+
+    /// Like `optimize`, for a cost of returning to the start state.
+    pub fn optimize_from(&self, init: Policy, back: Back) -> Result<Best, String> {
         let all = vec![true; self.states.len()];
         let own_cost = |_: usize, c: &Choice| c.cost;
         let mut pol = init;
@@ -681,7 +731,7 @@ impl Mdp {
         let mut finishing = false;
         let mut last = f64::INFINITY;
         for it in 1..=200 {
-            let mut v = self.evaluate_from(&pol, &all, &own_cost, tol, &mut warm)?;
+            let mut v = self.evaluate_from(&pol, &all, &own_cost, tol, &mut warm, back)?;
             let enough = |w: &Option<Cycle>| {
                 w.as_ref().map_or(TIGHT, |w| {
                     (LOOSE_VS_SUCCESS * w.p_success).clamp(TIGHT, LOOSE)
@@ -689,12 +739,17 @@ impl Mdp {
             };
             if tol > enough(&warm) {
                 tol = enough(&warm);
-                v = self.evaluate_from(&pol, &all, &own_cost, tol, &mut warm)?;
+                v = self.evaluate_from(&pol, &all, &own_cost, tol, &mut warm, back)?;
             }
+            let (mut v, u) = v;
             self.control.update(|p| {
                 p.iteration = it;
-                p.costs.push(v[self.start]);
+                if matches!(back, Back::Same(0.0)) {
+                    p.costs.push(v[self.start]);
+                }
             });
+            // What an action that leads back there has to count with.
+            let v_start = std::mem::replace(&mut v[self.start], u);
             let gain = if finishing { 1e-9 } else { 1e-6 };
             let next: Policy = (0..self.states.len())
                 .into_par_iter()
@@ -714,9 +769,16 @@ impl Mdp {
                     best.0
                 })
                 .collect();
+            v[self.start] = v_start;
             let changed = next != pol;
             if finishing && !changed {
-                return Ok((pol, v, it));
+                return Ok(Best {
+                    policy: pol,
+                    values: v,
+                    iterations: it,
+                    back: u,
+                    cycle: warm.expect("it was just evaluated"),
+                });
             }
             finishing |= !changed || v[self.start] > last * (1.0 - 1e-5);
             tol = if finishing { TIGHT } else { enough(&warm) };
@@ -735,8 +797,11 @@ impl Mdp {
         init: Policy,
         rule: &LockRule,
         model: &Model,
-    ) -> Result<(Policy, Vec<f64>, usize), String> {
-        let (mut pol, mut v, mut iterations) = self.optimize(init)?;
+        back: Back,
+    ) -> Result<Best, String> {
+        // Choices from an earlier call stay: they belong to its policy, and are still possible.
+        self.open_locks.clear();
+        let mut best = self.optimize_from(init, back)?;
         for _ in 0..200 {
             self.control.check()?;
             let better: Vec<(usize, Use)> = (0..self.states.len())
@@ -744,21 +809,22 @@ impl Mdp {
                 .with_min_len(256)
                 .filter(|&s| !self.terminal[s] && model.can_lock(&self.states[s]))
                 .filter_map(|s| {
-                    let goal = v[s] * (1.0 - 1e-6) - rule.price;
-                    let p = self.preview(model, s, &v, &rule.foresight, goal)?;
+                    let goal = best.values[s] * (1.0 - 1e-6) - rule.price;
+                    let p = self.preview(model, s, &best.values, &rule.foresight, goal)?;
                     Some((s, p))
                 })
                 .collect();
             if better.is_empty() {
-                return Ok((pol, v, iterations));
+                return Ok(best);
             }
             for (s, p) in better {
                 if let Some(choice) = self.install_lock(s, p, rule) {
-                    pol[s] = choice;
+                    best.policy[s] = choice;
                 }
             }
-            let (p, x, n) = self.optimize(pol)?;
-            (pol, v, iterations) = (p, x, iterations + n);
+            let iterations = best.iterations;
+            best = self.optimize_from(best.policy, back)?;
+            best.iterations += iterations;
         }
         Err("the use of Hinekora's Lock did not settle".into())
     }
@@ -850,7 +916,7 @@ impl Mdp {
             }
             same
         });
-        let old = self.locks.get(&s).map(|l| l.choice);
+        let old = self.open_locks.get(&s).copied();
         let choice = old.unwrap_or(self.choices[s].len());
         let start = match old.map(|c| &self.choices[s][c]) {
             Some(c) if c.end - c.start >= next.len() => c.start,
@@ -876,10 +942,10 @@ impl Mdp {
         } else {
             self.choices[s].push(new);
         }
+        self.open_locks.insert(s, choice);
         self.locks.insert(
-            s,
+            (s, choice),
             LockChoice {
-                choice,
                 uses,
                 repeat,
                 cost_repeat,
@@ -891,7 +957,7 @@ impl Mdp {
 
     /// The Lock a policy uses in a state, if it does.
     pub fn lock_used(&self, pol: &Policy, s: usize) -> Option<&LockChoice> {
-        self.locks.get(&s).filter(|l| l.choice == pol[s])
+        self.locks.get(&(s, pol[s]))
     }
 
     /// The highest price at which a Lock helps in any state that an optimal policy without Locks
@@ -925,17 +991,19 @@ impl Mdp {
         }
     }
 
-    /// One simulated craft from the start state. Calls `visit` with every state before its action.
-    fn simulate_one(
+    /// One simulated craft from the start state, with a policy for each number of earlier returns
+    /// there. Calls `visit` with that number and every state before its action.
+    fn simulate_one<'a>(
         &self,
-        pol: &Policy,
+        policy: impl Fn(usize) -> &'a Policy,
         rng: &mut XorShift,
-        mut visit: impl FnMut(usize),
+        mut visit: impl FnMut(usize, usize),
     ) -> (f64, u64) {
         let (mut s, mut cost, mut steps) = (self.start, 0.0, 0u64);
+        let (mut returns, mut pol) = (0, policy(0));
         while !self.terminal[s] && steps < 100_000_000 {
             let c = &self.choices[s][pol[s]];
-            visit(s);
+            visit(returns, s);
             cost += match self.lock_used(pol, s) {
                 Some(l) if l.repeat > 0.0 => {
                     // Number of Locks before the one whose result is accepted.
@@ -956,6 +1024,10 @@ impl Mdp {
             }
             s = next;
             steps += 1;
+            if s == self.start {
+                returns += 1;
+                pol = policy(returns);
+            }
         }
         (cost, steps)
     }
@@ -976,7 +1048,8 @@ impl Mdp {
                 let runs = max_runs / WORKERS + usize::from(w < max_runs % WORKERS);
                 while costs.len() < runs && (total < max_steps / WORKERS as u64 || costs.is_empty())
                 {
-                    let (cost, steps) = self.simulate_one(pol, &mut rng, |s| visits[s] += 1.0);
+                    let (cost, steps) =
+                        self.simulate_one(|_| pol, &mut rng, |_, s| visits[s] += 1.0);
                     total += steps;
                     costs.push(cost);
                 }
@@ -1007,9 +1080,57 @@ impl Mdp {
             p10: q(0.1),
             p90: q(0.9),
             p99: q(0.99),
+            costs,
             action_uses,
             visits,
         }
+    }
+
+    /// Like `simulate`, with a policy for each number of earlier returns to the start state. Gives
+    /// (cost of the actions, number of returns) of every run, and the visits per run of every
+    /// (group, state). `group` maps the number of returns to a group and two numbers, which are
+    /// added up over the visits.
+    pub fn simulate_returns<'a>(
+        &self,
+        policy: impl Fn(usize) -> &'a Policy + Sync,
+        group: impl Fn(usize) -> (usize, [f64; 2]) + Sync,
+        max_runs: usize,
+        max_steps: u64,
+        seed: u64,
+    ) -> (Vec<(f64, usize)>, Visits) {
+        const WORKERS: usize = 16;
+        let parts: Vec<(Vec<(f64, usize)>, Visits)> = (0..WORKERS)
+            .into_par_iter()
+            .map(|w| {
+                let mut rng =
+                    XorShift((seed.max(1) + w as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                let mut runs = Vec::new();
+                let mut visits = Visits::default();
+                let mut total = 0;
+                let wanted = max_runs / WORKERS + usize::from(w < max_runs % WORKERS);
+                while runs.len() < wanted && (total < max_steps / WORKERS as u64 || runs.is_empty())
+                {
+                    let mut last = 0;
+                    let (cost, steps) = self.simulate_one(&policy, &mut rng, |n, s| {
+                        last = n;
+                        let (g, [a, b]) = group(n);
+                        add(visits.entry((g, s)).or_default(), [1.0, a, b]);
+                    });
+                    total += steps;
+                    runs.push((cost, last));
+                }
+                (runs, visits)
+            })
+            .collect();
+        let (mut runs, mut visits) = (Vec::new(), Visits::default());
+        for (r, v) in parts {
+            runs.extend(r);
+            v.into_iter()
+                .for_each(|(at, n)| add(visits.entry(at).or_default(), n));
+        }
+        let runs_done = runs.len() as f64;
+        visits.values_mut().flatten().for_each(|n| *n /= runs_done);
+        (runs, visits)
     }
 
     /// The states of the last item (the one that gets finished) in each of up to `runs` simulated
@@ -1027,12 +1148,16 @@ impl Mdp {
         while out.len() < runs && total < max_steps {
             let mut path = Vec::new();
             total += self
-                .simulate_one(pol, &mut rng, |s| {
-                    if s == self.start {
-                        path.clear();
-                    }
-                    path.push(s);
-                })
+                .simulate_one(
+                    |_| pol,
+                    &mut rng,
+                    |_, s| {
+                        if s == self.start {
+                            path.clear();
+                        }
+                        path.push(s);
+                    },
+                )
                 .1;
             out.push(path);
         }

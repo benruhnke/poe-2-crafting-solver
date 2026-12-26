@@ -21,6 +21,7 @@ fn target(class: &str, lines: &[(usize, &[(&str, u32)])], methods: Methods) -> P
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines: lines
             .iter()
             .map(|(count, mods)| Line {

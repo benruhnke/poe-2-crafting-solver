@@ -16,7 +16,8 @@ use crate::model::{
     State, TargetMod,
 };
 use crate::prices::PriceSet;
-use crate::solve::{Control, Mdp, Policy};
+use crate::rising::{Plans, Rising};
+use crate::solve::{Back, Control, Mdp, Policy};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -700,6 +701,9 @@ pub struct Problem {
     pub base: Option<String>,
     /// Price of a fresh base in Exalted Orbs: a Normal one, or a Rare one if there are no others.
     pub base_price: f64,
+    /// How that price rises with every base bought; None = it doesn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rising: Option<Rising>,
     pub lines: Vec<Line>,
     pub methods: Methods,
     pub detail: Detail,
@@ -864,6 +868,9 @@ impl Problem {
         self.max_quality(class)?;
         if !(self.base_price >= 0.0 && self.base_price.is_finite()) {
             return Err("The base price has to be a number of 0 or more.".into());
+        }
+        if let Some(r) = &self.rising {
+            r.check(self.base_price)?;
         }
         let mut needed = [0; 2];
         let mut seen = Vec::new();
@@ -2315,6 +2322,9 @@ pub struct Solved {
     pub values: Vec<f64>,
     /// Expected cost after each round of reveal picks.
     pub rounds: Vec<f64>,
+    /// With a rising base price: what to do after how many bases. `policy` and `values` are those
+    /// for the first base then.
+    pub plans: Option<Plans>,
 }
 
 impl Solved {
@@ -2356,12 +2366,16 @@ pub fn solve_with(
         p.round = 1;
     });
     let lock = LockRule::new(&actions);
-    let optimize = |mdp: &mut Mdp, model: &Model, init: Policy| match &lock {
-        Some(rule) => mdp.optimize_with_lock(init, rule, model),
-        None => mdp.optimize(init),
+    let optimize_from = |mdp: &mut Mdp, model: &Model, init: Policy, back: Back| match &lock {
+        Some(rule) => mdp.optimize_with_lock(init, rule, model, back),
+        None => mdp.optimize_from(init, back),
+    };
+    let optimize = |mdp: &mut Mdp, model: &Model, init: Policy| {
+        let best = optimize_from(mdp, model, init, Back::Same(0.0))?;
+        Ok::<_, String>((best.policy, best.values))
     };
     let init = initial_policy(&model, &mdp, &actions)?;
-    let (mut policy, mut values, _) = optimize(&mut mdp, &model, init)?;
+    let (mut policy, mut values) = optimize(&mut mdp, &model, init)?;
     let mut rounds = vec![values[mdp.start]];
     // Let reveals pick the option with the lowest remaining cost and solve again, until the cost
     // stops changing (policy iteration over the picks).
@@ -2382,12 +2396,47 @@ pub fn solve_with(
                     .collect(),
             );
             mdp.refresh(&model, &actions, |a| matches!(a.op, Op::Desecrate { .. }))?;
-            (policy, values, _) = optimize(&mut mdp, &model, policy)?;
+            (policy, values) = optimize(&mut mdp, &model, policy)?;
             rounds.push(values[mdp.start]);
             let n = rounds.len();
             if (rounds[n - 2] - rounds[n - 1]).abs() < 1e-6 * rounds[n - 1] {
                 break;
             }
+        }
+    }
+    let mut plans = None;
+    if let Some(rising) = &problem.rising {
+        let prices = rising.prices(problem.base_price);
+        loop {
+            let found = Plans::find(
+                &prices,
+                policy.clone(),
+                plans.take(),
+                mdp.start,
+                |init, back, n| {
+                    control.update(|p| {
+                        p.phase = format!("Rising base price: plan {n}");
+                    });
+                    optimize_from(&mut mdp, &model, init, back)
+                },
+            )?;
+            (policy, values) = found.first(&mdp);
+            let last = rounds.last().copied().unwrap_or(f64::INFINITY);
+            rounds.push(values[mdp.start]);
+            plans = Some(found);
+            // The choices at the Well of Souls depend on the costs, too.
+            let settled = (last - values[mdp.start]).abs() < 1e-4 * last;
+            if settled || !model.uses_pick_values() || rounds.len() > 12 {
+                break;
+            }
+            model.set_pick_values(
+                mdp.states
+                    .iter()
+                    .cloned()
+                    .zip(values.iter().copied())
+                    .collect(),
+            );
+            mdp.refresh(&model, &actions, |a| matches!(a.op, Op::Desecrate { .. }))?;
         }
     }
     Ok(Solved {
@@ -2398,6 +2447,7 @@ pub fn solve_with(
         policy,
         values,
         rounds,
+        plans,
     })
 }
 
