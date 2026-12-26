@@ -7,8 +7,8 @@
 use crate::data::{Group, Side, Source};
 use crate::lock::{self, LockRule, can_foresee};
 use crate::model::{
-    ALDUR_RUNE, Abyss, Action, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op, POOL_RUNE,
-    Rarity, SUFFIX_RUNE, State, TWO_CRAFTED,
+    ABSENT, ALDUR_RUNE, Abyss, Action, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op,
+    POOL_RUNE, Rarity, SUFFIX_RUNE, State, TWO_CRAFTED,
 };
 use crate::problem::{ItemClass, Line, Recipe, group_label, start_rarity};
 use crate::solution::Solution;
@@ -320,6 +320,27 @@ impl Bench {
         (!self.model.is_helper(target)).then(|| self.good_tier(k, target).0)
     }
 
+    /// Wanted regular mods that can't join this unwanted one, because they share a family.
+    fn blocked_targets(&self, k: Kind) -> impl Iterator<Item = usize> {
+        let (m, side) = (&self.model, self.side(k));
+        let families = match self.group_data(k) {
+            Some(g) if self.wanted(k).is_none() => &g.families[..],
+            _ => &[],
+        };
+        (0..m.targets.len()).filter(move |&i| {
+            let g = &m.pool.groups[m.targets[i].group];
+            g.source == Source::Normal
+                && g.side == side
+                && !m.is_helper(i)
+                && g.shares_family(families)
+        })
+    }
+
+    /// Is this an unwanted mod that has to go before a wanted one can be added?
+    pub fn blocks(&self, k: Kind) -> bool {
+        self.blocked_targets(k).next().is_some()
+    }
+
     /// Is this mod of a target at a good tier, and in which level bucket is it?
     fn good_tier(&self, k: Kind, target: usize) -> (bool, u8) {
         let t = &self.model.targets[target];
@@ -347,41 +368,45 @@ impl Bench {
         let nt = m.targets.len();
         // Code of each fractured mod: target index, or number of targets + class.
         let mut fractured = Vec::new();
-        let mut place =
-            |s: &mut State, x: &ItemMod, target: Option<usize>, class: Option<usize>| {
-                let code = match (target, class) {
-                    (Some(i), _) => {
-                        let (good, bucket) = self.good_tier(x.kind, i);
-                        s.tgt[i] = if good { GOOD } else { BAD };
-                        s.tgt_lvl[i] = bucket;
-                        i
+        let mut place = |s: &mut State,
+                         x: &ItemMod,
+                         target: Option<(usize, (bool, u8))>,
+                         class: Option<usize>| {
+            let code = match (target, class) {
+                (Some((i, (good, bucket))), _) => {
+                    s.tgt[i] = if good { GOOD } else { BAD };
+                    s.tgt_lvl[i] = bucket;
+                    i
+                }
+                (None, Some(c)) => {
+                    s.junk[c] += 1;
+                    if !x.fractured && !x.desecrated {
+                        s.hist[m.classes[c].side as usize] += 1;
                     }
-                    (None, Some(c)) => {
-                        s.junk[c] += 1;
-                        if !x.fractured && !x.desecrated {
-                            s.hist[m.classes[c].side as usize] += 1;
-                        }
-                        nt + c
-                    }
-                    (None, None) => return,
-                };
-                if x.fractured {
-                    fractured.push(code);
+                    nt + c
                 }
-                if x.desecrated || matches!(x.kind, Kind::Special(_)) {
-                    s.abyss = m.encode_abyss(if code < nt {
-                        Abyss::Target(code)
-                    } else {
-                        Abyss::Class(code - nt)
-                    });
-                }
-                if x.crafted {
-                    s.crafted = code as u8 + 1;
-                }
+                (None, None) => return,
             };
+            if x.fractured {
+                fractured.push(code);
+            }
+            if x.desecrated || matches!(x.kind, Kind::Special(_)) {
+                s.abyss = m.encode_abyss(if code < nt {
+                    Abyss::Target(code)
+                } else {
+                    Abyss::Class(code - nt)
+                });
+            }
+            if x.crafted {
+                s.crafted = code as u8 + 1;
+            }
+        };
         for x in &it.mods {
             if let Some(group) = self.group(x.kind) {
-                place(&mut s, x, m.target_of_group(group), m.class_of_group(group));
+                let target = m
+                    .target_of_group(group)
+                    .map(|i| (i, self.good_tier(x.kind, i)));
+                place(&mut s, x, target, m.class_of_group(group));
             }
         }
         for x in &it.mods {
@@ -391,6 +416,13 @@ impl Bench {
             if matches!(x.kind, Kind::Other(_))
                 || matches!(x.kind, Kind::Regular { group, .. } if unwanted(group))
             {
+                // If it blocks a wanted mod, it is the same as that one at a too low tier.
+                if let Some(i) = self.blocked_targets(x.kind).find(|&i| s.tgt[i] == ABSENT) {
+                    let lowest = m.pool.groups[m.targets[i].group].tiers[0].level;
+                    let tier = (false, m.target_bucket(i, lowest) as u8);
+                    place(&mut s, x, Some((i, tier)), None);
+                    continue;
+                }
                 let side = self.side(x.kind);
                 let fits = |c: &usize| {
                     m.classes[*c].side == side && (s.junk[*c] as usize) < m.classes[*c].groups.len()

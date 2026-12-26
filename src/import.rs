@@ -262,7 +262,7 @@ fn described_mod(
         }
         None => {
             notes.push(format!(
-                "Not in the database, so it counts as an unwanted mod: {text}"
+                "Not in the database, so it counts as an unwanted mod. If it is a wanted one at another tier, replace it below: {text}"
             ));
             Kind::Other(side.into())
         }
