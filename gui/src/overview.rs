@@ -7,8 +7,9 @@ use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::{FracturedStart, Item, MagicStart};
 use poe_calc::model::Rarity;
-use poe_calc::problem::{GameData, LOCK, Recipe, start_rarity};
+use poe_calc::problem::{GameData, LOCK, Problem, Recipe, start_rarity};
 use poe_calc::solution::Header;
+use poe_calc::trade;
 
 /// An item from the tables, to start a craft with.
 pub struct Start {
@@ -17,7 +18,14 @@ pub struct Start {
     pub unwanted: usize,
 }
 
+/// What a search on the trade site needs besides the solution.
+pub struct Trade<'a> {
+    pub league: &'a str,
+    pub base: Option<&'a String>,
+}
+
 /// Returns an item if the player wants to start a craft with it.
+#[allow(clippy::too_many_arguments)]
 pub fn ui(
     ui: &mut Ui,
     h: &Header,
@@ -26,8 +34,19 @@ pub fn ui(
     fractured: &[FracturedStart],
     finish: &mut FinishCard,
     data: &GameData,
+    trade: &Trade,
 ) -> Option<Start> {
     let mut start = None;
+    let search = |wanted: &trade::Wanted| {
+        let problem = Problem {
+            base: trade.base.cloned(),
+            ..h.problem.clone()
+        };
+        trade::link(data.class(&problem.class)?, &problem, wanted, trade.league)
+    };
+    let search = |ui: &mut Ui, wanted: trade::Wanted| {
+        trade_button(ui, trade.league, search(&wanted));
+    };
     let (o, div) = (&h.overview, h.divine);
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.columns(4, |cols| {
@@ -47,8 +66,8 @@ pub fn ui(
         if SHOW_EXAMPLE {
             example(ui, h);
         }
-        magic_starts(ui, h, starts, div, &mut start);
-        fractured_starts(ui, h, fractured, &mut start);
+        magic_starts(ui, h, starts, &search, &mut start);
+        fractured_starts(ui, h, fractured, &search, &mut start);
         let shopping = |ui: &mut Ui| {
             style::card(ui, |ui| {
                 style::title_info(ui, "Shopping list", "Average per finished item");
@@ -177,7 +196,7 @@ fn magic_starts(
     ui: &mut Ui,
     h: &Header,
     starts: &[MagicStart],
-    div: f64,
+    search: &dyn Fn(&mut Ui, trade::Wanted),
     start: &mut Option<Start>,
 ) {
     if !starts.iter().any(worth_buying) {
@@ -192,7 +211,7 @@ fn magic_starts(
                 ordinary_base(h)
             ),
         );
-        let w = ui.available_width() - 390.0;
+        let w = ui.available_width() - 500.0;
         egui::Grid::new("starts")
             .num_columns(3)
             .striped(true)
@@ -208,8 +227,15 @@ fn magic_starts(
                     for (unwanted, price) in prices.into_iter().enumerate() {
                         ui.horizontal(|ui| match price {
                             Some(x) if x >= 0.1 => {
-                                icons::price(ui, "below ", x, div, |t| t);
+                                icons::price(ui, "below ", x, h.divine, |t| t);
                                 start_button(ui, &s.item, unwanted, start);
+                                let wanted = trade::Wanted {
+                                    mods: &s.alternatives,
+                                    fractured: false,
+                                    // With the unwanted mod a Magic item is full.
+                                    max_mods: (unwanted == 0).then_some(s.mods.len()),
+                                };
+                                search(ui, wanted);
                             }
                             Some(_) => {
                                 muted(ui, "not worth it");
@@ -259,7 +285,13 @@ fn lock_value(ui: &mut Ui, h: &Header) {
 }
 
 /// Rare items with one fractured mod to buy instead of a base.
-fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart], start: &mut Option<Start>) {
+fn fractured_starts(
+    ui: &mut Ui,
+    h: &Header,
+    starts: &[FracturedStart],
+    search: &dyn Fn(&mut Ui, trade::Wanted),
+    start: &mut Option<Start>,
+) {
     let Some(first) = starts.first() else {
         return;
     };
@@ -303,7 +335,7 @@ fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart], start: &
                 ui.end_row();
                 for s in rows {
                     wrapped(ui, &s.fractured, 0.28 * w);
-                    for o in &s.offers {
+                    for (i, o) in s.offers.iter().enumerate() {
                         ui.vertical(|ui| {
                             ui.set_width(cell);
                             if !worth(o.price) {
@@ -315,6 +347,12 @@ fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart], start: &
                                 icons::price(ui, "below ", o.price, h.divine, |t| t)
                                     .on_hover_text(format!("First step: {step}"));
                                 start_button(ui, &s.item, o.unwanted, start);
+                                let wanted = trade::Wanted {
+                                    mods: std::slice::from_ref(&s.alternatives),
+                                    fractured: true,
+                                    max_mods: (i + 1 < columns).then_some(1 + o.unwanted),
+                                };
+                                search(ui, wanted);
                             });
                         });
                     }
@@ -336,6 +374,24 @@ fn start_button(ui: &mut Ui, item: &Item, unwanted: usize, start: &mut Option<St
             item: item.clone(),
             unwanted,
         });
+    }
+}
+
+/// Opens a search in the browser.
+fn trade_button(ui: &mut Ui, league: &str, link: Result<String, String>) {
+    let button = ui.add_enabled(link.is_ok(), egui::Button::new("Trade").small());
+    match link {
+        Ok(url) => {
+            let tip = format!(
+                "Search for such items on the trade site, cheapest first ({league}). Buy one only below the price on the left."
+            );
+            if button.on_hover_text(tip).clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        }
+        Err(e) => {
+            button.on_disabled_hover_text(e);
+        }
     }
 }
 

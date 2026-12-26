@@ -83,29 +83,28 @@ impl PriceSet {
         format!("poe.ninja, {}, {}", self.league, date(self.fetched))
     }
 
-    /// Download the prices of the current challenge league. `last` fills the gaps: an item the
-    /// solver needs may have no trades right now.
-    pub fn download(last: &PriceSet) -> Result<PriceSet, String> {
+    /// The league in a `label`.
+    pub fn league_of(label: &str) -> Option<&str> {
+        let (league, _date) = label.strip_prefix("poe.ninja, ")?.rsplit_once(", ")?;
+        Some(league)
+    }
+
+    /// Download the prices of a league. `last` fills the gaps: an item the solver needs may have no
+    /// trades right now.
+    pub fn download(league: &str, last: &PriceSet) -> Result<PriceSet, String> {
         let agent = agent();
-        let leagues: Vec<League> = get(&agent, &format!("{API}/leagues"), &[])?;
-        // The documentation says the first one is the current challenge league.
-        let league = leagues
-            .into_iter()
-            .next()
-            .ok_or("poe.ninja lists no league")?
-            .id;
         let mut prices = Prices::default();
         for t in TYPES {
             let o: Overview = get(
                 &agent,
                 &format!("{API}/exchange/current/overview"),
-                &[("league", &league), ("type", t)],
+                &[("league", league), ("type", t)],
             )?;
             o.add_to(&mut prices)
                 .map_err(|e| format!("poe.ninja, {t}: {e}"))?;
         }
         let mut set = PriceSet {
-            league,
+            league: league.into(),
             fetched: now().as_secs(),
             prices,
             old: Vec::new(),
@@ -132,12 +131,22 @@ impl PriceSet {
         // Then something is wrong with the data, for example because the names have changed.
         if 2 * self.old.len() > total {
             return Err(format!(
-                "poe.ninja has no price for {} of {total} items",
-                self.old.len()
+                "poe.ninja has no price for {} of {total} items in {}",
+                self.old.len(),
+                self.league
             ));
         }
         Ok(())
     }
+}
+
+/// The leagues with prices. The first one is the current challenge league, says the documentation.
+pub fn leagues() -> Result<Vec<String>, String> {
+    let all: Vec<League> = get(&agent(), &format!("{API}/leagues"), &[])?;
+    if all.is_empty() {
+        return Err("poe.ninja lists no league".into());
+    }
+    Ok(all.into_iter().map(|l| l.id).collect())
 }
 
 fn now() -> Duration {
@@ -332,6 +341,16 @@ mod tests {
     }
 
     #[test]
+    fn the_label_names_the_league() {
+        let set = PriceSet {
+            league: "A, B".into(),
+            ..PriceSet::built_in()
+        };
+        assert_eq!(PriceSet::league_of(&set.label()), Some("A, B"));
+        assert_eq!(PriceSet::league_of("a file"), None);
+    }
+
+    #[test]
     fn dates() {
         assert_eq!(date(BUILT_IN_TIME), "2026-12-23 00:15 UTC");
         assert_eq!(date(951_827_640), "2000-02-29 12:34 UTC");
@@ -342,7 +361,9 @@ mod tests {
     #[test]
     #[ignore = "needs the internet"]
     fn download() {
-        let set = PriceSet::download(&PriceSet::built_in()).unwrap();
+        let leagues = leagues().unwrap();
+        println!("{leagues:?}");
+        let set = PriceSet::download(&leagues[0], &PriceSet::built_in()).unwrap();
         println!("{}: {} prices", set.label(), set.prices.iter().count());
         println!("without a current price: {:?}", set.old);
         assert!(set.old.len() < 5);
