@@ -845,7 +845,6 @@ impl Oracle {
             } => {
                 let blood = usize::from(!bloodmark.is_empty());
                 if it.mods.iter().any(|m| m.fractured)
-                    || self.jewel && it.rarity == Rarity::Magic
                     || prefix.count as usize + suffix.count as usize + blood == 0
                 {
                     return None;

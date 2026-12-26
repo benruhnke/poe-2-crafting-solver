@@ -2683,7 +2683,6 @@ impl Model {
             } => {
                 let blood = u8::from(!bloodmark.is_empty());
                 if s.rarity == Rarity::Normal
-                    || self.options.jewel && s.rarity != Rarity::Rare
                     || self.has_fracture(s)
                     || prefix.count + suffix.count + blood == 0
                 {

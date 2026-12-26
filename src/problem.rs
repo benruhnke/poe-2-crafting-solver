@@ -1745,7 +1745,7 @@ impl Problem {
         let s = |x: &str| vec![x.to_string()];
         for (pre, t_lvl, r_lvl) in [("", 0, 0), ("Greater ", 44, 35), ("Perfect ", 70, 50)] {
             if class.is_jewel() && r_lvl > 0 {
-                continue; // all of its mods have level 1
+                continue; // usable, but no better: all of its mods have level 1
             }
             if !rare_only {
                 r.add(
