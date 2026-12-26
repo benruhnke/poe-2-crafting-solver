@@ -377,15 +377,15 @@ impl App {
                             });
                         });
                         for (count, mods) in wanted_mods(data, &h.problem) {
+                            let rows = |ui: &mut Ui| {
+                                for m in &mods {
+                                    style::mod_row(ui, m.side, &m.tier, &m.name);
+                                }
+                            };
                             if mods.len() > 1 {
-                                ui.label(
-                                    RichText::new(format!("{count} of these:"))
-                                        .small()
-                                        .color(style::MUTED),
-                                );
-                            }
-                            for m in &mods {
-                                style::mod_row(ui, m.side, &m.tier, &m.name);
+                                style::group(ui, &format!("{count} of these:"), rows);
+                            } else {
+                                rows(ui);
                             }
                         }
                         if let Some((text, color, _)) = status {

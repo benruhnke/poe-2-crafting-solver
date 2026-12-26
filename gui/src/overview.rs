@@ -182,6 +182,15 @@ fn lock_value(ui: &mut Ui, h: &Header) {
             "Is Hinekora's Lock worth it while crafting?",
             &format!("Most useful for {} on: {}", l.action, l.item),
         );
+        // It can save at most what the whole item costs.
+        if h.overview.expected <= l.price {
+            ui.label(format!(
+                "No. A Lock costs {}, more than making the whole item ({}). It is never worth it for items cheaper than the Lock itself.",
+                money(l.price),
+                money(h.overview.expected)
+            ));
+            return;
+        }
         let verdict = if l.price < l.limit {
             "Yes: allow it in the methods and solve again."
         } else {

@@ -120,6 +120,7 @@ impl FinishCard {
                 return;
             };
             let best = c.with_lock < c.without_lock;
+            let too_cheap = item * divine <= lock && !best;
             egui::Grid::new("gamble")
                 .num_columns(2)
                 .spacing([14.0, 4.0])
@@ -142,7 +143,9 @@ impl FinishCard {
                         ("Price of a Lock", money(lock, divine), false, ""),
                         ("A Lock helps below", money(c.limit, divine), false, ""),
                     ];
-                    for (name, value, strong, tip) in rows {
+                    // Without the rows about Locks if they can't be worth it.
+                    let shown = if too_cheap { 2 } else { rows.len() };
+                    for (name, value, strong, tip) in rows.into_iter().take(shown) {
                         ui.horizontal(|ui| {
                             ui.label(name);
                             if !tip.is_empty() {
@@ -158,6 +161,12 @@ impl FinishCard {
                         ui.end_row();
                     }
                 });
+            if too_cheap {
+                ui.label(format!(
+                    "A Lock costs {}, more than the item. It is never worth it for items cheaper than the Lock itself.",
+                    money(lock, divine)
+                ));
+            }
         });
     }
 
