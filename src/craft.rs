@@ -813,6 +813,9 @@ impl Bench {
             };
             parts.push(format!("Abyssal Mark as a {}", side_name(side)));
         }
+        if a.runes != b.runes || a.crafted != b.crafted && b.crafted == TWO_CRAFTED {
+            parts.push("The rune is in place".into());
+        }
         if parts.is_empty() {
             "Only unwanted mods change".into()
         } else {
