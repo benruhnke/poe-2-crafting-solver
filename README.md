@@ -11,15 +11,20 @@ Everything the app needs is in this repository:
 - `data/mods.sqlite`: the modifier database. Generated, never edit it by hand.
 - `data/assets/`: pictures of the currencies, named after them. `data/load_assets.py` downloads them from poe.ninja. Without the folder, the app shows text only.
 - `data/prices/`: fixed price lists. The tests and the samples (`--bin crossbow`, `--bin boots_str`) use them, and the app until its first download.
-- `cache/` (not in git): solutions, craft progress and the downloaded prices (`prices.json`).
+- `data/trade/stats.tsv`: which filter of the trade site belongs to which modifier. `data/load_trade_stats.py` makes it from the data of [Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2) (MIT licence, included in the folder). Run it again after a patch with new modifiers.
+- `cache/` (not in git): solutions, craft progress, the chosen league and the downloaded prices.
 
 ## Prices
 
-The app gets the prices of the current league from [poe.ninja](https://poe.ninja/docs/api). At the start it asks on its own if there was no download within the last day, and otherwise only with "Get new prices", at most once an hour. If that fails, it keeps the prices it has.
+The app gets the prices and the list of leagues from [poe.ninja](https://poe.ninja/docs/api). It uses the current challenge league until you choose another one next to the prices. Leagues with too little trade can't be chosen, because most prices are missing there. At the start it asks on its own if there was no download within the last day, and otherwise only with "Get new prices", at most once an hour. If that fails, it keeps the prices it has.
 
 A solution keeps the prices it was solved with. After a price change it can still be opened and used to craft along; the list says that it was solved with other prices.
 
 poe.ninja asks clients to name a contact. If you set the environment variable `POE_NINJA_CONTACT`, it is sent with each request. Otherwise none is.
+
+## Trade site
+
+The "Trade" buttons next to the items worth buying open a search on the [trade site](https://www.pathofexile.com/trade2/search/poe2) in the chosen league: the wanted modifiers at the lowest good values, the rarity, the item level, the base if one was chosen, and at most as many modifiers as the column says. Further fractured modifiers are only accepted if they are wanted ones. The app only makes the link and never asks the site itself. The list of leagues of the official API can't be used, because it is only open to registered servers and not to desktop programs.
 
 ## Samples
 

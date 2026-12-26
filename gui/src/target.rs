@@ -32,6 +32,7 @@ pub enum Request {
     Cancel,
     /// Download new prices.
     Prices,
+    League(String),
 }
 
 /// The target before anything is chosen.
@@ -125,8 +126,8 @@ impl TargetScreen {
                 style::card(ui, |ui| self.methods(ui, data));
                 style::card(ui, |ui| request = self.start(ui, data, running));
                 style::card(ui, |ui| {
-                    if prices(ui, market) {
-                        request = Some(Request::Prices);
+                    if let Some(r) = prices(ui, market) {
+                        request = Some(r);
                     }
                 });
             });
@@ -537,10 +538,10 @@ fn choices(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Where the prices come from. True if new ones are wanted.
-fn prices(ui: &mut Ui, market: &Market) -> bool {
+/// The league, and where its prices come from.
+fn prices(ui: &mut Ui, market: &Market) -> Option<Request> {
     let set = &market.set;
-    let mut clicked = false;
+    let mut request = None;
     ui.horizontal_wrapped(|ui| {
         style::title(ui, "Prices");
         let hours = set.age().as_secs() / 3600;
@@ -550,22 +551,44 @@ fn prices(ui: &mut Ui, market: &Market) -> bool {
             2..48 => format!("{hours} hours old"),
             _ => format!("{} days old", hours / 24),
         };
-        ui.label(format!("{} ({age})", set.label()));
-        if market.download.is_some() {
+        ui.add_enabled_ui(market.downloading().is_none(), |ui| {
+            let list = egui::ComboBox::from_id_salt("league")
+                .selected_text(&set.league)
+                .width(230.0)
+                .show_ui(ui, |ui| {
+                    for (i, league) in market.leagues.iter().enumerate() {
+                        let name = if i == 0 {
+                            RichText::new(format!("{league} (current)"))
+                        } else {
+                            RichText::new(league)
+                        };
+                        let selected = *league == set.league;
+                        if ui.selectable_label(selected, name).clicked() && !selected {
+                            request = Some(Request::League(league.clone()));
+                        }
+                    }
+                });
+            list.response
+                .on_hover_text("The league for the prices and for searches on the trade site");
+        });
+        ui.label(age).on_hover_text(set.label());
+        if let Some(league) = market.downloading() {
             ui.spinner();
-            muted(ui, "Asking poe.ninja");
+            muted(ui, format!("Asking poe.ninja for {league}"));
         } else {
             let button = egui::Button::new("Get new prices");
-            clicked = ui
+            let button = ui
                 .add_enabled(set.age() >= MIN_AGE, button)
-                .on_disabled_hover_text("poe.ninja updates about once an hour")
-                .clicked();
+                .on_disabled_hover_text("poe.ninja updates about once an hour");
+            if button.clicked() {
+                request = Some(Request::Prices);
+            }
         }
         if !set.old.is_empty() {
             style::info(
                 ui,
                 &format!(
-                    "Not traded now, so with the last known price: {}",
+                    "Not traded in this league now, so with the last known price, if need be of another league: {}",
                     set.old.join(", ")
                 ),
             );
@@ -574,7 +597,7 @@ fn prices(ui: &mut Ui, market: &Market) -> bool {
     if let Some(e) = &market.error {
         ui.label(RichText::new(format!("No new prices saved. {e}")).color(style::LOW));
     }
-    clicked
+    request
 }
 
 /// The category, then the item types in it. Returns a newly chosen type.

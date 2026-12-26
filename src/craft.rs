@@ -212,6 +212,8 @@ pub struct MagicStart {
     pub price_with_unwanted: Option<f64>,
     /// The item without any other mod, at the lowest good tiers.
     pub item: Item,
+    /// For each of its mods, the equally good ones.
+    pub alternatives: Vec<Vec<Kind>>,
 }
 
 /// What a Rare item with one fractured, wanted mod is worth. See `Bench::fractured_starts`.
@@ -223,6 +225,8 @@ pub struct FracturedStart {
     pub offers: Vec<Offer>,
     /// The item without other mods, at the lowest good tier.
     pub item: Item,
+    /// The equally good mods.
+    pub alternatives: Vec<Kind>,
 }
 
 #[derive(Clone, Debug)]
@@ -236,8 +240,9 @@ pub struct Offer {
     pub action: usize,
 }
 
-/// A wanted mod of an item to buy: names, target, the lowest good tier, and its line.
-type Startable<'a> = (Vec<String>, usize, ItemMod, &'a Line);
+/// A wanted mod of an item to buy: names, target, the lowest good tier, its line, and the kinds of
+/// mod that belong to the names.
+type Startable<'a> = (Vec<String>, usize, ItemMod, &'a Line, Vec<Kind>);
 
 /// An item class, a solution, and its model: everything needed to craft along.
 #[derive(Clone)]
@@ -616,6 +621,7 @@ impl Bench {
                 price: fresh - cost,
                 price_with_unwanted: spoiled.map(|cost| fresh - cost),
                 item,
+                alternatives: c.iter().map(|&k| wanted[k].4.clone()).collect(),
             });
         }
         out.sort_by(|a, b| b.price.total_cmp(&a.price));
@@ -644,15 +650,15 @@ impl Bench {
                 name += &format!(" T{n}{}", if n > 1 { "+" } else { "" });
             }
             let twins = m.twins(target).unwrap_or_default();
+            let kind = Kind::Regular { group, tier };
             match wanted.iter_mut().find(|x| twins.contains(&x.1)) {
-                Some(x) => x.0.push(name),
+                Some(x) => {
+                    x.0.push(name);
+                    x.4.push(kind);
+                }
                 None => {
-                    wanted.push((
-                        vec![name],
-                        target,
-                        ItemMod::new(Kind::Regular { group, tier }),
-                        line,
-                    ));
+                    let names = vec![name];
+                    wanted.push((names, target, ItemMod::new(kind), line, vec![kind]));
                 }
             }
         }
@@ -714,6 +720,7 @@ impl Bench {
                         }],
                         ..Item::base()
                     },
+                    alternatives: x.4,
                 });
             }
         }
