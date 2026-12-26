@@ -285,7 +285,7 @@ pub enum Op {
     AldurRune,
     /// Magic or Rare: transform one random resistance into another one, at an equivalent tier. All
     /// conversions have the same `to`. Refused if the item has that resistance already. Fractured
-    /// mods don't change [GUESS]. Not offered for items with a mod of `not_with`: other targets that
+    /// mods don't change. Not offered for items with a mod of `not_with`: other targets that
     /// the flux could transform instead. Needs `Model::with_fluxes`.
     Flux {
         conversions: Vec<Conversion>,

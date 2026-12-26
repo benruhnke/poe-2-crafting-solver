@@ -53,7 +53,7 @@ fn examples() -> Vec<(&'static str, Problem)> {
         rune: false,
         catalysts: true,
         fluxes: true,
-        aldur: true,
+        aldur: false,
         extra_suffix: false,
     };
     let make = |class: &str, lines: Vec<(usize, Vec<Wanted>)>| Problem {
@@ -483,7 +483,7 @@ impl TargetScreen {
                 ui.checkbox(&mut m.fluxes, "Fluxes").on_hover_text("Turn a random elemental resistance into a wanted one, or into chaos resistance. Slower to solve.");
             }
             if weapon {
-                ui.checkbox(&mut m.aldur, "Runes of Aldur").on_hover_text("As the last step, transform the mods of the other elements. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
+                ui.checkbox(&mut m.aldur, "Runes of Aldur").on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
             }
             if sockets > 0 {
                 ui.checkbox(&mut m.extra_suffix, SUFFIX_RUNE_ITEM).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");

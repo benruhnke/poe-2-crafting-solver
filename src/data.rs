@@ -40,7 +40,7 @@ pub enum Source {
     /// Only from reforging a Bloodmark.
     Bloodforged,
     /// Joins the normal pool once a rune like Thrud's Might is socketed; the index of the rune in
-    /// `ItemClass::pool_runes`.
+    /// `ItemClass::pool_runes`. Then also at the Well of Souls and from Forgemarks [UNCERTAIN].
     Rune(usize),
     /// Never on an item before a rune of Aldur transforms another mod into it.
     Transformed,
