@@ -20,52 +20,27 @@ pub fn ui(
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.columns(4, |cols| {
             let cards = [
-                ("Average cost", o.expected, "per finished item"),
-                ("Lucky (1 in 10)", o.p10, "or less"),
-                ("Typical (median)", o.median, "half of all crafts cost less"),
-                ("Unlucky (1 in 10)", o.p90, "or more"),
+                ("Average cost", o.expected, "Per finished item"),
+                ("Lucky (1 in 10)", o.p10, "1 in 10 finished items costs this or less"),
+                ("Typical (median)", o.median, "Half of all finished items cost less"),
+                ("Unlucky (1 in 10)", o.p90, "1 in 10 finished items costs this or more"),
             ];
             for (ui, (name, cost, note)) in cols.iter_mut().zip(cards) {
                 style::card(ui, |ui| {
-                    muted(ui, name);
-                    ui.label(RichText::new(money(cost, div)).size(25.0).strong());
-                    muted(ui, note);
+                    muted(ui, name).on_hover_text(note);
+                    ui.label(RichText::new(money(cost, div)).size(25.0).strong())
+                        .on_hover_text(note);
                 });
             }
         });
-        style::card(ui, |ui| {
-            style::title(ui, "How one item gets made");
-            muted(ui, "The last item of a typical craft, without its detours. Steps with a small chance work after many failed tries.");
-            let w = ui.available_width() - 300.0;
-            egui::Grid::new("example").num_columns(5).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                for t in ["", "Item", "Do this", "Goes this way", "Cost to finish"] {
-                    muted(ui, t);
-                }
-                ui.end_row();
-                for (i, s) in o.example.iter().enumerate() {
-                    muted(ui, format!("{}", i + 1));
-                    wrapped(ui, &s.item, 0.6 * w);
-                    ui.scope(|ui| {
-                        ui.visuals_mut().override_text_color = Some(style::GOLD);
-                        wrapped(ui, style::action_name(&s.action), 0.4 * w);
-                    });
-                    ui.label(percent(s.chance));
-                    ui.label(money(s.remaining, div));
-                    ui.end_row();
-                }
-                ui.label("");
-                ui.label(RichText::new("Finished").strong().color(style::GOOD));
-                ui.end_row();
-            });
-        });
+        if SHOW_EXAMPLE {
+            example(ui, h);
+        }
         magic_starts(ui, starts, div);
         fractured_starts(ui, h, fractured);
-        lock_value(ui, h);
-        finish.ui(ui, h, data);
         ui.columns(2, |cols| {
             style::card(&mut cols[0], |ui| {
-                style::title(ui, "Shopping list");
-                muted(ui, "Average per finished item");
+                style::title_info(ui, "Shopping list", "Average per finished item");
                 egui::Grid::new("shopping").num_columns(3).striped(true).spacing([14.0, 5.0]).show(ui, |ui| {
                     for p in o.shopping.iter().filter(|p| p.count * p.price >= 0.002 * o.expected || p.count >= 1.0) {
                         ui.label(number(p.count));
@@ -76,8 +51,8 @@ pub fn ui(
                 });
             });
             style::card(&mut cols[1], |ui| {
-                style::title(ui, "What you throw away");
-                muted(ui, format!("{} items per finished one. Some may be worth selling.", number(o.total_discards)));
+                let tip = format!("{} items per finished one. Some may be worth selling.", number(o.total_discards));
+                style::title_info(ui, "What you throw away", &tip);
                 let w = ui.available_width() - 100.0;
                 egui::Grid::new("discards").num_columns(2).striped(true).spacing([14.0, 5.0]).show(ui, |ui| {
                     for (what, n) in o.discards.iter().filter(|d| d.1 >= 0.01) {
@@ -89,8 +64,7 @@ pub fn ui(
             });
         });
         style::card(ui, |ui| {
-            style::title(ui, "The plan by progress");
-            muted(ui, "What the best plan does most, grouped by how many of the wanted mods the item has. Counts are per finished item.");
+            style::title_info(ui, "The plan by progress", "What the best plan does most, grouped by how many of the wanted mods the item has. Counts are per finished item.");
             let total = o.stages.len();
             for s in &o.stages {
                 let share = 100.0 * s.spend / o.expected;
@@ -113,10 +87,50 @@ pub fn ui(
                 });
             }
         });
-        muted(
-            ui,
-            format!("{} item states, solved in {:.0} s, {} simulated crafts. Prices: {}, 1 Div = {} Ex.", number(h.states as f64), h.solve_seconds, number(o.runs as f64), h.price_label, number(div)),
+        lock_value(ui, h);
+        finish.ui(ui, h, data);
+        muted(ui, format!("Prices: {}, 1 Div = {} Ex", h.price_label, number(div))).on_hover_text(
+            format!("{} item states, solved in {:.0} s, {} simulated crafts", number(h.states as f64), h.solve_seconds, number(o.runs as f64)),
         );
+    });
+}
+
+/// Hidden for now: it didn't help much (Ben, 2026-12-26).
+const SHOW_EXAMPLE: bool = false;
+
+/// The last item of a typical craft, step by step.
+fn example(ui: &mut Ui, h: &Header) {
+    style::card(ui, |ui| {
+        style::title_info(
+            ui,
+            "How one item gets made",
+            "The last item of a typical craft, without its detours. Steps with a small chance work after many failed tries.",
+        );
+        let w = ui.available_width() - 300.0;
+        egui::Grid::new("example")
+            .num_columns(5)
+            .striped(true)
+            .spacing([14.0, 6.0])
+            .show(ui, |ui| {
+                for t in ["", "Item", "Do this", "Goes this way", "Cost to finish"] {
+                    muted(ui, t);
+                }
+                ui.end_row();
+                for (i, s) in h.overview.example.iter().enumerate() {
+                    muted(ui, format!("{}", i + 1));
+                    wrapped(ui, &s.item, 0.6 * w);
+                    ui.scope(|ui| {
+                        ui.visuals_mut().override_text_color = Some(style::GOLD);
+                        wrapped(ui, style::action_name(&s.action), 0.4 * w);
+                    });
+                    ui.label(percent(s.chance));
+                    ui.label(money(s.remaining, h.divine));
+                    ui.end_row();
+                }
+                ui.label("");
+                ui.label(RichText::new("Finished").strong().color(style::GOOD));
+                ui.end_row();
+            });
     });
 }
 
@@ -126,9 +140,9 @@ fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64) {
         return;
     }
     style::card(ui, |ui| {
-        style::title(ui, "Magic items worth buying");
-        muted(
+        style::title_info(
             ui,
+            "Magic items worth buying",
             "Below these prices, starting from the bought Magic item is cheaper on average than starting from a Normal base.",
         );
         let w = ui.available_width() - 320.0;
@@ -163,7 +177,11 @@ fn lock_value(ui: &mut Ui, h: &Header) {
     let Some(l) = &h.overview.lock else { return };
     let money = |x: f64| money(x, h.divine);
     style::card(ui, |ui| {
-        style::title(ui, "Is Hinekora's Lock worth it while crafting?");
+        style::title_info(
+            ui,
+            "Is Hinekora's Lock worth it while crafting?",
+            &format!("Most useful for {} on: {}", l.action, l.item),
+        );
         let verdict = if l.price < l.limit {
             "Yes: allow it in the methods and solve again."
         } else {
@@ -174,7 +192,6 @@ fn lock_value(ui: &mut Ui, h: &Header) {
             money(l.price),
             money(l.limit)
         ));
-        muted(ui, format!("Most useful for {} on: {}", l.action, l.item));
     });
 }
 
@@ -186,28 +203,23 @@ fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart]) {
     // Nobody sells one for less than the cheapest usual price.
     let worth = |price: f64| price >= 1.0;
     style::card(ui, |ui| {
-        style::title(ui, "Fractured items worth buying");
         let base = if h.actions.iter().any(|a| a == BUY_RARE) {
             "an ordinary Rare one"
         } else {
             "a Normal base"
         };
-        let (rows, rest): (Vec<_>, Vec<_>) = starts.iter().partition(|s| worth(s.offers[0].price));
-        if rows.is_empty() {
-            muted(
-                ui,
-                format!(
-                    "None: for this target, starting from {base} is cheaper than any Rare item with one fractured mod."
-                ),
-            );
-            return;
-        }
-        muted(
+        style::title_info(
             ui,
-            format!(
-                "Below these prices, starting from a Rare item with this one mod fractured is cheaper on average than starting from {base}. They already count what it costs to deal with unwanted mods. The small text is the best first step."
+            "Fractured items worth buying",
+            &format!(
+                "Below these prices, starting from a Rare item with this one mod fractured is cheaper on average than starting from {base}. They already count what it costs to deal with unwanted mods. Hover over a price for the best first step.\n\nDoes the item have more of the wanted mods? Enter it in Craft along with \"Set item...\" to see what it is worth."
             ),
         );
+        let (rows, rest): (Vec<_>, Vec<_>) = starts.iter().partition(|s| worth(s.offers[0].price));
+        if rows.is_empty() {
+            muted(ui, "None for this target");
+            return;
+        }
         let columns = first.offers.len();
         let w = ui.available_width();
         egui::Grid::new("fractured")
@@ -236,12 +248,9 @@ fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart]) {
                                 muted(ui, "not worth it");
                                 return;
                             }
-                            ui.label(format!("below {}", money(o.price, h.divine)));
                             let step = style::action_name(&h.actions[o.action]);
-                            ui.add(
-                                egui::Label::new(RichText::new(step).small().color(style::MUTED))
-                                    .wrap(),
-                            );
+                            ui.label(format!("below {}", money(o.price, h.divine)))
+                                .on_hover_text(format!("First step: {step}"));
                         });
                     }
                     ui.end_row();
@@ -251,10 +260,6 @@ fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart]) {
             let names: Vec<&str> = rest.iter().map(|s| s.fractured.as_str()).collect();
             muted(ui, format!("Not worth it: {}", names.join(", ")));
         }
-        muted(
-            ui,
-            "Does the item have more of the wanted mods? Enter it in Craft along with \"Set item...\" to see what it is worth.",
-        );
     });
 }
 

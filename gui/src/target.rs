@@ -5,7 +5,7 @@ use crate::style::{self, money, muted, number};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::side_name;
 use poe_calc::data::{Group, Side, Source};
-use poe_calc::model::{NORMAL_AFFIXES, Op};
+use poe_calc::model::NORMAL_AFFIXES;
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
     Detail, FLUXES, GameData, ItemClass, Line, Methods, NORMAL_QUALITY, Problem, SUFFIX_RUNE_ITEM,
@@ -21,7 +21,6 @@ pub struct TargetScreen {
     checked: Option<Problem>,
     error: Option<String>,
     solved: bool,
-    essences: Vec<String>,
     /// Text in the search field of the base list.
     base_search: String,
 }
@@ -34,129 +33,38 @@ pub enum Request {
     Prices,
 }
 
-fn wanted(mods: &[(&str, u32)]) -> Vec<Wanted> {
-    mods.iter()
-        .map(|m| Wanted {
-            family: m.0.into(),
-            min_level: m.1,
-        })
-        .collect()
-}
-
-/// The items from `research/`, and a quiver.
-fn examples() -> Vec<(&'static str, Problem)> {
-    let methods = Methods {
-        essences: true,
-        desecration: true,
-        forgemarks: true,
-        fracturing: false,
-        rune: false,
-        catalysts: true,
-        lock: false,
-        fluxes: true,
-        aldur: false,
-        extra_suffix: false,
-    };
-    let make = |class: &str, lines: Vec<(usize, Vec<Wanted>)>| Problem {
-        class: class.into(),
+/// The target before anything is chosen.
+fn empty() -> Problem {
+    Problem {
+        class: "crossbow".into(),
         ilvl: 82,
         base: None,
         base_price: 1.0,
-        lines: lines
-            .into_iter()
-            .map(|(count, mods)| Line { count, mods })
-            .collect(),
-        methods,
+        lines: Vec::new(),
+        methods: Methods {
+            essences: true,
+            desecration: true,
+            forgemarks: true,
+            fracturing: false,
+            rune: false,
+            catalysts: true,
+            lock: false,
+            fluxes: true,
+            aldur: false,
+            extra_suffix: false,
+        },
         detail: Detail::Fast,
-    };
-    let crossbow = |flat, pct, hybrid| {
-        make(
-            "crossbow",
-            vec![
-                (1, wanted(&[("PhysicalDamage", flat)])),
-                (1, wanted(&[("LocalPhysicalDamagePercent", pct)])),
-                (
-                    1,
-                    wanted(&[(
-                        "LocalIncreasedPhysicalDamagePercentAndAccuracyRating",
-                        hybrid,
-                    )]),
-                ),
-                (1, wanted(&[("IncreasedAttackSpeed", 30)])),
-            ],
-        )
-    };
-    vec![
-        ("Physical crossbow, T3+", crossbow(60, 60, 65)),
-        ("Physical crossbow, T2+", crossbow(65, 75, 70)),
-        (
-            "Quiver",
-            make(
-                "quiver",
-                vec![
-                    (1, wanted(&[("PhysicalDamage", 65)])),
-                    (1, wanted(&[("DamageWithWeaponTypeSkill", 60)])),
-                    (1, wanted(&[("IncreasedAttackSpeed", 60)])),
-                    (
-                        1,
-                        wanted(&[
-                            ("CriticalStrikeMultiplier", 59),
-                            ("CriticalStrikeChanceIncrease", 58),
-                        ]),
-                    ),
-                ],
-            ),
-        ),
-        (
-            "Amulet, life and Spirit",
-            make(
-                "amulet",
-                vec![
-                    (1, wanted(&[("IncreasedLife", 60)])),
-                    (1, wanted(&[("MaximumLifeIncreasePercent", 75)])),
-                    (1, wanted(&[("BaseSpirit", 54)])),
-                ],
-            ),
-        ),
-        (
-            "Strength boots (slow)",
-            make(
-                "boots_str",
-                vec![
-                    (1, wanted(&[("MovementVelocity", 65)])),
-                    (
-                        2,
-                        wanted(&[
-                            ("DefencesPercent", 65),
-                            ("BaseLocalDefences", 54),
-                            ("IncreasedLife", 60),
-                        ]),
-                    ),
-                    (1, wanted(&[("ArmourAppliesToElementalDamage", 48)])),
-                    (
-                        2,
-                        wanted(&[
-                            ("FireResistance", 82),
-                            ("ColdResistance", 82),
-                            ("LightningResistance", 82),
-                            ("ChaosResistance", 81),
-                        ]),
-                    ),
-                ],
-            ),
-        ),
-    ]
+    }
 }
 
 impl TargetScreen {
     pub fn new() -> Self {
         TargetScreen {
-            problem: examples().swap_remove(0).1,
+            problem: empty(),
             memory_gb: 8.0,
             checked: None,
             error: None,
             solved: false,
-            essences: Vec::new(),
             base_search: String::new(),
         }
     }
@@ -172,21 +80,8 @@ impl TargetScreen {
         }
         self.error = self.problem.check(data).err();
         self.solved = self.error.is_none() && cache.find(&self.problem, data).is_some();
-        self.essences.clear();
         if self.error.is_none() {
-            match self.problem.recipes(data) {
-                Ok(list) => {
-                    for r in list.iter().filter(|r| {
-                        matches!(r.action.op, Op::Essence { .. } | Op::PerfectEssence { .. })
-                    }) {
-                        let name = r.items[0].item.clone();
-                        if !self.essences.contains(&name) {
-                            self.essences.push(name);
-                        }
-                    }
-                }
-                Err(e) => self.error = Some(e),
-            }
+            self.error = self.problem.recipes(data).err();
         }
         self.checked = Some(self.problem.clone());
     }
@@ -199,20 +94,14 @@ impl TargetScreen {
         market: &Market,
         running: Option<(&Problem, Progress, f64)>,
     ) -> Option<Request> {
+        // Always allowed, also for targets from when that was a choice.
+        self.problem.methods.essences = true;
+        self.problem.methods.desecration = true;
         self.check(data, cache);
         let mut request = None;
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    muted(ui, "Examples:");
-                    for (name, p) in examples() {
-                        if ui.button(name).clicked() {
-                            self.problem = p;
-                        }
-                    }
-                });
-                ui.add_space(4.0);
                 style::card(ui, |ui| self.base(ui, data));
                 let Ok(class) = data.class(&self.problem.class) else {
                     return;
@@ -255,15 +144,11 @@ impl TargetScreen {
             {
                 let min = self.problem.min_ilvl(class);
                 let enough = self.problem.ilvl >= min;
-                ui.label(
-                    RichText::new(format!("(these mods need {min})")).color(if enough {
-                        style::MUTED
-                    } else {
-                        style::BAD
-                    }),
-                );
-                if !enough && ui.button(format!("Use {min}")).clicked() {
-                    self.problem.ilvl = min;
+                if !enough {
+                    ui.label(RichText::new(format!("These mods need {min}")).color(style::BAD));
+                    if ui.button(format!("Use {min}")).clicked() {
+                        self.problem.ilvl = min;
+                    }
                 }
             }
             ui.add_space(12.0);
@@ -281,6 +166,12 @@ impl TargetScreen {
                     .max_decimals(2)
                     .suffix(" Ex"),
             );
+            if rare_only {
+                style::info(
+                    ui,
+                    "This base is only found as a Rare item, so enter what one costs. The solver assumes that it has 4 random mods.",
+                );
+            }
         });
         let Ok(class) = data.class(&self.problem.class) else {
             return;
@@ -305,12 +196,6 @@ impl TargetScreen {
             }
             if !facts.is_empty() {
                 muted(ui, facts.join("; "));
-            }
-            if b.rare_only {
-                muted(
-                    ui,
-                    "Only found as a Rare item, so enter what one costs. The solver assumes that it has 4 random mods.",
-                );
             }
         }
         // Without a choice, warn if no base of the type is supported.
@@ -363,12 +248,10 @@ impl TargetScreen {
                 },
             );
             let normal = room - usize::from(fourth);
-            let more = if fourth {
-                ", or one more with Serle's Triumph"
-            } else {
-                ""
-            };
-            muted(ui, format!("{needed} of {normal} slots needed{more}"));
+            muted(ui, format!("{needed} / {normal}"));
+            if fourth {
+                style::info(ui, "One more fits with Serle's Triumph.");
+            }
         });
         let ilvl = self.problem.ilvl;
         let new_mod = |used: &[String]| -> Option<Wanted> {
@@ -404,7 +287,7 @@ impl TargetScreen {
                         );
                         ui.label("of these:");
                         if let Some(rune) = aldur.filter(|_| most > line.mods.len()) {
-                            muted(ui, format!("{rune} can make several of a kind")).on_hover_text("It transforms the mods of the other elements, as the last step. Tiers count as if they were of the wanted element.");
+                            style::info(ui, &format!("{rune} can make several of a kind. It transforms the mods of the other elements, as the last step. Tiers count as if they were of the wanted element."));
                         }
                     });
                 }
@@ -461,10 +344,10 @@ impl TargetScreen {
     }
 
     fn methods(&mut self, ui: &mut Ui, data: &GameData) {
-        style::title(ui, "Allowed methods");
-        muted(
+        style::title_info(
             ui,
-            "Orbs, Exaltation, Annulment and Erasure omens are always allowed, and Bloodvials for a bloodforged mod.",
+            "Optional methods",
+            "Always allowed: orbs, essences, Desecration, their omens, and Bloodvials for a bloodforged mod.",
         );
         let jewellery = takes_catalysts(&self.problem.class);
         let class = data.class(&self.problem.class).ok();
@@ -472,42 +355,54 @@ impl TargetScreen {
         let weapon = class.is_some_and(|c| c.category.ends_with("Weapons"));
         let sockets = class.map_or(0, |c| sockets(&c.category, &c.id));
         let m = &mut self.problem.methods;
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut m.forgemarks, "Forgemarks").on_hover_text("Mark mods and reforge. Slower to solve. Crimson Iron, Scarlet Hide and Vermilion Gold only work up to item level 64, so better bases need the Greater or Perfect material.");
-            ui.checkbox(&mut m.desecration, "Desecration").on_hover_text("Bones, their omens, and Essence of the Abyss.");
-            ui.checkbox(&mut m.essences, "Essences").on_hover_text("Essences that add one of the wanted mods.");
-            ui.checkbox(&mut m.fracturing, "Fracturing Orb").on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
-            if jewellery {
-                ui.checkbox(&mut m.catalysts, "Catalysts").on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
-            }
-            if resistances {
-                ui.checkbox(&mut m.fluxes, "Fluxes").on_hover_text("Turn a random elemental resistance into a wanted one, or into chaos resistance. Slower to solve.");
-            }
-            if weapon {
-                ui.checkbox(&mut m.aldur, "Runes of Aldur").on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
-            }
-            if sockets > 0 {
-                ui.checkbox(&mut m.extra_suffix, SUFFIX_RUNE_ITEM).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
-            }
-            ui.checkbox(&mut m.rune, "Astrid's Creativity").on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
-            ui.checkbox(&mut m.lock, "Hinekora's Lock").on_hover_text("Rarely worth its price. The Overview shows up to which price it would help, even if it is not allowed here.");
-        });
-        if self.problem.methods.essences {
-            let text = if self.essences.is_empty() {
-                "No essence with a known price gives a wanted mod.".to_string()
-            } else {
-                format!("Offered: {}", self.essences.join(", "))
-            };
-            muted(ui, text);
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Accuracy:");
-            ui.selectable_value(&mut self.problem.detail, Detail::Fast, "Fast").on_hover_text("Counts unwanted mods per side. Usually 1-2% too high, up to 4% with a mod from Desecration.");
-            ui.selectable_value(&mut self.problem.detail, Detail::Fine, "Detailed").on_hover_text("Tells unwanted prefixes apart. Several times slower.");
-            ui.add_space(12.0);
-            ui.label("Memory limit");
-            ui.add(egui::DragValue::new(&mut self.memory_gb).range(1.0..=128.0).speed(0.1).max_decimals(0).suffix(" GB")).on_hover_text("The solver stops with a message instead of using more than this (estimated).");
-        });
+        egui::Grid::new("methods")
+            .num_columns(2)
+            .spacing([18.0, 7.0])
+            .show(ui, |ui| {
+                muted(ui, "Expensive currencies");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut m.fracturing, "Fracturing Orb").on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
+                    ui.checkbox(&mut m.lock, "Hinekora's Lock").on_hover_text("Rarely worth its price. The Overview shows up to which price it would help, even if it is not allowed here.");
+                });
+                ui.end_row();
+                muted(ui, "Temporary mechanics");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut m.forgemarks, "Forgemarks").on_hover_text("Mark mods and reforge. Slower to solve. Crimson Iron, Scarlet Hide and Vermilion Gold only work up to item level 64, so better bases need the Greater or Perfect material.");
+                });
+                ui.end_row();
+                muted(ui, "Special runes");
+                ui.horizontal(|ui| {
+                    if weapon {
+                        ui.checkbox(&mut m.aldur, "Runes of Aldur").on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
+                    }
+                    if sockets > 0 {
+                        ui.checkbox(&mut m.extra_suffix, SUFFIX_RUNE_ITEM).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
+                    }
+                    ui.checkbox(&mut m.rune, "Astrid's Creativity").on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
+                });
+                ui.end_row();
+                if jewellery || resistances {
+                    muted(ui, "Other");
+                    ui.horizontal(|ui| {
+                        if jewellery {
+                            ui.checkbox(&mut m.catalysts, "Catalysts").on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
+                        }
+                        if resistances {
+                            ui.checkbox(&mut m.fluxes, "Fluxes").on_hover_text("Turn a random elemental resistance into a wanted one, or into chaos resistance. Slower to solve.");
+                        }
+                    });
+                    ui.end_row();
+                }
+                muted(ui, "Solver");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.problem.detail, Detail::Fast, "Fast").on_hover_text("Counts unwanted mods per side. Usually 1-2% too high, up to 4% with a mod from Desecration.");
+                    ui.selectable_value(&mut self.problem.detail, Detail::Fine, "Detailed").on_hover_text("Tells unwanted prefixes apart. Several times slower.");
+                    ui.add_space(12.0);
+                    ui.label("Memory limit");
+                    ui.add(egui::DragValue::new(&mut self.memory_gb).range(1.0..=128.0).speed(0.1).max_decimals(0).suffix(" GB")).on_hover_text("The solver stops with a message instead of using more than this (estimated).");
+                });
+                ui.end_row();
+            });
     }
 
     fn start(
@@ -561,7 +456,6 @@ impl TargetScreen {
                 if style::main_button(ui, "Open solution", true).clicked() {
                     request = Some(Request::Open(self.problem.clone()));
                 }
-                ui.label("This target is already solved.");
             } else {
                 if style::main_button(ui, "Solve", self.error.is_none()).clicked() {
                     request = Some(Request::Solve(self.problem.clone()));
@@ -579,8 +473,8 @@ impl TargetScreen {
 fn prices(ui: &mut Ui, market: &Market) -> bool {
     let set = &market.set;
     let mut clicked = false;
-    style::title(ui, "Prices");
     ui.horizontal_wrapped(|ui| {
+        style::title(ui, "Prices");
         let hours = set.age().as_secs() / 3600;
         let age = match hours {
             0 => "less than an hour old".to_string(),
@@ -599,18 +493,18 @@ fn prices(ui: &mut Ui, market: &Market) -> bool {
                 .on_disabled_hover_text("poe.ninja updates about once an hour")
                 .clicked();
         }
+        if !set.old.is_empty() {
+            style::info(
+                ui,
+                &format!(
+                    "Not traded now, so with the last known price: {}",
+                    set.old.join(", ")
+                ),
+            );
+        }
     });
     if let Some(e) = &market.error {
         ui.label(RichText::new(format!("No new prices saved. {e}")).color(style::LOW));
-    }
-    if !set.old.is_empty() {
-        muted(
-            ui,
-            format!(
-                "Not traded now, so with the last known price: {}",
-                set.old.join(", ")
-            ),
-        );
     }
     clicked
 }
