@@ -76,19 +76,20 @@ fn every_mod_is_recognised() {
                     g.tiers.len() - t,
                     stat(true)
                 );
-                let same = |text: &str| {
+                let found = |text: &str, exact: bool| {
                     let r = read_item(text, class, data()).unwrap();
                     let special = class.exclusive_groups.iter().position(|&x| x == gi);
                     let kind = special.map_or(Kind::Regular { group: gi, tier: t }, Kind::Special);
                     let found = r.item.mods.first();
                     // Some mods are listed twice, e.g. once more for a rune.
-                    found.is_some_and(|m| m.kind == kind || crate::text(class, m) == tier.stat)
+                    let same = |m: &ItemMod| !exact && crate::text(class, m) == tier.stat;
+                    found.is_some_and(|m| m.kind == kind || same(m))
                 };
                 total += 1;
-                if !same(&detailed) {
+                if !found(&detailed, true) {
                     wrong.push(format!("{}: {}", class.id, tier.stat));
                 }
-                if !same(&format!("{start}{}{tag}\n", stat(false))) {
+                if !found(&format!("{start}{}{tag}\n", stat(false)), false) {
                     plain_wrong += 1;
                 }
             }

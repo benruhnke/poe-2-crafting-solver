@@ -4,7 +4,7 @@ use poe_calc::craft::*;
 use poe_calc::data::Side;
 use poe_calc::lock::can_foresee;
 use poe_calc::moddata::repo_db;
-use poe_calc::model::{Op, State};
+use poe_calc::model::{GOOD, Op, State};
 use poe_calc::prices::PriceSet;
 use poe_calc::problem::*;
 use poe_calc::solution::{Cache, Solution, Status};
@@ -1229,4 +1229,48 @@ fn fractured_starts_break_even_at_their_price() {
     }
     let key = |methods| problem("amulet", methods, spirit).key(data()).unwrap();
     assert!(key(only_orbs).contains("fractured starts") && !key(ALL).contains("fractured starts"));
+}
+
+/// A mod that blocks a wanted one is not just another unwanted mod: the solver must know that the
+/// wanted one can't be added next to it.
+#[test]
+fn blocking_mods_block_the_wanted_one() {
+    let wanted = [
+        ("two_hand_mace", "PhysicalDamage", 75),
+        ("two_hand_mace", "LocalPhysicalDamagePercent", 60),
+        ("ring", "FireResistance", 60),
+        ("amulet", "IncreasedLife", 60),
+    ];
+    let (mut low, mut others) = (0, 0);
+    for (class, family, level) in wanted {
+        let b = exact_bench(&problem(class, ALL, &[(1, &[(family, level)])]));
+        let exalt = (0..b.recipes.len()).find(|&a| b.recipes[a].action.name == "Exalt");
+        let exalt = exalt.expect("Exalt is always offered");
+        let hit = |m: ItemMod| {
+            let it = Item {
+                rarity: ItemRarity::Rare,
+                mods: vec![m],
+                ..Item::base()
+            };
+            let after = b.kernel(&it, exalt).expect("there is room");
+            after.iter().any(|(s, _)| s.tgt[0] == GOOD)
+        };
+        let side = b.model.pool.groups[b.model.targets[0].group].side;
+        assert!(hit(ItemMod::new(Kind::Other(side.into()))));
+        for (group, g) in b.class.pool.groups.iter().enumerate() {
+            for tier in 0..g.tiers.len() {
+                let kind = Kind::Regular { group, tier };
+                match b.wanted(kind) {
+                    Some(true) => continue,
+                    Some(false) => low += 1,
+                    None if b.blocks(kind) => others += 1,
+                    None => continue,
+                }
+                let text = b.mod_text(kind);
+                assert!(!hit(ItemMod::new(kind)), "{class}: {text} blocks {family}");
+            }
+        }
+    }
+    println!("{low} low tiers, {others} other mods");
+    assert!(low > 20 && others > 0);
 }

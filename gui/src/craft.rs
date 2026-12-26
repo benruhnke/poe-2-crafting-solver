@@ -771,11 +771,13 @@ impl CraftScreen {
                     }
                 }
                 let is_special = |m: &ItemMod| matches!(m.kind, Kind::Special(_) | Kind::Mark(_));
-                let (listed, rest): (Vec<&AddOption>, Vec<&AddOption>) = p
-                    .options
-                    .iter()
-                    .partition(|o| b.wanted(o.0.kind).is_some() || is_special(&o.0));
-                // Unwanted mods: which one hardly matters, so one click per side is enough.
+                let (listed, rest): (Vec<&AddOption>, Vec<&AddOption>) =
+                    p.options.iter().partition(|o| {
+                        let k = o.0.kind;
+                        b.wanted(k).is_some() || b.blocks(k) || is_special(&o.0)
+                    });
+                // The rest is unwanted: which one hardly matters, so one click per side is enough.
+                // Too low tiers of wanted mods are not among them, because they block those mods.
                 let others = |ui: &mut Ui, chosen: &mut Option<ItemMod>| {
                     ui.horizontal_wrapped(|ui| {
                         for side in [Side::Prefix, Side::Suffix] {
@@ -791,9 +793,10 @@ impl CraftScreen {
                             };
                             if ui
                                 .button(
-                                    RichText::new(format!("An unwanted {}{odds}", side_name(side)))
+                                    RichText::new(format!("Any other {}{odds}", side_name(side)))
                                         .strong(),
                                 )
+                                .on_hover_text(OTHER)
                                 .clicked()
                             {
                                 *chosen = Some(ItemMod {
@@ -804,17 +807,11 @@ impl CraftScreen {
                         }
                     });
                 };
-                if reveal.is_none() {
-                    others(ui, &mut chosen);
-                }
                 mod_rows(ui, b, divine, "wanted", listed.into_iter(), &mut chosen);
-                if reveal.is_some() {
-                    others(ui, &mut chosen);
-                }
+                others(ui, &mut chosen);
                 if !rest.is_empty() {
-                    let exact = egui::CollapsingHeader::new("Enter the exact unwanted mod").show(
-                        ui,
-                        |ui| {
+                    let exact =
+                        egui::CollapsingHeader::new("Enter the exact other mod").show(ui, |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.search)
                                     .hint_text("Search, e.g. fire")
@@ -827,8 +824,7 @@ impl CraftScreen {
                                     .all(|w| b.mod_text(o.0.kind).to_lowercase().contains(w))
                             });
                             mod_rows(ui, b, divine, "unwanted", found, &mut chosen);
-                        },
-                    );
+                        });
                     exact.header_response.on_hover_text(
                         "Only needed if you want the item to look right, or for exact odds later",
                     );
@@ -1039,6 +1035,7 @@ impl CraftScreen {
             for side in [Side::Prefix, Side::Suffix] {
                 if ui
                     .button(format!("An unwanted {}", side_name(side)))
+                    .on_hover_text(OTHER)
                     .clicked()
                 {
                     item.mods.push(ItemMod::new(Kind::Other(side.into())));
@@ -1082,7 +1079,7 @@ impl CraftScreen {
         // Without a search, show the wanted mods.
         kinds.retain(|&k| {
             if words.trim().is_empty() {
-                b.wanted(k).is_some()
+                b.wanted(k).is_some() || b.blocks(k)
             } else {
                 words
                     .split_whitespace()
@@ -1227,6 +1224,8 @@ fn number_int(n: usize) -> String {
     }
 }
 
+const OTHER: &str = "A wanted mod at a too low tier doesn't belong here: it blocks the wanted tier, so choose it from the list.";
+
 type AddOption = (ItemMod, Option<f64>, Option<f64>);
 
 /// Possible new mods, one row per family with a button for each tier. Wanted and too low tiers get
@@ -1339,7 +1338,7 @@ fn action_button(ui: &mut Ui, name: &str, width: f32) -> bool {
     .inner
 }
 
-/// Text of a mod: green if wanted, orange if its tier is too low.
+/// Text of a mod: green if wanted, orange if it blocks a wanted one, e.g. at a too low tier.
 fn mod_label(b: &Bench, m: &ItemMod) -> RichText {
     let tier = b.tier_text(m.kind);
     let mut text = if tier.is_empty() {
@@ -1363,6 +1362,7 @@ fn mod_color(b: &Bench, kind: Kind, text: String) -> RichText {
     match b.wanted(kind) {
         Some(true) => RichText::new(text).color(style::GOOD),
         Some(false) => RichText::new(text).color(style::LOW),
+        None if b.blocks(kind) => RichText::new(text).color(style::LOW),
         None => RichText::new(text),
     }
 }
