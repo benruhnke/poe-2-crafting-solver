@@ -216,6 +216,17 @@ pub struct MagicStart {
     pub alternatives: Vec<Vec<Kind>>,
 }
 
+/// See `Bench::worth`.
+#[derive(Clone, Copy, Debug)]
+pub struct Worth {
+    /// Expected cost to finish the item.
+    pub cost: f64,
+    /// The price below which buying it beats starting from a base of your own.
+    pub price: f64,
+    /// Does the solution know exactly this item?
+    pub exact: bool,
+}
+
 /// What a Rare item with one fractured, wanted mod is worth. See `Bench::fractured_starts`.
 #[derive(Clone, Debug)]
 pub struct FracturedStart {
@@ -728,12 +739,15 @@ impl Bench {
         out
     }
 
-    /// The price below which buying this item beats starting from a base of your own, and whether
-    /// the solution knows exactly this item.
-    pub fn worth(&self, it: &Item) -> (f64, bool) {
+    /// What it costs to go on with this item, and what that makes it worth.
+    pub fn worth(&self, it: &Item) -> Worth {
         let a = self.advise(it);
         let price = self.solution.header.overview.expected - a.cost;
-        (price.max(0.0), a.exact)
+        Worth {
+            cost: a.cost,
+            price: price.max(0.0),
+            exact: a.exact,
+        }
     }
 
     /// How the base is found. If it is never Normal, a Normal item stands for the next one to buy.
