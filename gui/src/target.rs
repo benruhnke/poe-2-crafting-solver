@@ -6,7 +6,6 @@ use crate::style::{self, money, muted, number};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::side_name;
 use poe_calc::data::{Group, Side, Source};
-use poe_calc::model::NORMAL_AFFIXES;
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
     Detail, FLUXES, GameData, ItemClass, LOCK, Line, Methods, NORMAL_QUALITY, Problem,
@@ -128,18 +127,31 @@ impl TargetScreen {
         ui.horizontal(|ui| {
             if let Some(class) = class_picker(ui, data, &self.problem.class) {
                 self.problem.class = class;
+                if data
+                    .class(&self.problem.class)
+                    .is_ok_and(ItemClass::is_jewel)
+                {
+                    // Not shown: every item level is enough.
+                    self.problem.ilvl = empty().ilvl;
+                }
                 self.problem.base = None;
                 self.problem.lines.clear();
             }
             if let Ok(class) = data.class(&self.problem.class)
                 && !class.bases.is_empty()
+                && !class.is_jewel()
             {
                 base_picker(ui, class, &mut self.base_search, &mut self.problem.base);
             }
         });
+        let jewel = data
+            .class(&self.problem.class)
+            .is_ok_and(ItemClass::is_jewel);
         ui.horizontal(|ui| {
-            ui.label("Item level");
-            ui.add(egui::DragValue::new(&mut self.problem.ilvl).range(65..=100));
+            if !jewel {
+                ui.label("Item level");
+                ui.add(egui::DragValue::new(&mut self.problem.ilvl).range(65..=100));
+            }
             if let Ok(class) = data.class(&self.problem.class)
                 && !self.problem.lines.is_empty()
             {
@@ -152,7 +164,9 @@ impl TargetScreen {
                     }
                 }
             }
-            ui.add_space(12.0);
+            if !jewel {
+                ui.add_space(12.0);
+            }
             let class = data.class(&self.problem.class).ok();
             let rare_only = class.is_some_and(|c| self.problem.rare_only(c) == Ok(true));
             ui.label(if rare_only {
@@ -187,7 +201,7 @@ impl TargetScreen {
                 facts.push(format!("Maximum quality {}%", b.max_quality));
             }
             let [prefixes, suffixes] = b.max_affixes();
-            if [prefixes, suffixes] != NORMAL_AFFIXES {
+            if [prefixes, suffixes] != class.normal_affixes() {
                 let [p, s] = [prefixes, suffixes].map(|n| n.saturating_sub(2));
                 facts.push(if b.rare_only {
                     format!("Up to {prefixes} + {suffixes} affixes")
@@ -226,10 +240,16 @@ impl TargetScreen {
             .iter()
             .flat_map(|l| l.mods.iter().map(|w| w.family.clone()))
             .collect();
-        let mut room = self.problem.max_affixes(class).unwrap_or(NORMAL_AFFIXES)[side as usize];
-        // Serle's Triumph.
-        let fourth = side == Side::Suffix && sockets(&class.category, &class.id) > 0;
-        room += usize::from(fourth);
+        let most = self.problem.max_affixes(class);
+        let normal = most.unwrap_or(class.normal_affixes())[side as usize];
+        // What can make room for one more.
+        let more = if class.is_jewel() {
+            Some("Potent Liquid Contempt, which also takes a slot on the other side")
+        } else {
+            (side == Side::Suffix && sockets(&class.category, &class.id) > 0)
+                .then_some(SUFFIX_RUNE_ITEM)
+        };
+        let room = normal + usize::from(more.is_some());
         let most_per_line = self.problem.most_per_line(class);
         let aldur = self.problem.aldur_rune(class);
         let needed: usize = self
@@ -248,10 +268,9 @@ impl TargetScreen {
                     "Suffixes"
                 },
             );
-            let normal = room - usize::from(fourth);
             muted(ui, format!("{needed} / {normal}"));
-            if fourth {
-                style::info(ui, "One more fits with Serle's Triumph.");
+            if let Some(what) = more {
+                style::info(ui, &format!("One more fits with {what}."));
             }
         });
         let ilvl = self.problem.ilvl;
@@ -345,17 +364,22 @@ impl TargetScreen {
     }
 
     fn methods(&mut self, ui: &mut Ui, data: &GameData) {
+        let class = data.class(&self.problem.class).ok();
         style::title_info(
             ui,
             "Optional methods",
-            "Always allowed: orbs, essences, Desecration, their omens, and Bloodvials for a bloodforged mod.",
+            if class.is_some_and(ItemClass::is_jewel) {
+                "Always allowed: orbs, liquid emotions, Desecration, and their omens."
+            } else {
+                "Always allowed: orbs, essences, Desecration, their omens, and Bloodvials for a bloodforged mod."
+            },
         );
         let jewellery = takes_catalysts(&self.problem.class);
-        let class = data.class(&self.problem.class).ok();
         let resistances = class.is_some_and(|c| c.pool.group_index(FLUXES[0].1).is_ok());
         let weapon = class.is_some_and(|c| c.category.ends_with("Weapons"));
         let sockets = class.map_or(0, |c| sockets(&c.category, &c.id));
         let material = class.and_then(|c| c.forgemarks.last()).map(String::as_str);
+        let jewel = class.is_some_and(ItemClass::is_jewel);
         let m = &mut self.problem.methods;
         egui::Grid::new("methods")
             .num_columns(2)
@@ -363,33 +387,42 @@ impl TargetScreen {
             .show(ui, |ui| {
                 muted(ui, "Expensive currencies");
                 ui.horizontal(|ui| {
- ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.spacing_mut().item_spacing.x = 18.0;
                     ui.checkbox(&mut m.fracturing, labelled(ui, Some("Fracturing Orb"), "Fracturing Orb")).on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
                     ui.checkbox(&mut m.lock, labelled(ui, Some(LOCK), LOCK)).on_hover_text("Rarely worth its price. The Overview shows up to which price it would help, even if it is not allowed here.");
                 });
                 ui.end_row();
                 muted(ui, "Temporary mechanics");
                 ui.horizontal(|ui| {
- ui.spacing_mut().item_spacing.x = 18.0;
-                    ui.checkbox(&mut m.forgemarks, labelled(ui, material, "Forgemarks")).on_hover_text("Mark mods and reforge. Slower to solve. Crimson Iron, Scarlet Hide and Vermilion Gold only work up to item level 64, so better bases need the Greater or Perfect material.");
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.checkbox(&mut m.forgemarks, labelled(ui, material, "Forgemarks")).on_hover_text(if jewel {
+                        "Mark mods with Raw Bloodstone and reforge. Slower to solve."
+                    } else {
+                        "Mark mods and reforge. Slower to solve. Crimson Iron, Scarlet Hide and Vermilion Gold only work up to item level 64, so better bases need the Greater or Perfect material."
+                    });
                 });
                 ui.end_row();
-                muted(ui, "Special runes");
-                ui.horizontal(|ui| {
- ui.spacing_mut().item_spacing.x = 18.0;
-                    if weapon {
-                        ui.checkbox(&mut m.aldur, labelled(ui, Some("Breath of Aldur"), "Runes of Aldur")).on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
-                    }
-                    if sockets > 0 {
-                        ui.checkbox(&mut m.extra_suffix, labelled(ui, Some(SUFFIX_RUNE_ITEM), SUFFIX_RUNE_ITEM)).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
-                    }
-                    ui.checkbox(&mut m.rune, labelled(ui, Some("Astrid's Creativity"), "Astrid's Creativity")).on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
-                });
-                ui.end_row();
+                if jewel {
+                    // Without sockets, hidden choices from the last item must not count.
+                    (m.rune, m.aldur, m.extra_suffix) = (false, false, false);
+                } else {
+                    muted(ui, "Special runes");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 18.0;
+                        if weapon {
+                            ui.checkbox(&mut m.aldur, labelled(ui, Some("Breath of Aldur"), "Runes of Aldur")).on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
+                        }
+                        if sockets > 0 {
+                            ui.checkbox(&mut m.extra_suffix, labelled(ui, Some(SUFFIX_RUNE_ITEM), SUFFIX_RUNE_ITEM)).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
+                        }
+                        ui.checkbox(&mut m.rune, labelled(ui, Some("Astrid's Creativity"), "Astrid's Creativity")).on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
+                    });
+                    ui.end_row();
+                }
                 if jewellery || resistances {
                     muted(ui, "Other");
                     ui.horizontal(|ui| {
- ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.spacing_mut().item_spacing.x = 18.0;
                         if jewellery {
                             ui.checkbox(&mut m.catalysts, labelled(ui, Some("Flesh Catalyst"), "Catalysts")).on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
                         }
@@ -583,7 +616,7 @@ fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut O
                     if b.max_quality != NORMAL_QUALITY {
                         notes.push(format!("quality {}%", b.max_quality));
                     }
-                    if b.max_affixes() != NORMAL_AFFIXES {
+                    if b.max_affixes() != class.normal_affixes() {
                         let [prefixes, suffixes] = b.max_affixes();
                         notes.push(format!("{prefixes} + {suffixes} affixes"));
                     }
@@ -650,9 +683,11 @@ fn best_tier(class: &ItemClass, gi: usize, g: &Group, ilvl: u32) -> Wanted {
 fn source_text(class: &ItemClass, s: Source) -> String {
     match s {
         Source::Normal => "Base Item".into(),
-        Source::Desecration(lich) => {
+        Source::Desecration(None) => "Desecrated".into(),
+        Source::Desecration(Some(lich)) => {
             format!("Desecrated ({})", ["Amanamu", "Ulaman", "Kurgal"][lich])
         }
+        Source::Essence if class.is_jewel() => "Liquid emotion".into(),
         Source::Essence => "Essence".into(),
         Source::Bloodforged => "Bloodforged".into(),
         Source::Rune(r) => class.pool_runes[r].clone(),
@@ -701,7 +736,7 @@ fn mod_picker(
             groups.sort_by_key(|(_, g)| match g.source {
                 Source::Normal => 0,
                 Source::Essence => 1,
-                Source::Desecration(lich) => 2 + lich,
+                Source::Desecration(lich) => 2 + lich.unwrap_or(0),
                 Source::Bloodforged => 5,
                 Source::Rune(r) => 6 + r,
                 Source::Transformed => usize::MAX,
@@ -767,11 +802,21 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
                 icons::icon(ui, item, icons::SMALL);
             }
             muted(ui, from).on_hover_text(&g.tiers[0].stat);
+            if class.is_jewel() {
+                return;
+            }
             ui.label(
                 RichText::new(format!("ilvl: {}", g.tiers[0].level))
                     .color(level_color(g.tiers[0].level)),
             );
         });
+        return;
+    }
+    if class.is_jewel() {
+        // One tier only. Say so if there is another way to get the mod.
+        let emotion = class.essences.iter().find(|e| e.group == gi);
+        let also = emotion.map_or(String::new(), |e| format!(", also from {}", e.currency));
+        muted(ui, format!("{}{also}", g.tiers[0].stat));
         return;
     }
     let text = |i: usize, n: usize| {

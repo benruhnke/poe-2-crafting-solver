@@ -14,7 +14,6 @@ mod target;
 use craft::CraftScreen;
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::data::{Side, Source};
-use poe_calc::model::NORMAL_AFFIXES;
 use poe_calc::prices::{MAX_AGE, PriceSet};
 use poe_calc::problem::{GameData, ItemClass, NORMAL_QUALITY, Problem, Wanted, group_label, solve};
 use poe_calc::solution::{Cache, Entry, Solution, Status};
@@ -179,7 +178,7 @@ fn wanted_mods(data: &GameData, p: &Problem) -> Vec<(usize, Vec<WantedMod>)> {
     let wanted = |w: &Wanted| {
         let gi = class.pool.groups.iter().position(|g| g.name == w.family)?;
         let g = &class.pool.groups[gi];
-        let tier = if g.source == Source::Normal {
+        let tier = if g.source == Source::Normal && !class.is_jewel() {
             let first = g.tiers.iter().position(|t| t.level >= w.min_level)?;
             let n = g.tiers.len() - first;
             format!("T{n}{}", if n > 1 { "+" } else { "" })
@@ -206,7 +205,7 @@ fn wanted_mods(data: &GameData, p: &Problem) -> Vec<(usize, Vec<WantedMod>)> {
 fn base_name(class: &ItemClass, p: &Problem) -> String {
     let differs = class.bases.iter().find(|b| {
         Some(&b.name) == p.base.as_ref()
-            && (b.max_quality != NORMAL_QUALITY || b.max_affixes() != NORMAL_AFFIXES)
+            && (b.max_quality != NORMAL_QUALITY || b.max_affixes() != class.normal_affixes())
     });
     differs.map_or(&class.name, |b| &b.name).clone()
 }
@@ -385,10 +384,15 @@ impl App {
                                 });
                             });
                         });
-                        for (count, mods) in wanted_mods(data, &h.problem) {
+                        let wanted = wanted_mods(data, &h.problem);
+                        // Most jewels have nothing to show in front of the mods.
+                        let mut all = wanted.iter().flat_map(|l| &l.1);
+                        let front = all.any(|m| !m.tier.is_empty() || m.item.is_some());
+                        for (count, mods) in wanted {
                             let rows = |ui: &mut Ui| {
                                 for m in &mods {
-                                    style::mod_row(ui, m.side, &m.tier, m.item.as_deref(), &m.name);
+                                    let tier = front.then_some(m.tier.as_str());
+                                    style::mod_row(ui, m.side, tier, m.item.as_deref(), &m.name);
                                 }
                             };
                             if mods.len() > 1 {

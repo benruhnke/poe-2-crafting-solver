@@ -79,6 +79,8 @@ pub enum Rarity {
 
 /// Prefixes and suffixes a Rare item has room for, unless its base changes that.
 pub const NORMAL_AFFIXES: [usize; 2] = [3, 3];
+/// The same for jewels.
+pub const JEWEL_AFFIXES: [usize; 2] = [2, 2];
 
 /// Short list of small numbers, stored inline: states are copied millions of times.
 pub type Counts = SmallVec<[u8; 24]>;
@@ -257,8 +259,13 @@ pub enum Op {
     /// Perfect or Corrupted Essence with a fixed target mod (e.g. Hysteria on boots). Rare without
     /// that group: remove 1 random mod (side = Crystallisation omen), then add the mod. If the
     /// mod's own side is full, the removal is restricted to that side.
+    ///
+    /// Liquid emotions on jewels work the same. Some give one of two mods, a prefix or a suffix
+    /// (`or`: the second one, at the same level): the one that fits after the removal, or if both
+    /// do, each with 50% [GUESS].
     PerfectEssence {
         group: usize,
+        or: Option<usize>,
         level: u32,
         side: Option<Side>,
     },
@@ -335,6 +342,9 @@ pub struct ModelOptions {
     /// Prefixes and suffixes a Rare item of this base has room for: `NORMAL_AFFIXES`, or more or
     /// less if the base says so.
     pub max_affixes: [usize; 2],
+    /// Jewels normally have room for 2 prefixes and 2 suffixes instead of 3, and Forgemarks only
+    /// work on Rare ones.
+    pub jewel: bool,
 }
 
 /// Catalyst quality on an item, together with the Omen of Catalysing Exaltation.
@@ -374,6 +384,8 @@ pub struct Model {
     /// Groups that share a family with others, and those others, if a target from outside the
     /// normal pool is involved. They can't be on one item.
     conflicts: Vec<(usize, Vec<usize>)>,
+    /// Groups that make room for more mods, see `Group::more_affixes`, if they can be on the item.
+    room_groups: Vec<usize>,
     /// Regular groups that share a family with desecration-only mods.
     pub clashes: Vec<FamilyClash>,
     /// Rule "an item can only have 1 crafted modifier" (on by default).
@@ -469,11 +481,22 @@ impl Model {
                 || bloodforged(g)
                 || from_rune(g)
         };
+        let lumped = |g: usize| match pool.groups[g].side {
+            Side::Suffix => options.lump_suffix_junk,
+            Side::Prefix => options.lump_prefix_junk,
+        };
+        // Mods of jewels can share a family without being tiers of one mod. If neither is wanted
+        // and they are only counted, this is left out.
+        let normal_clash = |a: usize, b: usize| {
+            let normal = |g: usize| pool.groups[g].source == Source::Normal;
+            normal(a) && normal(b) && (is_target(a) || is_target(b) || !lumped(a) && !lumped(b))
+        };
         let conflicts: Vec<(usize, Vec<usize>)> = (0..pool.groups.len())
             .map(|a| {
                 let clash = |b: usize| {
                     a != b
-                        && (special_target(a)
+                        && (normal_clash(a, b)
+                            || special_target(a)
                             || special_target(b)
                             || bloodforged(a)
                             || bloodforged(b)
@@ -526,10 +549,7 @@ impl Model {
             let any_tier = (0..options.catalysts.len())
                 .map(|c| sig.iter().any(|t| t.2[c]))
                 .collect();
-            let lump = match g.side {
-                Side::Suffix => options.lump_suffix_junk,
-                Side::Prefix => options.lump_prefix_junk,
-            };
+            let lump = lumped(gi);
             let key = if from_rune(gi) && alone(gi) {
                 // Together, but apart from the normal groups, because they need the rune.
                 let mut key = vec![(u32::MAX, 0, vec![])];
@@ -571,7 +591,14 @@ impl Model {
             })
             .collect();
         let rune_groups = (0..pool.groups.len()).filter(|&g| from_rune(g)).collect();
+        let gives_room = |&g: &usize| pool.groups[g].more_affixes != [0, 0];
+        let can_be_there = |g: &usize| !matches!(slot_of_group[*g], Slot::Class(usize::MAX));
+        let room_groups = (0..pool.groups.len())
+            .filter(gives_room)
+            .filter(can_be_there)
+            .collect();
         let mut m = Model {
+            room_groups,
             pool,
             ilvl,
             targets,
@@ -827,7 +854,7 @@ impl Model {
             let given = [0, 1, 2].map(|l| {
                 exclusives
                     .iter()
-                    .filter(|e| e.side == side && e.lich == l)
+                    .filter(|e| e.side == side && e.lich_slot() == l)
                     .count()
             });
             if given != counts {
@@ -873,7 +900,7 @@ impl Model {
                     });
                     clashes.len() - 1
                 });
-            clashes[k].per_lich[e.lich] += 1;
+            clashes[k].per_lich[e.lich_slot()] += 1;
         }
         // Groups with a class of their own keep it (essence groups, or simply unique tiers).
         let mut own: Vec<usize> = self
@@ -968,7 +995,7 @@ impl Model {
         let blocked = self.blocked_groups(s);
         let fits = |i: usize| match self.pool.groups[self.targets[i].group].source {
             Source::Desecration(l) => {
-                lich.is_none_or(|x| x == l)
+                lich.is_none_or(|x| Some(x) == l)
                     && self.target_side(i) == side
                     && s.tgt[i] == ABSENT
                     && !blocked.contains(&self.targets[i].group)
@@ -1392,9 +1419,14 @@ impl Model {
     /// with +2 prefixes and -2 suffixes, a Magic item has 3 and 0, a Rare one 5 and 1.
     pub fn capacity(&self, rarity: Rarity, side: Side) -> usize {
         let rare = self.options.max_affixes[side as usize];
+        let normal = if self.options.jewel {
+            JEWEL_AFFIXES
+        } else {
+            NORMAL_AFFIXES
+        };
         match rarity {
             Rarity::Normal => 0,
-            Rarity::Magic => (1 + rare).saturating_sub(NORMAL_AFFIXES[side as usize]),
+            Rarity::Magic => (1 + rare).saturating_sub(normal[side as usize]),
             Rarity::Rare => rare,
         }
     }
@@ -1405,16 +1437,36 @@ impl Model {
         self.capacity(rarity, side) + usize::from(more)
     }
 
-    /// Affix slots on a side of a Rare item with every rune that is offered.
+    /// Affix slots on a side of a Rare item with every rune that is offered, but without the mods of
+    /// `Group::more_affixes`.
     pub fn most_affixes(&self, side: Side) -> usize {
         let more = side == Side::Suffix && self.suffix_rune;
         self.options.max_affixes[side as usize] + usize::from(more)
     }
 
+    /// Affix slots on a side of this item.
+    pub fn slots(&self, s: &State, side: Side) -> usize {
+        let present = self
+            .room_groups
+            .iter()
+            .filter(|&&g| self.group_present(s, g));
+        let more = present.map(|&g| self.pool.groups[g].more_affixes[side as usize]);
+        self.capacity_with(s.rarity, side, s.runes) + more.sum::<usize>()
+    }
+
+    /// The most affix slots that a side of this item can ever have. A mod that makes room is
+    /// fractured, so its choice of a side is final.
+    fn most_slots(&self, s: &State, side: Side) -> usize {
+        let more = |g: &usize| self.pool.groups[*g].more_affixes[side as usize];
+        let present = |g: &&usize| self.group_present(s, **g);
+        let known = self.room_groups.iter().find(present).map(more);
+        let possible = || self.room_groups.iter().map(more).max().unwrap_or(0);
+        self.most_affixes(side) + known.unwrap_or_else(possible)
+    }
+
     /// Free affix slots on a side.
     fn room(&self, s: &State, side: Side) -> usize {
-        self.capacity_with(s.rarity, side, s.runes)
-            .saturating_sub(self.count(s, side))
+        self.slots(s, side).saturating_sub(self.count(s, side))
     }
 
     pub fn has_fracture(&self, s: &State) -> bool {
@@ -1459,7 +1511,7 @@ impl Model {
             wasted[self.target_side(i) as usize] += 1;
         }
         let sides = [Side::Prefix, Side::Suffix].into_iter();
-        let mut sides = sides.map(|x| (x as usize, self.most_affixes(x)));
+        let mut sides = sides.map(|x| (x as usize, self.most_slots(s, x)));
         sides.any(|(side, most)| needed[side] + wasted[side] > most)
     }
 
@@ -1680,9 +1732,9 @@ impl Model {
     /// sum pi_i = present (successive-sampling approximation).
     fn compute_free_weight(&self, ci: usize, f: LevelFilter, present: usize) -> f64 {
         let g = &self.classes[ci].groups;
-        // Mods of a rune that share a family: only one of them fits on an item.
+        // If all share a family, only one of them fits on an item.
         let families = |g: usize| &self.pool.groups[g].families;
-        if present > 0 && g.len() > 1 && families(g[0]) == families(g[1]) {
+        if present > 0 && g.len() > 1 && g.iter().all(|&x| families(x) == families(g[0])) {
             return 0.0;
         }
         let fw: Vec<f64> = g.iter().map(|&gi| self.split_weight(gi, f, 0).0).collect();
@@ -2581,47 +2633,38 @@ impl Model {
                 }
                 d
             }
-            Op::PerfectEssence { group, level, side } => {
-                let slot = self.slot_of_group[*group];
+            Op::PerfectEssence {
+                group,
+                or,
+                level,
+                side,
+            } => {
+                let blocked = self.blocked_groups(s);
+                let refused = |g: &usize| {
+                    matches!(self.slot_of_group[*g], Slot::Class(usize::MAX))
+                        || self.group_present(s, *g)
+                        || blocked.contains(g)
+                };
                 if s.rarity != Rarity::Rare
-                    || matches!(slot, Slot::Class(usize::MAX))
-                    || self.group_present(s, *group)
-                    || self.blocked_groups(s).contains(group)
+                    || refused(group)
+                    || or.iter().any(refused)
                     || self.crafted_blocked(s)
                 {
                     return None;
                 }
                 let own = self.pool.groups[*group].side;
-                let full = self.room(s, own) == 0;
+                // Of two mods, one always fits.
+                let full = or.is_none() && self.room(s, own) == 0;
                 if full && side.is_some_and(|x| x != own) {
                     return None;
                 }
-                let fractured = self.pool.groups[*group].max_quality > 0;
-                let mut d = self.remove_dist(s, if full { Some(own) } else { *side }, false);
-                for (n, _) in &mut d {
-                    let code = match slot {
-                        Slot::Target(i) => {
-                            n.tgt[i] = if *level >= self.targets[i].min_level {
-                                GOOD
-                            } else {
-                                BAD
-                            };
-                            n.tgt_lvl[i] = self.target_bucket(i, *level) as u8;
-                            i
-                        }
-                        Slot::Class(ci) => {
-                            n.junk[ci] += 1;
-                            if !fractured {
-                                let h = self.hidx(own, self.bucket(*level));
-                                n.hist[h] += 1;
-                            }
-                            self.targets.len() + ci
-                        }
-                    };
-                    self.set_crafted(n, 1 + code);
-                    if fractured {
-                        self.lock(n, code);
-                    }
+                let mut d = Vec::new();
+                for (n, p) in self.remove_dist(s, if full { Some(own) } else { *side }, false) {
+                    let mut fits: SmallVec<[usize; 2]> = smallvec![*group];
+                    fits.extend(*or);
+                    fits.retain(|g| self.room(&n, self.pool.groups[*g].side) > 0);
+                    let p = p / fits.len() as f64;
+                    d.extend(fits.iter().map(|&g| (self.with_crafted(&n, g, *level), p)));
                 }
                 d
             }
@@ -2788,6 +2831,36 @@ impl Model {
                 .map(|(x, p)| (self.project(x), p))
                 .collect(),
         ))
+    }
+
+    /// Add the mod of a Perfect Essence.
+    fn with_crafted(&self, s: &State, group: usize, level: u32) -> State {
+        let mut n = s.clone();
+        let fractured = self.pool.groups[group].always_fractured();
+        let code = match self.slot_of_group[group] {
+            Slot::Target(i) => {
+                n.tgt[i] = if level >= self.targets[i].min_level {
+                    GOOD
+                } else {
+                    BAD
+                };
+                n.tgt_lvl[i] = self.target_bucket(i, level) as u8;
+                i
+            }
+            Slot::Class(ci) => {
+                n.junk[ci] += 1;
+                if !fractured {
+                    let h = self.hidx(self.pool.groups[group].side, self.bucket(level));
+                    n.hist[h] += 1;
+                }
+                self.targets.len() + ci
+            }
+        };
+        self.set_crafted(&mut n, 1 + code);
+        if fractured {
+            self.lock(&mut n, code);
+        }
+        n
     }
 
     /// The state that stands for `s` among those that are merged with it.

@@ -6,6 +6,7 @@
 //! `coe.json`, the export of Craft of Exile (`coe.rs`). All base items come from `coe.json`.
 //! `desecrated_lich.tsv` and `extra_mods.tsv` fill gaps of that export. `bloodforged_mods.tsv` has the
 //! modifiers from Bloodmarks of all classes, `rune_mods.tsv` those that runes like Thrud's Might add.
+//! `liquid_emotions.tsv` has what those give on jewels, as rows of the section `perfect_essence`.
 //! `mod_equivalents.tsv` says what fluxes and the runes of Aldur make of a modifier. `catalysts.tsv` has the
 //! modifier tag that each jewellery catalyst enhances. Columns of modifiers are found by name.
 
@@ -23,6 +24,7 @@ const EXPORT: &str = "coe.json";
 const LICHES: &str = "desecrated_lich.tsv";
 const EXTRA: &str = "extra_mods.tsv";
 const BLOODFORGED: &str = "bloodforged_mods.tsv";
+const EMOTIONS: &str = "liquid_emotions.tsv";
 const RUNES: &str = "rune_mods.tsv";
 const EQUIVALENTS: &str = "mod_equivalents.tsv";
 const SECTIONS: [&str; 7] = [
@@ -83,6 +85,7 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
         None
     };
     let extra = read_optional(EXTRA)?;
+    let emotions = read_optional(EMOTIONS)?;
     let later = [BLOODFORGED, RUNES].map(|file| Ok((file, read_optional(file)?)));
     let later: Vec<(&str, String)> = later.into_iter().collect::<Result<_, String>>()?;
 
@@ -140,6 +143,11 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
             if !more.is_empty() {
                 texts.push((more, format!("{EXTRA} ({})", class.label)));
             }
+        }
+        let rows = extra_mods(&emotions, class.name)?;
+        if !rows.is_empty() {
+            hashed += &rows;
+            texts.push((rows, format!("{EMOTIONS} ({})", class.label)));
         }
         // Not part of the fingerprint: only solutions with such a target depend on them, and
         // `Problem::key` lists them there.
@@ -291,6 +299,13 @@ fn base_items(
         [class],
         |r| r.get(0),
     )?;
+    let jewel: bool = tx.query_row(
+        "SELECT category = 'Jewels' FROM item_class WHERE name = ?1",
+        [class],
+        |r| r.get(0),
+    )?;
+    // Jewels have room for one prefix and one suffix less. The export has this elsewhere.
+    let less = u32::from(jewel);
     for (i, b) in export.bases(id, known_weights)?.iter().enumerate() {
         tx.execute(
             "INSERT INTO base_item SELECT id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10 FROM item_class WHERE name = ?1",
@@ -301,8 +316,8 @@ fn base_items(
                 b.level,
                 b.implicits.join("\n"),
                 b.max_quality,
-                b.max_prefixes,
-                b.max_suffixes,
+                b.max_prefixes - less,
+                b.max_suffixes - less,
                 b.rare_only,
                 b.unsupported
             ],

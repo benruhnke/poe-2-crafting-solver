@@ -149,7 +149,9 @@ pub fn mod_item(class: &ItemClass, group: usize) -> Option<&str> {
     match class.pool.groups[group].source {
         Source::Normal => None,
         // The bones look alike, the omens show which Lich it is.
-        Source::Desecration(lich) => Some(LICH_OMENS[lich]),
+        Source::Desecration(Some(lich)) => Some(LICH_OMENS[lich]),
+        // On jewels, the Liches make no difference.
+        Source::Desecration(None) => class.bones.first().map(String::as_str),
         Source::Essence => class.only_essence(group).map(|e| e.currency.as_str()),
         Source::Bloodforged => class.bloodvials_for(group).next().map(|v| v.name.as_str()),
         Source::Rune(r) => class.pool_runes.get(r).map(String::as_str),
@@ -178,7 +180,18 @@ mod tests {
         }
         let data = GameData::load(&data_dir().join("mods.sqlite"), &prices).unwrap();
         for class in &data.classes {
-            for item in (0..class.pool.groups.len()).filter_map(|g| mod_item(class, g)) {
+            let mods = (0..class.pool.groups.len()).filter_map(|g| mod_item(class, g));
+            let materials = [&class.bones, &class.forgemarks, &class.pool_runes];
+            let materials = materials.into_iter().flatten().map(String::as_str);
+            let essences = class.essences.iter().map(|e| e.currency.as_str());
+            let vials = class.bloodvials.iter().map(|v| v.name.as_str());
+            let catalysts = class.catalysts.iter().map(|c| c.name.as_str());
+            for item in mods
+                .chain(materials)
+                .chain(essences)
+                .chain(vials)
+                .chain(catalysts)
+            {
                 assert!(files.contains_key(item), "{}: {item}", class.id);
             }
         }

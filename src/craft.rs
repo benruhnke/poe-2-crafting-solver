@@ -257,13 +257,15 @@ impl Bench {
         it.mods.iter().filter(|m| self.side(m.kind) == side).count()
     }
 
-    /// Affix slots on a side, with these runes (see `Item::runes`).
-    pub fn capacity(&self, rarity: ItemRarity, side: Side, runes: u8) -> usize {
-        self.model.capacity_with(rarity.into(), side, runes)
+    /// Affix slots on a side of an item with these runes (see `Item::runes`) and mods.
+    pub fn capacity(&self, rarity: ItemRarity, side: Side, runes: u8, mods: &[ItemMod]) -> usize {
+        let groups = mods.iter().filter_map(|m| self.group_data(m.kind));
+        let more: usize = groups.map(|g| g.more_affixes[side as usize]).sum();
+        self.model.capacity_with(rarity.into(), side, runes) + more
     }
 
     fn room(&self, it: &Item, side: Side) -> usize {
-        self.capacity(it.rarity, side, it.runes)
+        self.capacity(it.rarity, side, it.runes, &it.mods)
             .saturating_sub(self.count(it, side))
     }
 
@@ -468,8 +470,10 @@ impl Bench {
 
     /// The solver's name for an action on this item; `None` if the item already has the essence's mod.
     fn solver_action(&self, it: &Item, s: &State, action: usize) -> Option<usize> {
-        match given_group(&self.recipes[action].action.op) {
+        let op = &self.recipes[action].action.op;
+        match given_group(op) {
             Some(g) if self.has_group(it, g) => None,
+            Some(_) if other_group(op).is_some_and(|g| self.has_group(it, g)) => None,
             Some(_) => Some(self.rename(action, |g| {
                 self.model.target_of_group(g).is_some_and(|i| s.tgt[i] == 0)
             })),
@@ -567,7 +571,7 @@ impl Bench {
                 let same_side = c.iter().filter(|&&k| self.side(wanted[k].2.kind) == side);
                 if !clash
                     && same_line.count() < new.3.count
-                    && same_side.count() < self.capacity(ItemRarity::Magic, side, 0)
+                    && same_side.count() < self.capacity(ItemRarity::Magic, side, 0, &[])
                 {
                     more.push([&c[..], &[i]].concat());
                 }
@@ -619,7 +623,10 @@ impl Bench {
                 continue;
             };
             let n = g.tiers.len() - tier;
-            let name = format!("{} T{n}{}", group_label(g), if n > 1 { "+" } else { "" });
+            let mut name = group_label(g);
+            if !self.class.is_jewel() {
+                name += &format!(" T{n}{}", if n > 1 { "+" } else { "" });
+            }
             let twins = m.twins(target).unwrap_or_default();
             match wanted.iter_mut().find(|x| twins.contains(&x.1)) {
                 Some(x) => x.0.push(name),
@@ -1026,21 +1033,34 @@ impl Bench {
         if desecrate {
             cur.mods.retain(|m| !matches!(m.kind, Kind::Mark(_)));
         }
-        // 2. Mods that are certain.
+        // 2. Mods that are certain, or one of two.
         if let Op::Essence { group, level } | Op::PerfectEssence { group, level, .. } = op {
-            let tiers = &self.class.pool.groups[*group].tiers;
-            let tier = tiers
-                .iter()
-                .position(|t| t.level == *level)
-                .expect("essences are matched to a tier");
-            cur.mods.push(ItemMod {
-                crafted: true,
-                fractured: self.class.pool.groups[*group].max_quality > 0,
-                ..ItemMod::new(Kind::Regular {
-                    group: *group,
-                    tier,
-                })
-            });
+            let crafted = |group: usize| {
+                let g = &self.class.pool.groups[group];
+                let tier = g.tiers.iter().position(|t| t.level == *level);
+                let tier = tier.expect("essences are matched to a tier");
+                ItemMod {
+                    crafted: true,
+                    fractured: g.always_fractured(),
+                    ..ItemMod::new(Kind::Regular { group, tier })
+                }
+            };
+            let mut options = vec![crafted(*group)];
+            if let Some(other) = other_group(op) {
+                options.push(crafted(other));
+                options.retain(|m| self.room(&cur, self.side(m.kind)) > 0);
+            }
+            let chosen = ans.added.first().copied();
+            let Some(new) = chosen.or_else(|| (options.len() == 1).then(|| options[0])) else {
+                let chance = Some(1.0 / options.len() as f64);
+                let options = options.into_iter();
+                return Step::Add {
+                    question: "Which mod did it add?".into(),
+                    options: options.map(|new| Candidate { new, chance }).collect(),
+                    reveal: None,
+                };
+            };
+            cur.mods.push(new);
             return Step::Done(cur);
         }
         // 3. Mods that the player has to name, one after another.
@@ -1280,9 +1300,11 @@ impl Bench {
             Op::Annul { side, .. } | Op::Chaos { side, .. } | Op::EssenceOfAbyss { side } => {
                 on(*side)
             }
-            Op::PerfectEssence { group, side, .. } => {
+            Op::PerfectEssence {
+                group, or, side, ..
+            } => {
                 let own = self.model.pool.groups[*group].side;
-                on(if self.room(it, own) == 0 {
+                on(if or.is_none() && self.room(it, own) == 0 {
                     Some(own)
                 } else {
                     *side
@@ -1383,7 +1405,7 @@ impl Bench {
         if let Some(lich) = slot.reveal {
             for (i, e) in self.class.exclusives.iter().enumerate() {
                 if fits(e.side)
-                    && lich.is_none_or(|l| l == e.lich)
+                    && (lich.is_none() || lich == e.lich)
                     && !present(&self.class.pool.groups[self.class.exclusive_groups[i]])
                 {
                     out.push((Kind::Special(i), 0.0));
@@ -1414,9 +1436,10 @@ impl Bench {
         }
     }
 
-    /// "T1" for the best tier of a family.
+    /// "T1" for the best tier of a family. Empty if the mod has no tiers.
     pub fn tier_text(&self, k: Kind) -> String {
         match k {
+            _ if self.class.is_jewel() => String::new(),
             Kind::Regular { group, tier }
                 if self.class.pool.groups[group].source == Source::Normal
                     || self.class.pool.groups[group].tiers.len() > 1 =>
@@ -1433,6 +1456,14 @@ fn given_group(op: &Op) -> Option<usize> {
     match op {
         Op::Essence { group, .. } | Op::PerfectEssence { group, .. } => Some(*group),
         Op::Flux { conversions, .. } => conversions.first().map(|c| c.to),
+        _ => None,
+    }
+}
+
+/// The other mod that a liquid emotion may give instead.
+fn other_group(op: &Op) -> Option<usize> {
+    match op {
+        Op::PerfectEssence { or, .. } => *or,
         _ => None,
     }
 }

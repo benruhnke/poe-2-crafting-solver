@@ -284,10 +284,12 @@ impl CraftScreen {
                 .strong()
                 .color(color),
             );
-            muted(
-                ui,
-                format!("item level {}", self.bench.solution.header.problem.ilvl),
-            );
+            if !self.bench.class.is_jewel() {
+                muted(
+                    ui,
+                    format!("item level {}", self.bench.solution.header.problem.ilvl),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.view.pending.is_none()
                     && ui
@@ -320,7 +322,9 @@ impl CraftScreen {
             .map_or(Vec::new(), |p| p.answers.picked.clone());
         let mut clicked = None;
         for side in [Side::Prefix, Side::Suffix] {
-            let cap = self.bench.capacity(item.rarity, side, item.runes);
+            let cap = self
+                .bench
+                .capacity(item.rarity, side, item.runes, &item.mods);
             let here: Vec<usize> = (0..item.mods.len())
                 .filter(|&i| self.bench.side(item.mods[i].kind) == side)
                 .collect();
@@ -878,7 +882,7 @@ impl CraftScreen {
                         ui.checkbox(&mut m.fractured, "fractured");
                         ui.checkbox(&mut m.desecrated, "desecrated");
                         ui.checkbox(&mut m.crafted, "crafted")
-                            .on_hover_text("It came from an essence");
+                            .on_hover_text("It came from an essence or a liquid emotion");
                     }
                     ui.end_row();
                 }
@@ -1014,10 +1018,10 @@ impl CraftScreen {
                     ItemMod {
                         desecrated: matches!(k, Kind::Special(_)),
                         crafted: from_essence(k),
-                        // Bloodforged mods and the Essence of the Breach.
-                        fractured: b
-                            .group_data(k)
-                            .is_some_and(|g| g.max_quality > 0 || g.source == Source::Bloodforged),
+                        // Bloodforged mods, the Essence of the Breach and Potent Liquid Contempt.
+                        fractured: b.group_data(k).is_some_and(|g| {
+                            g.always_fractured() || g.source == Source::Bloodforged
+                        }),
                         ..ItemMod::new(k)
                     },
                     None,
@@ -1032,7 +1036,7 @@ impl CraftScreen {
         let fits = |r| {
             [Side::Prefix, Side::Suffix]
                 .iter()
-                .all(|&s| b.count(item, s) <= b.capacity(r, s, item.runes))
+                .all(|&s| b.count(item, s) <= b.capacity(r, s, item.runes, &item.mods))
         };
         if !fits(item.rarity) {
             item.rarity = if fits(ItemRarity::Magic) {
@@ -1046,7 +1050,7 @@ impl CraftScreen {
     /// Why an item can't exist, as far as the solver cares.
     fn item_problem(&self, it: &Item) -> Option<String> {
         for side in [Side::Prefix, Side::Suffix] {
-            let cap = self.bench.capacity(it.rarity, side, it.runes);
+            let cap = self.bench.capacity(it.rarity, side, it.runes, &it.mods);
             if self.bench.count(it, side) > cap {
                 return Some(format!(
                     "This {:?} item has room for {cap} {}.",

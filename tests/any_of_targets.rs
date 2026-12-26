@@ -41,6 +41,7 @@ fn model(symmetric: bool) -> Model {
         catalysts: vec![],
         max_quality: 20,
         max_affixes: NORMAL_AFFIXES,
+        jewel: false,
     };
     let m = Model::new(pool, 82, targets, options)
         .with_requirements(vec![
@@ -71,6 +72,7 @@ fn rare(m: &Model, tgt: [u8; 4]) -> State {
 fn essence(m: &Model, side: Option<Side>) -> Op {
     Op::PerfectEssence {
         group: m.targets[SPEED].group,
+        or: None,
         level: 65,
         side,
     }
@@ -125,6 +127,7 @@ fn bad_requirements_are_rejected() {
             catalysts: vec![],
             max_quality: 20,
             max_affixes: NORMAL_AFFIXES,
+            jewel: false,
         };
         Model::new(pool, 82, targets, options).with_requirements(reqs)
     };

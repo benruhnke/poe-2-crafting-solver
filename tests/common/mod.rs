@@ -51,6 +51,7 @@ pub fn options(prefix: [usize; 3], suffix: [usize; 3], cuts: &[u32]) -> ModelOpt
         catalysts: vec![],
         max_quality: 20,
         max_affixes: NORMAL_AFFIXES,
+        jewel: false,
     }
 }
 
@@ -71,7 +72,7 @@ pub fn exclusives(mods: &[(Side, usize, &str)]) -> Vec<Exclusive> {
     mods.iter()
         .map(|&(side, lich, f)| Exclusive {
             side,
-            lich,
+            lich: Some(lich),
             families: f.split('+').map(String::from).collect(),
             stat: String::new(),
         })
@@ -81,8 +82,13 @@ pub fn exclusives(mods: &[(Side, usize, &str)]) -> Vec<Exclusive> {
 /// Model of a real item class, with its desecration-only mods and their families.
 pub fn real_model(class: &str, targets: &[(&str, u32)]) -> Model {
     let e = exclusives_from_rows(&rows(class)).unwrap();
-    let count =
-        |side| [0, 1, 2].map(|l| e.iter().filter(|x| x.side == side && x.lich == l).count());
+    let count = |side| {
+        [0, 1, 2].map(|l| {
+            e.iter()
+                .filter(|x| x.side == side && x.lich_slot() == l)
+                .count()
+        })
+    };
     let m = model(
         real_pool(class),
         targets,

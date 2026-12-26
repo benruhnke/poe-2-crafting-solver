@@ -77,7 +77,8 @@ pub fn info(ui: &mut Ui, tip: &str) {
 }
 
 /// One wanted mod in a list: its tier, or the item it comes from, and its name on a background that tells prefixes and suffixes apart.
-pub fn mod_row(ui: &mut Ui, side: Side, tier: &str, item: Option<&str>, name: &str) {
+/// Without a `tier`, there is no space for one either.
+pub fn mod_row(ui: &mut Ui, side: Side, tier: Option<&str>, item: Option<&str>, name: &str) {
     egui::Frame::new()
         .fill(if side == Side::Prefix { PREFIX } else { SUFFIX })
         .corner_radius(CornerRadius::same(3))
@@ -86,14 +87,16 @@ pub fn mod_row(ui: &mut Ui, side: Side, tier: &str, item: Option<&str>, name: &s
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                // Mods without tiers keep the space, so that all names line up.
-                ui.scope(|ui| {
-                    ui.set_width(31.0);
-                    if let Some(item) = item {
-                        icons::icon(ui, item, 18.0);
-                    }
-                    ui.label(RichText::new(tier).size(13.0).strong().color(GOLD));
-                });
+                // An empty one keeps the space, so that all names line up.
+                if let Some(tier) = tier {
+                    ui.scope(|ui| {
+                        ui.set_width(31.0);
+                        if let Some(item) = item {
+                            icons::icon(ui, item, 18.0);
+                        }
+                        ui.label(RichText::new(tier).size(13.0).strong().color(GOLD));
+                    });
+                }
                 ui.add(egui::Label::new(RichText::new(name).size(13.0)).wrap());
             });
         });
