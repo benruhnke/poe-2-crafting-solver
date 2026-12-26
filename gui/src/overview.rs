@@ -50,6 +50,7 @@ pub fn ui(ui: &mut Ui, h: &Header, starts: &[MagicStart]) {
             });
         });
         magic_starts(ui, starts, div);
+        lock_value(ui, h);
         ui.columns(2, |cols| {
             style::card(&mut cols[0], |ui| {
                 style::title(ui, "Shopping list");
@@ -143,6 +144,29 @@ fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64) {
                     ui.end_row();
                 }
             });
+    });
+}
+
+/// What Hinekora's Lock is worth for this target.
+fn lock_value(ui: &mut Ui, h: &Header) {
+    let Some(l) = &h.overview.lock else { return };
+    let money = |x: f64| money(x, h.divine);
+    style::card(ui, |ui| {
+        style::title(ui, "Is Hinekora's Lock worth it?");
+        let verdict = if l.price < l.limit_one {
+            "Yes: allow it in the methods and solve again."
+        } else if l.price < l.limit_all {
+            "Maybe: only if the previews of different currencies are independent."
+        } else {
+            "No."
+        };
+        ui.label(format!("{verdict} It costs {} now.", money(l.price)));
+        ui.label(format!(
+            "It starts to help below {} if you look at one currency per Lock, and below {} at best if you compare all of them.",
+            money(l.limit_one),
+            money(l.limit_all)
+        ));
+        muted(ui, format!("Most useful for {} on: {}", l.action, l.item));
     });
 }
 

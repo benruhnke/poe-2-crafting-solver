@@ -2,6 +2,7 @@
 
 use poe_calc::craft::*;
 use poe_calc::data::Side;
+use poe_calc::lock::LockUse;
 use poe_calc::moddata::repo_db;
 use poe_calc::model::{Op, State};
 use poe_calc::prices::PriceSet;
@@ -18,6 +19,7 @@ const ALL: Methods = Methods {
     fracturing: true,
     rune: false,
     catalysts: true,
+    lock: LockUse::Never,
 };
 
 fn data() -> &'static GameData {
@@ -219,6 +221,7 @@ fn exact_bench(p: &Problem) -> Bench {
             fracturing: false,
             rune: false,
             catalysts: false,
+            lock: LockUse::Never,
         },
         &[(1, &[(normal, 1)])],
     ));
@@ -758,6 +761,7 @@ fn magic_starts_break_even_at_their_price() {
                 rarity: ItemRarity::Magic,
                 mods,
                 rune: false,
+                foresight: false,
             })
         };
         let a = wanted(family, level);
@@ -809,4 +813,93 @@ fn magic_starts_fit_the_base() {
     assert_eq!(starts("amulet", Some("Distorted Amulet")), [1, 1]);
     // Never Magic.
     assert!(starts("ring", Some("Penumbra Ring")).is_empty());
+}
+
+/// Whole crafts with cheap Locks: preview the suggested currency, and use it if the result is worth it.
+#[test]
+fn crafting_with_a_lock_costs_what_the_solver_says() {
+    let mut prices = data().prices.clone();
+    prices.set(LOCK, 60.0);
+    prices.set(CLEAR_FORESIGHT, 20.0);
+    let data = data().with_prices(prices, "cheap Locks".into());
+    let mut p = problem(
+        "crossbow",
+        Methods {
+            desecration: false,
+            forgemarks: false,
+            lock: LockUse::OneCurrency,
+            ..ALL
+        },
+        &[
+            (1, &[("PhysicalDamage", 54)]),
+            (1, &[("LocalPhysicalDamagePercent", 60)]),
+            (1, &[("IncreasedAttackSpeed", 30)]),
+        ],
+    );
+    let expected = |p: &Problem| {
+        let s = solve(&data, p, Arc::<Control>::default()).unwrap();
+        (s.cost(), s)
+    };
+    let (cost, solved) = expected(&p);
+    let solution = Arc::new(Solution::new(&solved, &data, 0.0).unwrap());
+    let b = Bench {
+        class: Arc::new(data.class(&p.class).unwrap().clone()),
+        model: solution.model(&data).unwrap(),
+        recipes: Arc::new(solution.header.problem.recipes(&data).unwrap()),
+        solution: solution.clone(),
+    };
+    p.methods.lock = LockUse::Never;
+    let (without, plain) = expected(&p);
+    assert!(cost < 0.99 * without, "{cost} with, {without} without");
+    let plain = Solution::new(&plain, &data, 0.0).unwrap();
+    let limit = plain.header.overview.lock.unwrap();
+    assert!(limit.limit_one > 60.0 && limit.limit_all >= limit.limit_one);
+    assert!(solution.header.overview.lock.is_none());
+    let shopping = &solution.header.overview.shopping;
+    let spent: f64 = shopping.iter().map(|x| x.count * x.price).sum();
+    assert!((spent / solution.header.overview.expected - 1.0).abs() < 0.03);
+
+    let clear = b.clear_action().unwrap();
+    let price = |a: usize| b.recipes[a].action.cost;
+    let mut rng = Rng(77);
+    let (mut costs, mut locks) = (Vec::new(), 0);
+    for _ in 0..3000 {
+        let (mut it, mut spent) = (Item::base(), 0.0);
+        loop {
+            let advice = b.advise(&it);
+            assert!(advice.exact);
+            let Some(mut a) = advice.action else { break };
+            spent += price(a);
+            if matches!(b.recipes[a].action.op, Op::Lock) {
+                locks += 1;
+                let same = b.alternatives(&it).into_iter().find(|x| x.0 == a).unwrap();
+                assert!((same.1 / advice.cost - 1.0).abs() < 1e-3);
+                let look_at = b.lock_target(&it).unwrap();
+                let Step::Done(ready) = b.step(&it, a, &Answers::default()) else {
+                    panic!("a Lock asks nothing")
+                };
+                assert!(ready.foresight);
+                let worth = b.foreseen(&ready);
+                assert!(worth.iter().any(|f| f.action == look_at));
+                let next = random_result(&b, &ready, look_at, &mut rng);
+                assert!(!next.foresight);
+                if price(look_at) + b.advise(&next).cost < price(clear) + advice.cost {
+                    spent += price(look_at);
+                    it = next;
+                    continue;
+                }
+                a = clear;
+                spent += price(clear);
+                it = ready;
+            }
+            it = random_result(&b, &it, a, &mut rng);
+        }
+        costs.push(spent);
+    }
+    let n = costs.len() as f64;
+    let mean = costs.iter().sum::<f64>() / n;
+    let error = (costs.iter().map(|c| (c - mean).powi(2)).sum::<f64>() / n / n).sqrt();
+    println!("{mean:.1} +- {error:.1}, solver {cost:.1}, {locks} Locks");
+    assert!(locks > 100);
+    assert!((mean - cost).abs() < 4.0 * error + 0.01 * cost);
 }

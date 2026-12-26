@@ -20,6 +20,10 @@ A solution keeps the prices it was solved with. After a price change it can stil
 
 poe.ninja asks clients to name a contact. If you set the environment variable `POE_NINJA_CONTACT`, it is sent with each request. Otherwise none is.
 
+## Samples
+
+`--bin crossbow`, `--bin boots_str` and `--bin amulet` solve the targets from the research notes. `--bin lock` shows up to which price Hinekora's Lock pays off, and solves with the prices given in Div: `cargo run --release --bin lock -- "six mods" 395 200`.
+
 ## Modifier database
 
 ```

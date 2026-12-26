@@ -3,6 +3,7 @@
 //! Compares the methods, above all with and without Omens of Catalysing Exaltation. Arguments:
 //! numbers of the scenarios to run (default: all), or `sensitivity`. See `research/amulet_sample.md`.
 
+use poe_calc::lock::LockUse;
 use poe_calc::moddata::repo_db;
 use poe_calc::prices::PriceSet;
 use poe_calc::problem::{Detail, GameData, Line, Methods, Problem, Wanted, solve};
@@ -76,6 +77,7 @@ fn main() -> Result<(), String> {
         fracturing: false,
         rune: false,
         catalysts: false,
+        lock: LockUse::Never,
     };
     let bones = Methods {
         essences: true,

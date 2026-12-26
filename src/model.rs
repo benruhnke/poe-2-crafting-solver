@@ -259,6 +259,11 @@ pub enum Op {
     CraftedRune,
     /// Abandon the item and start again from a fresh base.
     Restart,
+    /// Hinekora's Lock: the item foresees the result of the next currency. No kernel of its own,
+    /// see `lock.rs`.
+    Lock,
+    /// A harmless change that takes the foresight away, only used after a Lock.
+    ClearForesight,
 }
 
 /// An action = operation + total price of everything consumed (currency + omens).
@@ -1309,6 +1314,14 @@ impl Model {
             _ => 0,
         };
         t + j + extra
+    }
+
+    /// Can a Lock be used with a way to clear the foresight again? A Divine Orb needs a mod.
+    pub fn can_lock(&self, s: &State) -> bool {
+        s.rarity != Rarity::Normal
+            && self.total_mods(s) > 0
+            && !self.is_dead(s)
+            && !self.is_success(s)
     }
 
     pub fn total_mods(&self, s: &State) -> usize {
@@ -2380,6 +2393,8 @@ impl Model {
                 d
             }
             Op::Restart => vec![(self.start(), 1.0)],
+            // What happens depends on the remaining costs: `Mdp::optimize_with_lock`.
+            Op::Lock | Op::ClearForesight => return None,
         };
         if dist.is_empty() {
             return None;

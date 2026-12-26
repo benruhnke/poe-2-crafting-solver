@@ -2,6 +2,7 @@
 //! The larger ones take up to a few minutes each: `cargo test --release -- --ignored`.
 
 use poe_calc::data::{ModPool, Prices};
+use poe_calc::lock::LockUse;
 use poe_calc::moddata::BaseItem;
 use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::Op;
@@ -44,6 +45,7 @@ const NONE: Methods = Methods {
     fracturing: false,
     rune: false,
     catalysts: false,
+    lock: LockUse::Never,
 };
 
 fn crossbow(levels: [u32; 3], methods: Methods) -> Problem {
@@ -529,6 +531,7 @@ fn impossible_special_targets_are_explained() {
         fracturing: false,
         rune: false,
         catalysts: false,
+        lock: LockUse::Never,
     };
     let error = |methods, lines| {
         Problem {
@@ -684,6 +687,7 @@ fn cost_of_a_recipe_is_the_sum_of_its_items() {
         fracturing: true,
         rune: true,
         catalysts: false,
+        lock: LockUse::Never,
     };
     for p in [crossbow(T3, all), boots(all)] {
         let list = p.recipes(&d).unwrap();
@@ -830,6 +834,7 @@ fn maximum_quality() {
         lines: families.iter().map(|&f| line(1, &[f])).collect(),
         methods: Methods {
             catalysts: true,
+            lock: LockUse::Never,
             essences,
             ..NONE
         },

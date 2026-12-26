@@ -342,6 +342,7 @@ impl App {
                         (m.fracturing, "Fracturing"),
                         (m.catalysts, "catalysts"),
                         (m.rune, "rune"),
+                        (!m.lock.is_never(), "Hinekora's Lock"),
                     ]
                     .iter()
                     .filter(|x| x.0)

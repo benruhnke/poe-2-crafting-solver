@@ -832,7 +832,7 @@ impl Oracle {
                 }
                 d
             }
-            Op::Restart => unreachable!(),
+            Op::Restart | Op::Lock | Op::ClearForesight => unreachable!(),
             #[allow(unreachable_patterns)]
             other => {
                 panic!("the oracle has no rules for {other:?} yet: add them from 03_systems.md")

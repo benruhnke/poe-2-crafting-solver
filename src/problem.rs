@@ -7,6 +7,7 @@
 use crate::data::{
     Exclusive, Group, ModPool, ModRow, Prices, Side, Source, Tier, exclusives_from_rows,
 };
+use crate::lock::{LockRule, LockUse};
 use crate::moddata::{BaseItem, CatalystInfo, ClassInfo, ModData};
 use crate::model::{
     Action, Catalyst, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, NORMAL_AFFIXES, Op,
@@ -419,6 +420,9 @@ pub struct Methods {
     /// Catalysts with the Omen of Catalysing Exaltation; only for rings and amulets.
     #[serde(default, skip_serializing_if = "is_false")]
     pub catalysts: bool,
+    /// Hinekora's Lock.
+    #[serde(default, skip_serializing_if = "LockUse::is_never")]
+    pub lock: LockUse,
 }
 
 /// Leaves `catalysts` out of the cache key where it has no effect, so that solutions from before
@@ -1337,6 +1341,14 @@ impl Problem {
                 }
             }
         }
+        if !self.methods.lock.is_never() {
+            r.add(LOCK.into(), Op::Lock, s(LOCK))?;
+            r.add(
+                "Divine Orb to clear the foresight".into(),
+                Op::ClearForesight,
+                s(CLEAR_FORESIGHT),
+            )?;
+        }
         Ok(r.list)
     }
 
@@ -1465,6 +1477,9 @@ pub const BASE_ITEM: &str = "Normal base";
 pub const RARE_BASE_ITEM: &str = "Rare base";
 /// The first action with such a base: see which mods it has.
 pub const BUY_RARE: &str = "Buy a Rare base";
+pub const LOCK: &str = "Hinekora's Lock";
+/// Changes only the values of the mods, so it takes the foresight away at no other loss.
+pub const CLEAR_FORESIGHT: &str = "Divine Orb";
 /// Amanamu, Ulaman, Kurgal.
 pub const LICH_OMENS: [&str; 3] = [
     "Omen of the Liege",
@@ -1597,7 +1612,13 @@ pub fn solve_with(
         p.phase = "Looking for the cheapest plan".into();
         p.round = 1;
     });
-    let (mut policy, mut values, _) = mdp.optimize(initial_policy(&model, &mdp, &actions)?)?;
+    let lock = LockRule::new(&actions, problem.methods.lock);
+    let optimize = |mdp: &mut Mdp, model: &Model, init: Policy| match &lock {
+        Some(rule) => mdp.optimize_with_lock(init, rule, |s| model.can_lock(s)),
+        None => mdp.optimize(init),
+    };
+    let init = initial_policy(&model, &mdp, &actions)?;
+    let (mut policy, mut values, _) = optimize(&mut mdp, &model, init)?;
     let mut rounds = vec![values[mdp.start]];
     // Let reveals pick the option with the lowest remaining cost and solve again, until the cost
     // stops changing (policy iteration over the picks).
@@ -1618,7 +1639,7 @@ pub fn solve_with(
                     .collect(),
             );
             mdp.refresh(&model, &actions, |a| matches!(a.op, Op::Desecrate { .. }))?;
-            (policy, values, _) = mdp.optimize(policy)?;
+            (policy, values, _) = optimize(&mut mdp, &model, policy)?;
             rounds.push(values[mdp.start]);
             let n = rounds.len();
             if (rounds[n - 2] - rounds[n - 1]).abs() < 1e-6 * rounds[n - 1] {
