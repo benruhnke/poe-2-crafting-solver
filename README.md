@@ -39,6 +39,8 @@ cargo run --release --bin moddb -- --help
 - `<class>_mods_poe2db.tsv` (normal pool) and `<class>_special_mods_poe2db.tsv` (desecrated, essence, perfect_essence and corrupted mods): optional, used instead of the export.
 - `desecrated_lich.tsv` and `extra_mods.tsv`: optional, fill gaps in the export.
 - `bloodforged_mods.tsv`: optional, the modifiers from Bloodmarks of all classes.
+- `rune_mods.tsv`: optional, the modifiers that Thrud's Might and similar runes add.
+- `mod_equivalents.tsv`: optional, what fluxes and the runes of Aldur turn a modifier into.
 - `catalysts.tsv`: the modifier tag that each jewellery catalyst enhances.
 
 `moddb bases <class>` lists the base items. A base that crafts differently from what the solver assumes has the reason in the column `unsupported`.

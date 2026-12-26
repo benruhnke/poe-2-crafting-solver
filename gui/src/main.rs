@@ -344,7 +344,10 @@ impl App {
                         (m.essences, "essences"),
                         (m.fracturing, "Fracturing"),
                         (m.catalysts, "catalysts"),
-                        (m.rune, "rune"),
+                        (m.fluxes, "fluxes"),
+                        (m.aldur, "runes of Aldur"),
+                        (m.extra_suffix, "Serle's Triumph"),
+                        (m.rune, "Astrid's Creativity"),
                         (m.lock, "Hinekora's Lock"),
                     ]
                     .iter()

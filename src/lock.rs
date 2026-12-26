@@ -79,10 +79,14 @@ pub fn can_foresee(op: &Op) -> bool {
         | Op::Chaos { .. }
         | Op::Fracture
         | Op::EssenceOfAbyss { .. }
-        | Op::PerfectEssence { .. } => true,
+        | Op::PerfectEssence { .. }
+        | Op::Flux { .. } => true,
         Op::Desecrate { .. }
         | Op::Reforge { .. }
         | Op::CraftedRune
+        | Op::PoolRune
+        | Op::SuffixRune
+        | Op::AldurRune
         | Op::Restart
         | Op::Lock
         | Op::ClearForesight => false,
@@ -298,7 +302,7 @@ fn split<'a>(
     let forced = match op {
         Op::PerfectEssence { group, .. } => {
             let own = model.pool.groups[*group].side;
-            (before[own as usize] >= model.capacity(Rarity::Rare, own)).then_some(own)
+            (before[own as usize] >= model.capacity_with(Rarity::Rare, own, s.runes)).then_some(own)
         }
         _ => None,
     };

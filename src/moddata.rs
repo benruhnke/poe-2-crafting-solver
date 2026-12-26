@@ -145,6 +145,18 @@ impl ModData {
         .map_err(self.err())
     }
 
+    /// Equivalent mods of fire, cold, lightning and chaos: what fluxes and the runes of Aldur turn
+    /// into each other. Empty where there is none.
+    pub fn equivalents(&self) -> Result<Vec<[String; 4]>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT fire, cold, lightning, chaos FROM equivalent ORDER BY id")
+            .map_err(self.err())?;
+        stmt.query_map([], |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]))
+            .and_then(Iterator::collect)
+            .map_err(self.err())
+    }
+
     /// All modifiers of a class: the normal pool, then the other sections, each in source order.
     pub fn rows(&self, class: &str) -> Result<Vec<ModRow>, String> {
         let mut stmt = self

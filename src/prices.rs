@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const API: &str = "https://poe.ninja/poe2/api/economy";
 /// The categories with everything the solver can use.
-const TYPES: [&str; 7] = [
+const TYPES: [&str; 8] = [
     "Currency",
     "Ritual",
     "Essences",
@@ -20,6 +20,7 @@ const TYPES: [&str; 7] = [
     "Forgemarks",
     "Runes",
     "Breach",
+    "Expedition",
 ];
 /// Asking again earlier gives the same prices.
 pub const MIN_AGE: Duration = Duration::from_secs(3600);

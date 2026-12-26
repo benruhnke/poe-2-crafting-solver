@@ -142,6 +142,7 @@ fn quiver_split(pool: ModPool) -> String {
         rarity: Rarity::Rare,
         mods: vec![],
         rune: false,
+        runes: 0,
     };
     let weight = |prefix: bool| -> f64 {
         let side = if prefix { Side::Prefix } else { Side::Suffix };

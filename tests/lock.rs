@@ -26,6 +26,57 @@ fn small_model() -> Model {
     )
 }
 
+/// `A` can also come from two fluxes, `B` and `C` only serve as their sources. With the rune for one
+/// more suffix.
+fn flux_model() -> (Model, Vec<Action>) {
+    let tiers: &[(u32, u32)] = &[(1, 300), (48, 100)];
+    let p = pool(&[
+        ("suffix", "A", tiers),
+        ("suffix", "B", tiers),
+        ("suffix", "C", tiers),
+        ("suffix", "U", &[(1, 400)]),
+        ("prefix", "P", &[(1, 100), (50, 60)]),
+        ("prefix", "Q", &[(1, 400)]),
+        ("prefix", "R", &[(1, 300)]),
+    ]);
+    let into = |to: usize, from: [usize; 2]| {
+        from.map(|from| Conversion {
+            from,
+            to,
+            tiers: vec![0, 1],
+        })
+    };
+    let fluxes = [("Flux", into(0, [1, 2])), ("Other flux", into(1, [0, 2]))];
+    let targets = [("A", 48), ("P", 50), ("B", 48), ("C", 48)];
+    let need = |i| Requirement {
+        members: vec![i],
+        count: 1,
+    };
+    let m = model(p, &targets, options([0; 3], [0; 3], &[]))
+        .with_fluxes(&fluxes.each_ref().map(|f| f.1.to_vec()).concat())
+        .unwrap()
+        .with_requirements((0..2).map(need).collect())
+        .unwrap()
+        .with_suffix_rune();
+    let mut acts: Vec<Action> = fluxes
+        .into_iter()
+        .map(|(name, conversions)| Action {
+            name: name.into(),
+            op: Op::Flux {
+                conversions: conversions.to_vec(),
+                not_with: Vec::new(),
+            },
+            cost: 6.0,
+        })
+        .collect();
+    acts.push(Action {
+        name: "Suffix rune".into(),
+        op: Op::SuffixRune,
+        cost: 10.0,
+    });
+    (m, acts)
+}
+
 /// Prices that make the crafts much more expensive than a Lock for `lock`.
 fn actions(lock: Option<f64>) -> Vec<Action> {
     let a = |name: &str, op, cost| Action {
@@ -163,6 +214,8 @@ fn value_iteration(m: &Model, mdp: &Mdp, acts: &[Action]) -> Vec<f64> {
                     "Chaos",
                     "Greater Chaos",
                     "Fracture",
+                    "Flux",
+                    "Other flux",
                 ];
                 let mut groups: Vec<[&Shown; 3]> =
                     alone.iter().map(|x| [get(x), &none, &none]).collect();
@@ -194,19 +247,29 @@ fn value_iteration(m: &Model, mdp: &Mdp, acts: &[Action]) -> Vec<f64> {
 
 #[test]
 fn optimal_costs_match_value_iteration() {
-    let m = small_model();
+    compare_costs(&small_model(), &[]);
+}
+
+#[test]
+fn optimal_costs_with_fluxes_match_value_iteration() {
+    let (m, more) = flux_model();
+    compare_costs(&m, &more);
+}
+
+fn compare_costs(m: &Model, more: &[Action]) {
+    let actions = |lock| [actions(lock), more.to_vec()].concat();
     // Without a Lock, then at each price with one currency.
     let plain = actions(None);
-    let mdp = Mdp::build(&m, &plain);
-    let (_, v, _) = mdp.optimize(simple_policy(&m, &mdp)).unwrap();
+    let mdp = Mdp::build(m, &plain);
+    let (_, v, _) = mdp.optimize(simple_policy(m, &mdp)).unwrap();
     let mut before = v[mdp.start];
     for price in [2.0, 0.5] {
         let acts = actions(Some(price));
-        let mut mdp = Mdp::build(&m, &acts);
-        let init = simple_policy(&m, &mdp);
+        let mut mdp = Mdp::build(m, &acts);
+        let init = simple_policy(m, &mdp);
         let rule = LockRule::new(&acts).unwrap();
-        let (pol, v, _) = mdp.optimize_with_lock(init, &rule, &m).unwrap();
-        let w = value_iteration(&m, &mdp, &acts);
+        let (pol, v, _) = mdp.optimize_with_lock(init, &rule, m).unwrap();
+        let w = value_iteration(m, &mdp, &acts);
         for s in 0..v.len() {
             assert!(
                 (v[s] - w[s]).abs() <= 1e-4 * w[s].max(1.0),
@@ -264,6 +327,10 @@ fn what_can_be_foreseen() {
         .collect();
     assert!(names.contains(&"Fracture") && names.contains(&"Exalt + Sinistral"));
     assert!(!names.contains(&"Bone") && !names.contains(&"Restart") && !names.contains(&"Lock"));
+    // Each flux is a currency of its own; a rune has no random result.
+    let (_, more) = flux_model();
+    let shown = Foresight::new(&more, 1.0).actions().collect::<Vec<_>>();
+    assert_eq!(shown, [0, 1]);
     // Only items with a mod can lose the foresight again.
     let m = small_model();
     assert!(!m.can_lock(&m.start()));

@@ -45,6 +45,9 @@ fn main() -> Result<(), String> {
         rune: false,
         catalysts: false,
         lock: false,
+        fluxes: false,
+        aldur: false,
+        extra_suffix: false,
     };
     let crossbow = |levels: [u32; 4], more: &[(&str, u32)]| {
         let families = [
