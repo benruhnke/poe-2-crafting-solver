@@ -1,6 +1,6 @@
 //! Overview screen: what a solution costs, what to buy, and how the plan works.
 
-use crate::craft::worth_buying;
+use crate::craft::{number_int, worth_buying};
 use crate::finish::FinishCard;
 use crate::icons;
 use crate::style::{self, money, muted, number, percent};
@@ -63,6 +63,7 @@ pub fn ui(
                 });
             }
         });
+        bases(ui, h);
         if SHOW_EXAMPLE {
             example(ui, h);
         }
@@ -141,6 +142,35 @@ pub fn ui(
         );
     });
     start
+}
+
+/// How many bases to expect.
+fn bases(ui: &mut Ui, h: &Header) {
+    let need = h.need();
+    ui.horizontal_wrapped(|ui| {
+        let average = if need.average < 10.0 {
+            number(need.average)
+        } else {
+            number_int(need.average.round() as usize)
+        };
+        let enough = number_int(need.enough);
+        ui.label(format!("Bases needed: {average} on average, {enough} with bad luck"))
+            .on_hover_text(format!("{enough} bases are enough for 9 of 10 finished items"));
+        match (&h.problem.rising, need.too_few) {
+            (Some(r), Some(chance)) => {
+                let market = number_int(r.market as usize);
+                let color = if chance >= 0.1 { style::LOW } else { style::MUTED };
+                let text = format!("{} chance to need more than the {market} on the market", percent(chance));
+                ui.label(RichText::new(text).color(color))
+                    .on_hover_text("The solver assumes that new ones appear for the price of the last one.");
+            }
+            _ if need.average >= 10.0 => style::info(
+                ui,
+                "The costs assume that every base has the same price. If it rises while you buy, turn on \"The price rises\" on the Target page.",
+            ),
+            _ => {}
+        }
+    });
 }
 
 /// Hidden for now: it didn't help much (Ben, 2026-12-26).

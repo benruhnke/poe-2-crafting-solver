@@ -49,6 +49,7 @@ fn problem(class: &str, methods: Methods, lines: &[(usize, &[(&str, u32)])]) -> 
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines,
         methods,
         detail: Detail::Fast,
@@ -1050,7 +1051,7 @@ fn crafting_with_a_lock_costs_what_the_solver_says() {
     let (without, plain) = expected(&p);
     assert!(cost < 0.99 * without, "{cost} with, {without} without");
     let plain = Solution::new(&plain, &data, 0.0).unwrap();
-    let limit = plain.header.overview.lock.unwrap();
+    let limit = plain.header.overview.lock.as_ref().unwrap();
     assert!(limit.limit > 60.0);
     assert!(solution.header.overview.lock.is_none());
     let shopping = &solution.header.overview.shopping;

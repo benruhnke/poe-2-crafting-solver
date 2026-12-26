@@ -538,13 +538,7 @@ impl Bench {
                 .iter()
                 .position(|r| matches!(r.action.op, Op::Restart))
                 .expect("Restart is always offered");
-            (
-                self.recipes[a].action.cost
-                    + self
-                        .known_cost(&self.model.start())
-                        .unwrap_or(self.solution.header.overview.expected),
-                a,
-            )
+            (self.solution.from_new_base(), a)
         };
         let best = best.unwrap_or_else(restart);
         Advice {
@@ -584,7 +578,7 @@ impl Bench {
             return Vec::new();
         }
         let m = &self.model;
-        let fresh = self.solution.header.overview.expected;
+        let fresh = self.solution.from_new_base();
         let wanted = self.startable(|s| s == Source::Normal);
         // Every combination that fits on a Magic item, built up one mod at a time.
         let mut combinations: Vec<Vec<usize>> = vec![vec![]];
@@ -684,7 +678,7 @@ impl Bench {
     /// best plan does about its unwanted mods, so nothing has to be assumed about cleaning it.
     pub fn fractured_starts(&self) -> Vec<FracturedStart> {
         let m = &self.model;
-        let fresh = self.solution.header.overview.expected;
+        let fresh = self.solution.from_new_base();
         let room: usize = m.options.max_affixes.iter().sum();
         // A Fracturing Orb needs 4 mods, so an item has 3 others unless somebody removed them.
         let mut unwanted = vec![0, 3, room - 1];
@@ -742,7 +736,7 @@ impl Bench {
     /// What it costs to go on with this item, and what that makes it worth.
     pub fn worth(&self, it: &Item) -> Worth {
         let a = self.advise(it);
-        let price = self.solution.header.overview.expected - a.cost;
+        let price = self.solution.from_new_base() - a.cost;
         Worth {
             cost: a.cost,
             price: price.max(0.0),
@@ -777,6 +771,10 @@ impl Bench {
         let a = &self.recipes[action].action;
         if matches!(a.op, Op::Lock) {
             return self.lock_cost(s);
+        }
+        if self.is_restart(action) {
+            self.model.apply(s, &a.op)?;
+            return Some(self.solution.from_new_base());
         }
         let mut cost = a.cost;
         for (n, p) in self.model.apply(s, &a.op)? {
@@ -817,7 +815,10 @@ impl Bench {
         let mut out: Vec<Outcome> = Vec::new();
         for (n, p) in dist.into_iter().filter(|x| x.1 > 1e-7) {
             let text = self.difference(s, &n);
-            let next = self.advice(&n);
+            let mut next = self.advice(&n);
+            if self.is_restart(action) {
+                next.cost = self.solution.from_new_base() - self.solution.next_base();
+            }
             let discard = if next.action.is_some_and(|a| self.is_restart(a)) {
                 p
             } else {

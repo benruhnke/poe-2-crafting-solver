@@ -67,6 +67,7 @@ fn crossbow(levels: [u32; 3], methods: Methods) -> Problem {
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines,
         methods,
         detail: Detail::Fast,
@@ -100,6 +101,7 @@ fn boots(methods: Methods) -> Problem {
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines,
         methods,
         detail: Detail::Fast,
@@ -264,6 +266,7 @@ fn quiver(methods: Methods) -> Problem {
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines,
         methods,
         detail: Detail::Fast,
@@ -309,7 +312,7 @@ fn the_default_setup_solves_full_size_targets() {
         let t = std::time::Instant::now();
         let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
         let solved = t.elapsed();
-        let o = poe_calc::solution::Solution::new(&s, &d, 0.0)
+        let o = &poe_calc::solution::Solution::new(&s, &d, 0.0)
             .unwrap()
             .header
             .overview;
@@ -432,6 +435,7 @@ fn the_key_depends_on_what_matters() {
         Problem {
             base: None,
             base_price: 2.0,
+            rising: None,
             ..p.clone()
         },
         Problem {
@@ -541,6 +545,7 @@ fn impossible_special_targets_are_explained() {
             ilvl: 82,
             base: None,
             base_price: 1.0,
+            rising: None,
             lines,
             methods,
             detail: Detail::Fast,
@@ -614,6 +619,7 @@ fn an_alternative_essence_does_not_block_the_needed_one() {
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines: vec![
             line(1, &[(level, 1)]),
             line(1, &[(onslaught, 1), ("Dexterity", 1)]),
@@ -659,6 +665,7 @@ fn normal_forgemarks_need_a_low_item_level() {
                 ilvl,
                 base: None,
                 base_price: 1.0,
+                rising: None,
                 lines: vec![line(1, &[("Dexterity", 1)])],
                 methods,
                 detail: Detail::Fast,
@@ -769,6 +776,7 @@ fn catalysts_for_amulets() {
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines: vec![line(1, &[(family, 1)])],
         methods,
         detail: Detail::Fast,
@@ -806,6 +814,7 @@ fn amulet_sample() {
             ilvl: 82,
             base: None,
             base_price: 1.0,
+            rising: None,
             lines: vec![
                 t("IncreasedLife", 60),
                 t("MaximumLifeIncreasePercent", 75),
@@ -859,6 +868,7 @@ fn maximum_quality() {
         ilvl: 82,
         base: base.map(String::from),
         base_price: 1.0,
+        rising: None,
         lines: families.iter().map(|&f| line(1, &[f])).collect(),
         methods: Methods {
             catalysts: true,
@@ -942,6 +952,7 @@ fn bloodforged_targets() {
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines: lines.to_vec(),
         methods,
         detail: Detail::Fast,
@@ -1022,6 +1033,7 @@ fn other_affix_limits() {
         ilvl: 82,
         base: base.map(String::from),
         base_price: 1.0,
+        rising: None,
         lines: families.iter().map(|&f| line(1, &[f])).collect(),
         methods,
         detail: Detail::Fast,
@@ -1043,6 +1055,7 @@ fn other_affix_limits() {
     for base_price in [1.0, 10_000.0] {
         let p = Problem {
             base_price,
+            rising: None,
             ..ring(Some("Penumbra Ring"), &prefixes)
         };
         let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
@@ -1055,7 +1068,7 @@ fn other_affix_limits() {
         for &n in &s.mdp.next_state[first.start..first.end] {
             assert_eq!(s.model.total_mods(&s.mdp.states[n as usize]), 4);
         }
-        let o = poe_calc::solution::Solution::new(&s, &d, 0.0)
+        let o = &poe_calc::solution::Solution::new(&s, &d, 0.0)
             .unwrap()
             .header
             .overview;
@@ -1111,6 +1124,7 @@ fn target(class: &str, methods: Methods, lines: Vec<Line>) -> Problem {
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines,
         methods,
         detail: Detail::Fast,

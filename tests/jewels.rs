@@ -23,6 +23,7 @@ fn jewel(class: &str, forgemarks: bool, lines: &[(usize, &[&str])]) -> Problem {
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines: (lines.iter())
             .map(|(count, mods)| Line {
                 count: *count,
@@ -229,7 +230,7 @@ fn starts_as_magic() {
             assert_eq!(s.model.total_mods(item), 1);
         }
         let o = poe_calc::solution::Solution::new(&s, &d, 0.0).unwrap();
-        let o = o.header.overview;
+        let o = &o.header.overview;
         assert!((o.expected - s.cost() - base_price).abs() < 1e-6);
         let of = |name| o.shopping.iter().find(|p| p.item == name).map(|p| p.count);
         assert_eq!(of(BASE_ITEM), None);

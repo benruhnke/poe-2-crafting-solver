@@ -26,6 +26,9 @@ struct Record {
     cost: f64,
     before: Item,
     fresh_base: bool,
+    /// An unused base was not needed, so it can still be bought later.
+    #[serde(default)]
+    kept_base: bool,
 }
 
 /// What is saved between two runs of the app.
@@ -33,6 +36,14 @@ struct Record {
 struct Session {
     item: Item,
     history: Vec<Record>,
+}
+
+impl Session {
+    /// Number of bases bought, with the first one.
+    fn bases(&self) -> usize {
+        let count = |f: &dyn Fn(&&Record) -> bool| self.history.iter().filter(f).count();
+        (1 + count(&|r| r.action == RESTART)).saturating_sub(count(&|r| r.kept_base))
+    }
 }
 
 pub struct CraftScreen {
@@ -125,11 +136,12 @@ impl CraftScreen {
         let p = &solution.header.problem;
         // The plan and its costs belong to the prices of that time.
         let data = &solution.header.data(data);
-        let bench = Bench {
+        let mut bench = Bench {
             class: Arc::new(data.class(&p.class)?.clone()),
             model: solution.model(data)?,
             recipes: Arc::new(p.recipes(data)?),
-            solution: solution.clone(),
+            // Before the first base, to compare it with other items on the market.
+            solution: Arc::new(solution.after_bases(0)),
         };
         if solution.header.actions.len() != bench.recipes.len()
             || solution
@@ -148,9 +160,10 @@ impl CraftScreen {
             item: Item::base(),
             history: Vec::new(),
         });
-        let view = View::new(&bench, &session.item);
         let starts = bench.magic_starts();
         let fractured = bench.fractured_starts();
+        bench.solution = Arc::new(solution.after_bases(session.bases()));
+        let view = View::new(&bench, &session.item);
         Ok(CraftScreen {
             bench,
             file,
@@ -171,6 +184,8 @@ impl CraftScreen {
     }
 
     fn changed(&mut self) {
+        self.bench.solution = Arc::new(self.bench.solution.after_bases(self.session.bases()));
+        self.worth = None;
         self.view = View::new(&self.bench, &self.session.item);
         self.search.clear();
         self.paste_error = None;
@@ -229,11 +244,17 @@ impl CraftScreen {
             Step::Done(next) => {
                 let r = &self.bench.recipes[action].action;
                 let before = std::mem::replace(&mut self.session.item, next);
+                let restart = self.bench.is_restart(action);
                 self.session.history.push(Record {
                     action: r.name.clone(),
-                    cost: r.cost,
+                    cost: if restart {
+                        self.bench.solution.next_base()
+                    } else {
+                        r.cost
+                    },
                     before,
-                    fresh_base: self.bench.is_restart(action),
+                    fresh_base: restart,
+                    kept_base: false,
                 });
                 self.changed();
             }
@@ -507,7 +528,7 @@ impl CraftScreen {
         });
         ui.horizontal_wrapped(|ui| {
             if r.items.is_empty() {
-                let price = bench.solution.header.problem.base_price;
+                let price = bench.solution.next_base();
                 ui.label(format!("Costs {}, already counted", self.money(price)));
                 return;
             }
@@ -530,7 +551,7 @@ impl CraftScreen {
         }
         ui.horizontal_wrapped(|ui| {
             icons::price(ui, "Expected cost to finish: ", self.view.advice.cost, self.divine, |t| t.strong());
-            let fresh = bench.solution.header.overview.expected;
+            let fresh = bench.solution.from_new_base();
             ui.add_space(8.0);
             icons::price(ui, "Starting over: ", fresh, self.divine, style::quiet);
             if !self.view.advice.exact {
@@ -876,6 +897,15 @@ impl CraftScreen {
                 number_int(h.iter().filter(|r| r.fresh_base).count())
             ),
         );
+        let solution = &self.bench.solution;
+        if let Some(r) = &solution.header.problem.rising {
+            let next = format!(
+                "Base {} of {}, the next one costs about ",
+                number_int(self.session.bases()),
+                number_int(r.market as usize)
+            );
+            icons::price(ui, &next, solution.next_base(), self.divine, style::quiet);
+        }
         let mut undo = false;
         let mut reset = false;
         ui.horizontal(|ui| {
@@ -997,13 +1027,14 @@ impl CraftScreen {
         ui.horizontal(|ui| {
             if style::main_button(ui, confirm, problem.is_none()).clicked() {
                 let before = std::mem::replace(&mut self.session.item, item.clone());
+                // It replaces an unused base, which is already counted.
+                let kept_base = self.paid > 0.0 && before == Item::base();
                 let (action, cost) = if self.paid > 0.0 {
-                    // It replaces an unused base, which is already counted.
-                    let unused = before == Item::base();
-                    let base = self.bench.solution.header.problem.base_price;
+                    let bases = self.session.bases().saturating_sub(1);
+                    let base = self.bench.solution.after_bases(bases).next_base();
                     (
                         format!("Bought an item for {}", self.money(self.paid)),
-                        self.paid - if unused { base } else { 0.0 },
+                        self.paid - if kept_base { base } else { 0.0 },
                     )
                 } else if self.starting {
                     ("Started with another item".into(), 0.0)
@@ -1017,6 +1048,7 @@ impl CraftScreen {
                     cost,
                     before,
                     fresh_base,
+                    kept_base,
                 });
                 self.changed();
                 return;
@@ -1137,7 +1169,7 @@ impl CraftScreen {
             return;
         };
         let about = if worth.exact { "" } else { "about " };
-        let new = self.bench.solution.header.overview.expected;
+        let new = self.bench.solution.from_new_base();
         egui::Grid::new("compare")
             .num_columns(2)
             .spacing([14.0, 4.0])
@@ -1219,7 +1251,7 @@ impl CraftScreen {
     }
 }
 
-fn number_int(n: usize) -> String {
+pub fn number_int(n: usize) -> String {
     if n < 1000 {
         n.to_string()
     } else {

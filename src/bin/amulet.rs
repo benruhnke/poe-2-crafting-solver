@@ -31,6 +31,7 @@ fn target(methods: Methods) -> Problem {
         ilvl: 82,
         base: None,
         base_price: 1.0,
+        rising: None,
         lines: TARGETS.iter().map(line).collect(),
         methods,
         detail: Detail::Fast,
@@ -49,6 +50,7 @@ fn sensitivity(data: &GameData, methods: Methods) -> Result<(), String> {
     for base_price in [1.0, 5.0, 20.0, 50.0] {
         let p = Problem {
             base_price,
+            rising: None,
             ..normal.clone()
         };
         run(&format!("base {base_price} Ex"), data, p)?;

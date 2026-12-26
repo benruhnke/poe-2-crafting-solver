@@ -371,6 +371,13 @@ impl App {
                         h.problem.ilvl,
                         style::money(h.problem.base_price, h.divine)
                     );
+                    if let Some(r) = &h.problem.rising {
+                        let later = style::money(r.later, h.divine);
+                        tip.insert_str(
+                            tip.len() - 1,
+                            &format!(" rising to {later} for number {}", r.place()),
+                        );
+                    }
                     if !methods.is_empty() {
                         tip += &format!("With {}\n", methods.join(", "));
                     }
