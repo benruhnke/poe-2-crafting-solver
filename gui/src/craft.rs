@@ -3,8 +3,8 @@
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, Color32, RichText, Ui};
 use poe_calc::craft::{
-    Advice, Answers, Bench, Item, ItemMod, ItemRarity, Kind, MagicStart, Outcome, SideRef, Step,
-    side_name,
+    Advice, Answers, Bench, FracturedStart, Item, ItemMod, ItemRarity, Kind, MagicStart, Outcome,
+    SideRef, Step, side_name,
 };
 use poe_calc::data::{Side, Source};
 use poe_calc::model::Op;
@@ -39,8 +39,12 @@ pub struct CraftScreen {
     editing: Option<Item>,
     /// Price of the item in `editing`, if it was bought.
     paid: f64,
+    /// The last item in `editing` with what it is worth, and whether that is exact.
+    worth: Option<(Item, f64, bool)>,
     /// Magic items to buy instead of a Normal base, and the price limits.
     pub starts: Vec<MagicStart>,
+    /// The same for Rare items with one fractured mod.
+    pub fractured: Vec<FracturedStart>,
     search: String,
     error: Option<String>,
 }
@@ -128,6 +132,7 @@ impl CraftScreen {
         });
         let view = View::new(&bench, &session.item);
         let starts = bench.magic_starts();
+        let fractured = bench.fractured_starts();
         Ok(CraftScreen {
             bench,
             file,
@@ -136,7 +141,9 @@ impl CraftScreen {
             view,
             editing: None,
             paid: 0.0,
+            worth: None,
             starts,
+            fractured,
             search: String::new(),
             error: None,
         })
@@ -776,6 +783,22 @@ impl CraftScreen {
                     .suffix(" Ex"),
             )
             .on_hover_text("Counts as spent. Leave it at 0 if you didn't buy the item.");
+            if problem.is_none() && item.rarity != ItemRarity::Normal {
+                if self.worth.as_ref().is_none_or(|w| w.0 != item) {
+                    let (worth, exact) = self.bench.worth(&item);
+                    self.worth = Some((item.clone(), worth, exact));
+                }
+                let (worth, exact) = self.worth.as_ref().map_or((0.0, true), |w| (w.1, w.2));
+                let text = if worth < 0.1 {
+                    "Not worth buying: starting from a base is as cheap".into()
+                } else {
+                    let about = if exact { "" } else { "about " };
+                    format!("Worth buying below {about}{}", self.money(worth))
+                };
+                ui.label(RichText::new(text).color(style::GOLD)).on_hover_text(
+                    "At this price, going on from this item costs as much on average as starting from a base.",
+                );
+            }
         });
         ui.horizontal(|ui| {
             if style::main_button(ui, "Use this item", problem.is_none()).clicked() {

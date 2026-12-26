@@ -189,6 +189,29 @@ pub struct MagicStart {
     pub price_with_unwanted: Option<f64>,
 }
 
+/// What a Rare item with one fractured, wanted mod is worth. See `Bench::fractured_starts`.
+#[derive(Clone, Debug)]
+pub struct FracturedStart {
+    /// The fractured mod. "or" joins equally good ones.
+    pub fractured: String,
+    /// Without other mods, then with 3 unwanted ones, then with all affix slots taken.
+    pub offers: Vec<Offer>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Offer {
+    /// Number of unwanted mods.
+    pub unwanted: usize,
+    /// Highest price at which it is worth buying. For unwanted mods, with the worst split into
+    /// prefixes and suffixes.
+    pub price: f64,
+    /// What the best plan does first with that item: index into the recipes.
+    pub action: usize,
+}
+
+/// A wanted mod of an item to buy: names, target, the lowest good tier, and its line.
+type Startable<'a> = (Vec<String>, usize, ItemMod, &'a Line);
+
 /// An item class, a solution, and its model: everything needed to craft along.
 #[derive(Clone)]
 pub struct Bench {
@@ -483,39 +506,8 @@ impl Bench {
             return Vec::new();
         }
         let m = &self.model;
-        let problem = &self.solution.header.problem;
         let fresh = self.solution.header.overview.expected;
-        // Wanted mods that a Magic item can have: names, target and the lowest good tier.
-        // Interchangeable ones share a row.
-        let mut wanted: Vec<(Vec<String>, usize, ItemMod, &Line)> = Vec::new();
-        let lines = problem.lines.iter();
-        for (line, w) in lines.flat_map(|l| l.mods.iter().map(move |w| (l, w))) {
-            let Ok(group) = self.class.pool.group_index(&w.family) else {
-                continue;
-            };
-            let g = &self.class.pool.groups[group];
-            let tier = g.tiers.iter().position(|t| t.level >= w.min_level);
-            let (Source::Normal, Some(tier), Some(target)) =
-                (g.source, tier, m.target_of_group(group))
-            else {
-                continue;
-            };
-            let n = g.tiers.len() - tier;
-            let name = format!("{} T{n}{}", group_label(g), if n > 1 { "+" } else { "" });
-            let twins = m.twins(target).unwrap_or_default();
-            match wanted.iter_mut().find(|x| twins.contains(&x.1)) {
-                Some(x) => x.0.push(name),
-                None => {
-                    wanted.push((
-                        vec![name],
-                        target,
-                        ItemMod::new(Kind::Regular { group, tier }),
-                        line,
-                    ));
-                }
-            }
-        }
-        wanted.sort_by_key(|x| self.side(x.2.kind) == Side::Suffix);
+        let wanted = self.startable(|s| s == Source::Normal);
         // Every combination that fits on a Magic item, built up one mod at a time.
         let mut combinations: Vec<Vec<usize>> = vec![vec![]];
         for (i, new) in wanted.iter().enumerate() {
@@ -565,6 +557,102 @@ impl Bench {
         }
         out.sort_by(|a, b| b.price.total_cmp(&a.price));
         out
+    }
+
+    /// The wanted mods from these sources, prefixes first. Interchangeable ones share a row.
+    fn startable(&self, sources: impl Fn(Source) -> bool) -> Vec<Startable<'_>> {
+        let m = &self.model;
+        let mut wanted: Vec<Startable> = Vec::new();
+        let lines = self.solution.header.problem.lines.iter();
+        for (line, w) in lines.flat_map(|l| l.mods.iter().map(move |w| (l, w))) {
+            let Ok(group) = self.class.pool.group_index(&w.family) else {
+                continue;
+            };
+            let g = &self.class.pool.groups[group];
+            let tier = g.tiers.iter().position(|t| t.level >= w.min_level);
+            let (true, Some(tier), Some(target)) =
+                (sources(g.source), tier, m.target_of_group(group))
+            else {
+                continue;
+            };
+            let n = g.tiers.len() - tier;
+            let name = format!("{} T{n}{}", group_label(g), if n > 1 { "+" } else { "" });
+            let twins = m.twins(target).unwrap_or_default();
+            match wanted.iter_mut().find(|x| twins.contains(&x.1)) {
+                Some(x) => x.0.push(name),
+                None => {
+                    wanted.push((
+                        vec![name],
+                        target,
+                        ItemMod::new(Kind::Regular { group, tier }),
+                        line,
+                    ));
+                }
+            }
+        }
+        wanted.sort_by_key(|x| self.side(x.2.kind) == Side::Suffix);
+        wanted
+    }
+
+    /// For every wanted mod, what a Rare item is worth on which it is fractured: the price below
+    /// which buying it beats starting from a base of your own. Most valuable first.
+    ///
+    /// The price is computed as in `magic_starts`. The cost to finish the item contains whatever the
+    /// best plan does about its unwanted mods, so nothing has to be assumed about cleaning it.
+    pub fn fractured_starts(&self) -> Vec<FracturedStart> {
+        let m = &self.model;
+        let fresh = self.solution.header.overview.expected;
+        let room: usize = m.options.max_affixes.iter().sum();
+        // A Fracturing Orb needs 4 mods, so an item has 3 others unless somebody removed them.
+        let mut unwanted = vec![0, 3, room - 1];
+        unwanted.dedup();
+        let mut out = Vec::new();
+        for x in self.startable(|s| matches!(s, Source::Normal | Source::Bloodforged)) {
+            let offer = |&n: &usize| {
+                // Whatever sides the unwanted mods are on, the item is worth at least this.
+                let mut worst: Option<(f64, State)> = None;
+                for prefixes in 0..=n {
+                    let Some(d) = m.fractured_start(x.1, [prefixes, n - prefixes]) else {
+                        continue;
+                    };
+                    let mut cost = 0.0;
+                    for (s, p) in &d {
+                        cost += p * self.known_cost(s)?;
+                    }
+                    if worst.as_ref().is_none_or(|w| cost > w.0) {
+                        let likely = d.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))?;
+                        worst = Some((cost, likely.0));
+                    }
+                }
+                let (cost, state) = worst?;
+                let action = self.find(&state)?.1?; // none if it is already finished
+                let action = self.rename(action, |g| {
+                    m.target_of_group(g).is_some_and(|i| state.tgt[i] == 0)
+                });
+                Some(Offer {
+                    unwanted: n,
+                    price: fresh - cost,
+                    action,
+                })
+            };
+            let offers: Option<Vec<Offer>> = unwanted.iter().map(offer).collect();
+            if let Some(offers) = offers {
+                out.push(FracturedStart {
+                    fractured: x.0.join(" or "),
+                    offers,
+                });
+            }
+        }
+        out.sort_by(|a, b| b.offers[0].price.total_cmp(&a.offers[0].price));
+        out
+    }
+
+    /// The price below which buying this item beats starting from a base of your own, and whether
+    /// the solution knows exactly this item.
+    pub fn worth(&self, it: &Item) -> (f64, bool) {
+        let a = self.advise(it);
+        let price = self.solution.header.overview.expected - a.cost;
+        (price.max(0.0), a.exact)
     }
 
     /// Is the base only found as a Rare item? Then a Normal item stands for the next one to buy.

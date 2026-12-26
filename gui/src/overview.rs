@@ -3,10 +3,11 @@
 use crate::craft::worth_buying;
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, RichText, Ui};
-use poe_calc::craft::MagicStart;
+use poe_calc::craft::{FracturedStart, MagicStart};
+use poe_calc::problem::BUY_RARE;
 use poe_calc::solution::Header;
 
-pub fn ui(ui: &mut Ui, h: &Header, starts: &[MagicStart]) {
+pub fn ui(ui: &mut Ui, h: &Header, starts: &[MagicStart], fractured: &[FracturedStart]) {
     let (o, div) = (&h.overview, h.divine);
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.columns(4, |cols| {
@@ -50,6 +51,7 @@ pub fn ui(ui: &mut Ui, h: &Header, starts: &[MagicStart]) {
             });
         });
         magic_starts(ui, starts, div);
+        fractured_starts(ui, h, fractured);
         ui.columns(2, |cols| {
             style::card(&mut cols[0], |ui| {
                 style::title(ui, "Shopping list");
@@ -143,6 +145,86 @@ fn magic_starts(ui: &mut Ui, starts: &[MagicStart], div: f64) {
                     ui.end_row();
                 }
             });
+    });
+}
+
+/// Rare items with one fractured mod to buy instead of a base.
+fn fractured_starts(ui: &mut Ui, h: &Header, starts: &[FracturedStart]) {
+    let Some(first) = starts.first() else {
+        return;
+    };
+    // Nobody sells one for less than the cheapest usual price.
+    let worth = |price: f64| price >= 1.0;
+    style::card(ui, |ui| {
+        style::title(ui, "Fractured items worth buying");
+        let base = if h.actions.iter().any(|a| a == BUY_RARE) {
+            "an ordinary Rare one"
+        } else {
+            "a Normal base"
+        };
+        let (rows, rest): (Vec<_>, Vec<_>) = starts.iter().partition(|s| worth(s.offers[0].price));
+        if rows.is_empty() {
+            muted(
+                ui,
+                format!(
+                    "None: for this target, starting from {base} is cheaper than any Rare item with one fractured mod."
+                ),
+            );
+            return;
+        }
+        muted(
+            ui,
+            format!(
+                "Below these prices, starting from a Rare item with this one mod fractured is cheaper on average than starting from {base}. They already count what it costs to deal with unwanted mods. The small text is the best first step."
+            ),
+        );
+        let columns = first.offers.len();
+        let w = ui.available_width();
+        egui::Grid::new("fractured")
+            .num_columns(1 + columns)
+            .striped(true)
+            .spacing([14.0, 6.0])
+            .show(ui, |ui| {
+                muted(ui, "Fractured mod");
+                for (i, o) in first.offers.iter().enumerate() {
+                    muted(
+                        ui,
+                        match o.unwanted {
+                            0 => "No other mod".into(),
+                            n if i + 1 == columns => format!("Full ({n} unwanted mods)"),
+                            n => format!("{n} unwanted mods"),
+                        },
+                    );
+                }
+                ui.end_row();
+                for s in rows {
+                    wrapped(ui, &s.fractured, 0.28 * w);
+                    for o in &s.offers {
+                        ui.vertical(|ui| {
+                            ui.set_width(0.6 * w / columns as f32);
+                            if !worth(o.price) {
+                                muted(ui, "not worth it");
+                                return;
+                            }
+                            ui.label(format!("below {}", money(o.price, h.divine)));
+                            let step = style::action_name(&h.actions[o.action]);
+                            ui.add(
+                                egui::Label::new(RichText::new(step).small().color(style::MUTED))
+                                    .wrap(),
+                            );
+                        });
+                    }
+                    ui.end_row();
+                }
+            });
+        if !rest.is_empty() {
+            let names: Vec<&str> = rest.iter().map(|s| s.fractured.as_str()).collect();
+            muted(ui, format!("Not worth it: {}", names.join(", ")));
+        }
+        muted(
+            ui,
+            "Does the item have more of the wanted mods? Enter it in Craft along with \"Set item...\" to see what it is worth.",
+        );
     });
 }
 
