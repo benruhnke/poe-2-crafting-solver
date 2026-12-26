@@ -217,6 +217,7 @@ fn build_model(sc: &Scenario) -> Result<Model, String> {
         catalysts: vec![],
         max_quality: 20,
         max_affixes: NORMAL_AFFIXES,
+        jewel: false,
     };
     let mut model = Model::new(pool, ILVL, targets, options);
     if sc.families {
@@ -572,6 +573,7 @@ fn build_actions(model: &Model, prices: &Prices, sc: &Scenario) -> Result<Vec<Ac
                 format!("Essence of Hysteria{n}"),
                 Op::PerfectEssence {
                     group,
+                    or: None,
                     level: 65,
                     side,
                 },

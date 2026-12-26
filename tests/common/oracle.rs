@@ -51,6 +51,7 @@ pub struct Oracle {
     max_quality: u32,
     /// Prefixes and suffixes of a Rare item.
     max_affixes: [usize; 2],
+    jewel: bool,
     pub pool: ModPool,
     pub ilvl: u32,
     /// (group, min level)
@@ -119,6 +120,7 @@ impl Oracle {
             catalysts: m.options.catalysts.clone(),
             max_quality: m.options.max_quality,
             max_affixes: m.options.max_affixes,
+            jewel: m.options.jewel,
             ilvl: m.ilvl,
             targets: m.targets.iter().map(|t| (t.group, t.min_level)).collect(),
             exclusive,
@@ -148,6 +150,7 @@ impl Oracle {
         let rare = self.max_affixes[usize::from(!prefix)];
         match rarity {
             Rarity::Normal => 0,
+            Rarity::Magic if self.jewel => rare.saturating_sub(1),
             Rarity::Magic if rare < 3 => 0,
             Rarity::Magic => rare - 2,
             Rarity::Rare => rare,
@@ -155,7 +158,11 @@ impl Oracle {
     }
     fn cap_of(&self, it: &Item, prefix: bool) -> usize {
         let rune = it.runes & 2 != 0 && !prefix && it.rarity != Rarity::Normal;
-        self.cap(it.rarity, prefix) + usize::from(rune)
+        let more = it.mods.iter().map(|m| match m.kind {
+            Kind::Regular(g, _) => self.pool.groups[g].more_affixes[usize::from(!prefix)],
+            _ => 0,
+        });
+        self.cap(it.rarity, prefix) + usize::from(rune) + more.sum::<usize>()
     }
     fn room(&self, it: &Item, prefix: bool) -> bool {
         self.on_side(it, prefix) < self.cap_of(it, prefix)
@@ -459,7 +466,16 @@ impl Oracle {
                         (useless || !self.is_target(k)) && self.prefix(k) == p
                     })
                     .count();
-                let more = usize::from(self.suffix_rune && !p);
+                // A mod that makes room: the one on the item, or whichever may still come.
+                let bonus = |g: usize| self.pool.groups[g].more_affixes[usize::from(!p)];
+                let present = it.mods.iter().find_map(|m| match m.kind {
+                    Kind::Regular(g, _) if self.pool.groups[g].more_affixes != [0, 0] => {
+                        Some(bonus(g))
+                    }
+                    _ => None,
+                });
+                let possible = (0..self.pool.groups.len()).map(bonus).max().unwrap();
+                let more = usize::from(self.suffix_rune && !p) + present.unwrap_or(possible);
                 junk > 0 && needed + junk > self.cap(Rarity::Rare, p) + more
             })
     }
@@ -758,7 +774,37 @@ impl Oracle {
                     })
                     .collect()
             }
-            Op::PerfectEssence { group, level, side } => {
+            Op::PerfectEssence {
+                group,
+                or: Some(other),
+                level,
+                side: None,
+            } => {
+                // One of two mods, whichever fits.
+                if self.has_family(it, *group) || self.has_family(it, *other) || crafted >= 1 {
+                    return None;
+                }
+                let mut d = Vec::new();
+                for (x, p) in Self::uniform(it, &self.removable(it, None)) {
+                    let free =
+                        |g: &&usize| self.room(&x, self.pool.groups[**g].side == Side::Prefix);
+                    let fits: Vec<usize> =
+                        [group, other].into_iter().filter(free).copied().collect();
+                    for &g in &fits {
+                        let tiers = &self.pool.groups[g].tiers;
+                        let new = Mod {
+                            crafted: true,
+                            fractured: self.pool.groups[g].more_affixes != [0, 0],
+                            ..plain(g, tiers.iter().position(|t| t.level == *level).unwrap())
+                        };
+                        d.push((x.with(new), p / fits.len() as f64));
+                    }
+                }
+                d
+            }
+            Op::PerfectEssence {
+                group, level, side, ..
+            } => {
                 let g = &self.pool.groups[*group];
                 let own = g.side == Side::Prefix;
                 if self.has_family(it, *group) || crafted >= 1 + usize::from(it.rune) {

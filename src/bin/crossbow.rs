@@ -397,6 +397,7 @@ fn main() -> Result<(), String> {
             catalysts: vec![],
             max_quality: 20,
             max_affixes: NORMAL_AFFIXES,
+            jewel: false,
         };
         let mut model = Model::new(pool.clone(), 82, targets, options);
         if sc.desecrate {
@@ -1138,6 +1139,7 @@ mod tests {
             catalysts: vec![],
             max_quality: 20,
             max_affixes: NORMAL_AFFIXES,
+            jewel: false,
         };
         let model = Model::new(
             pool,

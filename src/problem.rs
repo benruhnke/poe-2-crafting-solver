@@ -11,8 +11,9 @@ use crate::data::{
 use crate::lock::LockRule;
 use crate::moddata::{BaseItem, CatalystInfo, ClassInfo, ModData};
 use crate::model::{
-    Action, Catalyst, Conversion, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions,
-    NORMAL_AFFIXES, Op, POOL_RUNE, QUALITY_CAP, Rarity, Requirement, SUFFIX_RUNE, State, TargetMod,
+    Action, Catalyst, Conversion, EXCLUSIVE_LEVEL, JEWEL_AFFIXES, LevelFilter, Marks, Model,
+    ModelOptions, NORMAL_AFFIXES, Op, POOL_RUNE, QUALITY_CAP, Rarity, Requirement, SUFFIX_RUNE,
+    State, TargetMod,
 };
 use crate::prices::PriceSet;
 use crate::solve::{Control, Mdp, Policy};
@@ -30,11 +31,11 @@ pub const FORGEMARK_MAX_ILVL: u32 = 64;
 
 // ----- game data -----
 
-/// An essence that adds a fixed mod.
+/// An essence that adds a fixed mod, or a liquid emotion for jewels.
 #[derive(Clone, Debug)]
 pub struct EssenceMod {
     pub currency: String,
-    /// Perfect and Corrupted Essences: used on a Rare, replace a mod.
+    /// Perfect and Corrupted Essences and liquid emotions: used on a Rare, replace a mod.
     pub perfect: bool,
     pub group: usize,
     pub tier: usize,
@@ -217,7 +218,12 @@ impl ItemClass {
             forgemarks,
             fingerprint,
         } = info;
-        let mut pool = ModPool::from_rows(rows).map_err(|e| format!("{id}: {e}"))?;
+        let pool = if category == JEWELS {
+            ModPool::without_tiers(rows)
+        } else {
+            ModPool::from_rows(rows)
+        };
+        let mut pool = pool.map_err(|e| format!("{id}: {e}"))?;
         let normal = pool.groups.len();
         let exclusives = exclusives_from_rows(rows).map_err(|e| format!("{id}: {e}"))?;
         // A special mod becomes a group that no random draw can give.
@@ -236,6 +242,7 @@ impl ItemClass {
                     source,
                     side,
                     max_quality: 0,
+                    more_affixes: [0, 0],
                 });
                 pool.groups.len() - 1
             };
@@ -291,6 +298,7 @@ impl ItemClass {
                             source: Source::Essence,
                             side,
                             max_quality: quality_bonus(&r.stat),
+                            more_affixes: affix_bonus(&r.stat),
                         });
                         pool.groups.len() - 1
                     });
@@ -327,6 +335,7 @@ impl ItemClass {
                     source: Source::Rune(rune),
                     side,
                     max_quality: 0,
+                    more_affixes: [0, 0],
                 });
                 pool.groups.len() - 1
             });
@@ -392,6 +401,7 @@ impl ItemClass {
                     source: Source::Bloodforged,
                     side,
                     max_quality: 0,
+                    more_affixes: [0, 0],
                 });
                 pool.groups.len() - 1
             });
@@ -426,6 +436,27 @@ impl ItemClass {
             bases: Vec::new(),
             fingerprint,
         })
+    }
+
+    /// Jewels follow a few rules of their own: `03_systems.md`, "Jewels".
+    pub fn is_jewel(&self) -> bool {
+        self.category == JEWELS
+    }
+
+    /// Prefixes and suffixes a Rare item has room for, unless its base changes that.
+    pub fn normal_affixes(&self) -> [usize; 2] {
+        if self.is_jewel() {
+            JEWEL_AFFIXES
+        } else {
+            NORMAL_AFFIXES
+        }
+    }
+
+    /// The other mod that a liquid emotion can give: Potent Liquid Ferocity and Contempt have a
+    /// prefix and a suffix.
+    fn other_mod(&self, e: &EssenceMod) -> Option<&EssenceMod> {
+        let other = |x: &&EssenceMod| x.currency == e.currency && x.group != e.group;
+        self.essences.iter().find(other).filter(|_| self.is_jewel())
     }
 
     /// Tiers that can roll at this item level, best first, as (index, number: T1, T2, ...). T1 is
@@ -478,6 +509,18 @@ fn quality_bonus(stat: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// Prefixes and suffixes for which a mod like "+1 Suffix Modifier allowed" makes room.
+fn affix_bonus(stat: &str) -> [usize; 2] {
+    ["Prefix", "Suffix"].map(|side| {
+        stat.strip_suffix(&format!(" {side} Modifier allowed"))
+            .and_then(|x| x.trim_start_matches('+').parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+/// Category of the jewels.
+const JEWELS: &str = "Jewels";
+
 /// Rings, amulets and the body armour that rolls ring mods.
 pub fn takes_catalysts(class: &str) -> bool {
     ["amulet", "ring", "grasping_mail"].contains(&class)
@@ -517,7 +560,7 @@ pub const SUFFIX_RUNE_ITEM: &str = "Serle's Triumph";
 pub fn sockets(category: &str, class: &str) -> usize {
     match category {
         _ if class == "quiver" => 0,
-        "Jewellery" => 0,
+        "Jewellery" | JEWELS => 0,
         "Two-Handed Weapons" | "Body Armours" => 2,
         _ => 1,
     }
@@ -722,14 +765,12 @@ impl Problem {
             ""
         };
         // Solutions from before this limit was known are out of date.
-        let limit = if self.methods.forgemarks
-            && !class.forgemarks.is_empty()
-            && !self.takes_normal_forgemarks()
-        {
-            "no normal Forgemarks\n"
-        } else {
-            ""
-        };
+        let limit =
+            if self.methods.forgemarks && class.forgemarks.len() > self.forgemarks(class).len() {
+                "no normal Forgemarks\n"
+            } else {
+                ""
+            };
         // Older solutions only know what to do with a bought fractured item if they could make one.
         let fractured = if self.makes_fractured(class) {
             ""
@@ -794,6 +835,14 @@ impl Problem {
         };
         let vials = class.bloodvials.iter();
         vials.filter(|v| v.groups.iter().any(wanted)).collect()
+    }
+
+    /// The Forgemark material that works on this item level, with its minimum modifier level. The one
+    /// for jewels has no known limit.
+    pub fn forgemarks<'a>(&self, class: &'a ItemClass) -> Vec<(&'a str, u32)> {
+        let all = class.forgemarks.iter().map(String::as_str).zip([0, 35, 50]);
+        all.filter(|x| x.1 > 0 || class.is_jewel() || self.takes_normal_forgemarks())
+            .collect()
     }
 
     /// Is the item level low enough for the normal Forgemark material?
@@ -906,13 +955,20 @@ impl Problem {
             needed[class.pool.groups[first].side as usize] += l.count;
         }
         let max = self.max_affixes(class)?;
+        let contempt = self.contempt(class)?;
         for (i, side) in ["prefixes", "suffixes"].into_iter().enumerate() {
             let more = i == 1 && sockets(&class.category, &class.id) > 0;
-            if needed[i] > max[i] + usize::from(more) {
+            let mut room = max[i] + usize::from(more);
+            if needed[i] > room
+                && let Some(e) = contempt
+            {
+                self.check_contempt(data, class, e, needed, i)?;
+                room += 1;
+            }
+            if needed[i] > room {
                 return Err(format!(
-                    "The target needs {} {side}, but the item only has room for {}.",
+                    "The target needs {} {side}, but the item only has room for {room}.",
                     needed[i],
-                    max[i] + usize::from(more)
                 ));
             }
         }
@@ -935,6 +991,9 @@ impl Problem {
         if !self.can_exist(class, 1, 6, 1)? {
             return Err("An item can only have one bloodforged mod.".into());
         }
+        if class.is_jewel() && !self.can_exist(class, 1, 1, 1)? {
+            return Err("A jewel can only have one mod from a liquid emotion.".into());
+        }
         if !self.can_exist(class, 1, 1, 1)? {
             if !self.can_exist(class, 1, 2, 1)? {
                 return Err("An item can have at most two mods from essences.".into());
@@ -950,6 +1009,68 @@ impl Problem {
                         .into(),
                 );
             }
+        }
+        Ok(())
+    }
+
+    /// Wanted prefixes and suffixes.
+    fn needed(&self, class: &ItemClass) -> Result<[usize; 2], String> {
+        let mut needed = [0; 2];
+        for l in self.lines.iter().filter(|l| !l.mods.is_empty()) {
+            let group = class.pool.group_index(&l.mods[0].family)?;
+            needed[class.pool.groups[group].side as usize] += l.count;
+        }
+        Ok(needed)
+    }
+
+    /// Potent Liquid Contempt, if the target needs more mods on a side than normally fit, or asks
+    /// for one of its mods. Otherwise it is not offered, because it takes a slot itself.
+    fn contempt<'a>(&self, class: &'a ItemClass) -> Result<Option<&'a EssenceMod>, String> {
+        let group = |e: &EssenceMod| &class.pool.groups[e.group];
+        let gives_room = |e: &&EssenceMod| group(e).more_affixes != [0, 0];
+        let all: Vec<&EssenceMod> = class.essences.iter().filter(gives_room).collect();
+        let (needed, max) = (self.needed(class)?, self.max_affixes(class)?);
+        let offered = needed[0] > max[0]
+            || needed[1] > max[1]
+            || all.iter().any(|e| self.wanted(&group(e).name));
+        Ok(all.first().copied().filter(|_| offered))
+    }
+
+    /// Can Potent Liquid Contempt make room for one more mod on the side `full`?
+    fn check_contempt(
+        &self,
+        data: &GameData,
+        class: &ItemClass,
+        contempt: &EssenceMod,
+        needed: [usize; 2],
+        full: usize,
+    ) -> Result<(), String> {
+        let name = &contempt.currency;
+        let sides = ["prefix", "suffix"];
+        if !self.methods.essences || data.prices.get(name).is_err() {
+            return Err(format!(
+                "A third {} needs {name}, which has no price or is not allowed.",
+                sides[full]
+            ));
+        }
+        let mods = std::iter::once(contempt).chain(class.other_mod(contempt));
+        let mut groups = mods.map(|e| &class.pool.groups[e.group]);
+        let g = groups
+            .find(|g| g.more_affixes[full] > 0)
+            .ok_or("no mod makes room on this side")?;
+        let own = g.side as usize;
+        let more = usize::from(!self.wanted(&g.name));
+        if needed[own] + more > self.max_affixes(class)?[own] {
+            return Err(format!(
+                "A third {} needs {name}, whose mod takes a {}. There is no room for it.",
+                sides[full], sides[own]
+            ));
+        }
+        if more > 0 && !self.can_exist(class, 1, 0, 1)? {
+            return Err(format!(
+                "A third {} needs {name}, and a jewel can only have one mod from a liquid emotion.",
+                sides[full]
+            ));
         }
         Ok(())
     }
@@ -1099,14 +1220,8 @@ impl Problem {
 
     /// Does the target need more suffixes than the base has room for?
     fn needs_suffix(&self, class: &ItemClass) -> Result<bool, String> {
-        let mut needed = 0;
-        for l in self.lines.iter().filter(|l| !l.mods.is_empty()) {
-            let group = class.pool.group_index(&l.mods[0].family)?;
-            if class.pool.groups[group].side == Side::Suffix {
-                needed += l.count;
-            }
-        }
-        Ok(needed > self.max_affixes(class)?[1])
+        let sockets = sockets(&class.category, &class.id);
+        Ok(sockets > 0 && self.needed(class)?[1] > self.max_affixes(class)?[1])
     }
 
     /// Is Serle's Triumph offered?
@@ -1287,7 +1402,7 @@ impl Problem {
     /// Prefixes and suffixes a Rare item has room for.
     pub fn max_affixes(&self, class: &ItemClass) -> Result<[usize; 2], String> {
         let base = self.base_item(class)?;
-        Ok(base.map_or(NORMAL_AFFIXES, BaseItem::max_affixes))
+        Ok(base.map_or(class.normal_affixes(), BaseItem::max_affixes))
     }
 
     /// Can the base only be bought as a Rare item? The solver assumes that it then has 4 random
@@ -1496,7 +1611,7 @@ impl Problem {
             [0, 1, 2].map(|l| {
                 exclusives
                     .iter()
-                    .filter(|e| e.side == side && e.lich == l)
+                    .filter(|e| e.side == side && e.lich_slot() == l)
                     .count()
             })
         };
@@ -1505,13 +1620,18 @@ impl Problem {
             lump_prefix_junk: tuning.lump_prefix,
             exclusive_prefix: count(Side::Prefix),
             exclusive_suffix: count(Side::Suffix),
-            exclusive_weight: 1000.0,
+            // As likely as the mods of a jewel, which all have the same weight.
+            exclusive_weight: match class.pool.groups.first() {
+                Some(g) if class.is_jewel() => g.tiers[0].weight,
+                _ => 1000.0,
+            },
             level_cuts: vec![],
             catalysts: (self.catalyst_uses(data, class)?.into_iter())
                 .map(|c| c.1)
                 .collect(),
             max_quality: self.max_quality(class)?,
             max_affixes: self.max_affixes(class)?,
+            jewel: class.is_jewel(),
         };
         let special = |t: &TargetMod| pool.groups[t.group].source != Source::Normal;
         let clash = |t: &TargetMod| {
@@ -1523,13 +1643,24 @@ impl Problem {
                     .any(|o| special(o) && g.shares_family(&pool.groups[o.group].families))
         };
         twins.retain(|set| !set.iter().any(|&i| clash(&targets[i])));
-        let breach: Vec<usize> = self.breach(data, class)?.iter().map(|e| e.group).collect();
+        // Mods that nobody wants, but that are useful, or that an emotion can give instead.
+        let mut unwanted: Vec<usize> = self.breach(data, class)?.iter().map(|e| e.group).collect();
+        if self.methods.essences {
+            for e in essences.iter().chain(self.contempt(class)?) {
+                let other = class.other_mod(e).map(|x| x.group);
+                unwanted.extend(
+                    [Some(e.group).filter(|_| other.is_some()), other]
+                        .into_iter()
+                        .flatten(),
+                );
+            }
+        }
         let lost = self.aldur(class)?.map_or(vec![], |e| {
             let lost =
                 |i: &usize| !before_aldur.contains(i) && class.changed_by[targets[*i].group][e];
             (0..targets.len()).filter(lost).collect()
         });
-        let mut model = Model::with_essences(pool, self.ilvl, targets, options, &breach);
+        let mut model = Model::with_essences(pool, self.ilvl, targets, options, &unwanted);
         if self.methods.desecration {
             model = model.with_exclusive_families(&exclusives)?;
         }
@@ -1613,6 +1744,9 @@ impl Problem {
         };
         let s = |x: &str| vec![x.to_string()];
         for (pre, t_lvl, r_lvl) in [("", 0, 0), ("Greater ", 44, 35), ("Perfect ", 70, 50)] {
+            if class.is_jewel() && r_lvl > 0 {
+                continue; // usable, but no better: all of its mods have level 1
+            }
             if !rare_only {
                 r.add(
                     format!("{pre}Transmute"),
@@ -1718,14 +1852,25 @@ impl Problem {
             crafted += self.crafted_sources(class, &chosen)?;
             let breach = self.breach(data, class)?.cloned();
             crafted += usize::from(breach.is_some());
-            for e in chosen.into_iter().chain(breach) {
+            let contempt = self.contempt(class)?.cloned();
+            let mut done: Vec<String> = Vec::new();
+            for e in chosen.into_iter().chain(breach).chain(contempt) {
                 let level = class.pool.groups[e.group].tiers[e.tier].level;
+                let or = class.other_mod(&e).map(|x| x.group);
+                if done.contains(&e.currency) {
+                    continue; // both of its mods are wanted
+                }
+                if or.is_some() {
+                    done.push(e.currency.clone());
+                }
                 if e.perfect {
-                    for side in sides {
+                    // The omens only name alloys and essences.
+                    for &side in &sides[..if class.is_jewel() { 1 } else { 3 }] {
                         r.add_omens(
                             &e.currency,
                             Op::PerfectEssence {
                                 group: e.group,
+                                or,
                                 level,
                                 side,
                             },
@@ -1798,7 +1943,7 @@ impl Problem {
             )?;
             let liches = self.lich_omens(class, &data.prices)?;
             for side in sides {
-                if !two_needed {
+                if !two_needed && !class.is_jewel() {
                     r.add_omens(
                         "Essence of the Abyss",
                         Op::EssenceOfAbyss { side },
@@ -1841,23 +1986,26 @@ impl Problem {
             }
             let mut max = self.max_affixes(class)?;
             max[1] += usize::from(self.suffix_rune(class)?);
+            let contempt = self.contempt(class)?.is_some();
             let mut marks = vec![(Marks::NONE, String::new())];
-            for (item, min_level) in class.forgemarks.iter().zip([0, 35, 50]) {
-                if !self.methods.forgemarks || min_level == 0 && !self.takes_normal_forgemarks() {
+            for (item, min_level) in self.forgemarks(class) {
+                if !self.methods.forgemarks {
                     continue;
                 }
                 marks.extend(
                     (1..=max[0].max(max[1]) as u8)
-                        .map(|count| (Marks { count, min_level }, item.clone())),
+                        .map(|count| (Marks { count, min_level }, item.to_string())),
                 );
             }
+            // Slots that Potent Liquid Contempt can still add afterwards.
+            let later = [0, 1].map(|i| usize::from(contempt && needed[i] > max[i]));
             for vial in std::iter::once(None).chain(vials.into_iter().map(Some)) {
                 let blood = usize::from(vial.is_some());
                 for (prefix, pi) in &marks {
                     for (suffix, si) in &marks {
                         let (np, ns) = (prefix.count as usize, suffix.count as usize);
-                        let hits = (np + needed[0]).saturating_sub(max[0])
-                            + (ns + blood + needed[1]).saturating_sub(max[1]);
+                        let hits = (np + needed[0]).saturating_sub(max[0] + later[0])
+                            + (ns + blood + needed[1]).saturating_sub(max[1] + later[1]);
                         if np + ns + blood == 0 || np > max[0] || ns + blood > max[1] || hits > 3 {
                             continue;
                         }
@@ -1944,7 +2092,7 @@ impl Problem {
             class
                 .exclusives
                 .iter()
-                .filter(|e| e.lich == l && e.side == side)
+                .filter(|e| e.lich == Some(l) && e.side == side)
                 .count()
         };
         // Mods that are wanted or share a family with a wanted one make a Lich different from the others.
@@ -1962,7 +2110,7 @@ impl Problem {
             class
                 .exclusives
                 .iter()
-                .any(|e| e.lich == l && wanted.iter().any(|g| g.shares_family(&e.families)))
+                .any(|e| e.lich == Some(l) && wanted.iter().any(|g| g.shares_family(&e.families)))
         };
         let mut out: Vec<usize> = Vec::new();
         let mut order = [0, 1, 2].map(|l| prices.get(LICH_OMENS[l]).map(|p| (p, l)));
@@ -2234,18 +2382,20 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
                 .flat_map(|r| &r.members)
                 .any(|&i| s.tgt[i] == 0 && wanted(source(i)))
         };
-        let room = [Side::Prefix, Side::Suffix].map(|x| model.capacity_with(s.rarity, x, s.runes));
-        let room: usize = room.iter().sum();
+        let slots = [Side::Prefix, Side::Suffix].map(|x| model.slots(s, x));
+        let room: usize = slots.iter().sum();
         let rune = missing(|s| matches!(s, Source::Rune(_))) && s.runes & POOL_RUNE == 0;
-        let needed = |r: &&Requirement| model.target_side(r.members[0]) == Side::Suffix;
-        let needed: usize = model
-            .requirements
-            .iter()
-            .filter(needed)
-            .map(|r| r.count)
-            .sum();
-        let suffix = needed > model.options.max_affixes[1] && s.runes & SUFFIX_RUNE == 0;
-        let essence = missing(|s| s == Source::Essence);
+        let mut needed = [0; 2];
+        for r in &model.requirements {
+            needed[model.target_side(r.members[0]) as usize] += r.count;
+        }
+        let max = model.options.max_affixes;
+        let suffix = model.most_affixes(Side::Suffix) > max[1]
+            && needed[1] > max[1]
+            && s.runes & SUFFIX_RUNE == 0;
+        // Potent Liquid Contempt makes room on a jewel.
+        let contempt = s.rarity == Rarity::Rare && (0..2).any(|i| needed[i] > slots[i]);
+        let essence = contempt || missing(|s| s == Source::Essence);
         let bone = missing(|s| matches!(s, Source::Desecration(_)));
         let blood = missing(|s| s == Source::Bloodforged);
         if model.is_dead(s) {

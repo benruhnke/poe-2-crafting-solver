@@ -33,9 +33,9 @@ pub struct Tier {
 pub enum Source {
     /// The normal pool.
     Normal,
-    /// Only from desecration; the number of the Lich as in `Exclusive`.
-    Desecration(usize),
-    /// Only from an essence.
+    /// Only from desecration; the Lich as in `Exclusive`.
+    Desecration(Option<usize>),
+    /// Only from an essence or a liquid emotion.
     Essence,
     /// Only from reforging a Bloodmark.
     Bloodforged,
@@ -57,12 +57,18 @@ pub struct Group {
     pub side: Side,
     /// Sorted by ascending level.
     pub tiers: Vec<Tier>,
-    /// By how much the mod raises the item's maximum quality. Such a mod (Essence of the Breach)
-    /// is always fractured.
+    /// By how much the mod raises the item's maximum quality.
     pub max_quality: u32,
+    /// Prefixes and suffixes for which the mod makes room.
+    pub more_affixes: [usize; 2],
 }
 
 impl Group {
+    /// Essence of the Breach and Potent Liquid Contempt add a mod that is always fractured.
+    pub fn always_fractured(&self) -> bool {
+        self.max_quality > 0 || self.more_affixes != [0, 0]
+    }
+
     pub fn shares_family(&self, families: &[String]) -> bool {
         self.families.iter().any(|f| families.contains(f))
     }
@@ -129,6 +135,7 @@ impl ModPool {
                     side,
                     tiers: Vec::new(),
                     max_quality: 0,
+                    more_affixes: [0, 0],
                 });
                 pool.groups.len() - 1
             });
@@ -150,6 +157,26 @@ impl ModPool {
         }
         for g in &mut pool.groups {
             g.tiers.sort_by_key(|t| t.level);
+        }
+        Ok(pool)
+    }
+
+    /// The normal pool of a jewel. Its mods have no tiers, so each one is a group of its own, also
+    /// if it shares its family with others. Those can even be on the other side.
+    pub fn without_tiers(rows: &[ModRow]) -> Result<Self, String> {
+        let mut pool = ModPool::default();
+        let normal: Vec<&ModRow> = rows.iter().filter(|r| r.section == "normal").collect();
+        for r in &normal {
+            let shared = normal.iter().filter(|x| x.family == r.family).count() > 1;
+            let one = Self::from_rows(std::slice::from_ref(*r))?;
+            pool.groups.extend(one.groups.into_iter().map(|g| Group {
+                name: if shared {
+                    format!("{}: {}", r.family, r.stat)
+                } else {
+                    r.family.clone()
+                },
+                ..g
+            }));
         }
         Ok(pool)
     }
@@ -197,11 +224,19 @@ impl ModPool {
 #[derive(Clone, Debug)]
 pub struct Exclusive {
     pub side: Side,
-    /// 0 = Amanamu, 1 = Ulaman, 2 = Kurgal.
-    pub lich: usize,
+    /// 0 = Amanamu, 1 = Ulaman, 2 = Kurgal. `None` on jewels.
+    pub lich: Option<usize>,
     /// Mod families. An item never holds two mods of one family, whatever their source or side.
     pub families: Vec<String>,
     pub stat: String,
+}
+
+impl Exclusive {
+    /// Where to count the mod in a list per Lich. Those without a Lich go to the first one: no class
+    /// has both kinds, and without Liches no Lich omen is offered.
+    pub fn lich_slot(&self) -> usize {
+        self.lich.unwrap_or(0)
+    }
 }
 
 /// The desecration-only mods: all rows of the section `desecrated`.
@@ -211,8 +246,10 @@ pub fn exclusives_from_rows(rows: &[ModRow]) -> Result<Vec<Exclusive>, String> {
         .map(|r| {
             let lich = ["Amanamu", "Ulaman", "Kurgal"]
                 .iter()
-                .position(|l| r.name.contains(l))
-                .ok_or_else(|| format!("no Lich in '{}'", r.name))?;
+                .position(|l| r.name.contains(l));
+            if lich.is_none() && !r.families().iter().any(|f| f == "AbyssJewelMod") {
+                return Err(format!("no Lich in '{}'", r.name));
+            }
             Ok(Exclusive {
                 side: r.side()?,
                 lich,

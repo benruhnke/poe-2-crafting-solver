@@ -9,7 +9,7 @@ mod common;
 use common::oracle::{Item, Oracle};
 use common::*;
 use poe_calc::data::Source;
-use poe_calc::model::{Model, Op, Rarity, State};
+use poe_calc::model::{JEWEL_AFFIXES, Model, Op, Rarity, State};
 use std::collections::HashMap;
 
 /// Compare on every `stride`-th item. Returns the number of (item, operation) pairs compared.
@@ -508,7 +508,12 @@ fn essence_of_the_breach() {
         for side in SIDES {
             ops.extend((0..4).map(|c| catalysed(35, side, 1, c)));
             for (group, level) in [(3, 1), (0, 50), (4, 1)] {
-                ops.push(Op::PerfectEssence { group, level, side });
+                ops.push(Op::PerfectEssence {
+                    group,
+                    or: None,
+                    level,
+                    side,
+                });
             }
         }
         ops.retain(|op| !matches!(op, Op::Essence { group: 3, .. }));
@@ -526,6 +531,100 @@ fn essence_of_the_breach() {
         let items: Vec<Item> = items.into_iter().step_by(5).collect();
         println!("{} comparisons", compare_items(&m, &items, &ops));
     }
+}
+
+/// Jewels: 2 + 2 mods, groups that share a family on one side and across sides, liquid emotions with a
+/// prefix and a suffix to choose from, and one of those that makes room for another mod.
+#[test]
+fn jewels() {
+    let mut p = pool(&[
+        ("prefix", "A", &[(1, 100)]),
+        ("prefix", "B", &[(1, 200)]),
+        ("prefix", "X1", &[(1, 70)]),
+        ("prefix", "X2", &[(1, 90)]),
+        ("prefix", "Hazard1", &[(1, 60)]),
+        ("suffix", "S", &[(1, 300)]),
+        ("suffix", "T", &[(1, 120)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "Hazard2", &[(1, 80)]),
+        ("prefix", "Effect1", &[(1, 9)]),
+        ("suffix", "Effect2", &[(1, 9)]),
+        ("prefix", "Room1", &[(1, 9)]),
+        ("suffix", "Room2", &[(1, 9)]),
+    ]);
+    for g in &mut p.groups {
+        g.families = vec![g.name.trim_end_matches(['1', '2']).to_string()];
+    }
+    for g in &mut p.groups[9..] {
+        g.source = Source::Essence;
+        g.tiers[0].weight = 0.0;
+    }
+    p.groups[11].more_affixes = [0, 1];
+    p.groups[12].more_affixes = [1, 0];
+    let mut compared = 0;
+    for targets in [
+        &["A", "S"][..],
+        &["X1", "Hazard2"],
+        &["Effect1", "T"],
+        &["Room1", "S", "T"],
+        &["A", "S", "T", "U"],
+    ] {
+        let mut o = options([2, 0, 0], [1, 0, 0], &[]);
+        (o.max_affixes, o.jewel) = (JEWEL_AFFIXES, true);
+        let wanted: Vec<_> = targets.iter().map(|&t| (t, 1)).collect();
+        let targets = model(p.clone(), &wanted, o.clone()).targets;
+        let m = Model::with_essences(p.clone(), 82, targets, o, &[9, 10, 11, 12]);
+        let mut ops = [all_ops(&m, false), reforge_ops(&m)].concat();
+        // Not for jewels.
+        ops.retain(|op| {
+            !matches!(
+                op,
+                Op::Essence { .. } | Op::EssenceOfAbyss { .. } | Op::CraftedRune
+            )
+        });
+        for (group, or) in [(9, Some(10)), (11, Some(12)), (0, None), (5, None)] {
+            ops.push(Op::PerfectEssence {
+                group,
+                or,
+                level: 1,
+                side: None,
+            });
+        }
+        let oracle = Oracle::new(&m);
+        let family = |x: &common::oracle::Mod| match x.kind {
+            common::oracle::Kind::Regular(g, _) => p.groups[g].families[0].as_str(),
+            _ => "",
+        };
+        let real = |it: &Item| {
+            let mods = &it.mods;
+            !it.rune
+                && mods.iter().filter(|x| x.crafted).count() <= 1
+                && !(mods.iter()).any(|x| matches!(x.kind, common::oracle::Kind::Mark(_)))
+                && mods.iter().all(|x| {
+                    let same = mods.iter().filter(|y| family(x) == family(y)).count();
+                    let emotion = ["Effect", "Room"].contains(&family(x));
+                    same == 1
+                        && (!emotion || x.crafted && !x.desecrated && it.rarity == Rarity::Rare)
+                        && (family(x) != "Room" || x.fractured)
+                })
+        };
+        let mut items: Vec<Item> = oracle.all_items().into_iter().filter(real).collect();
+        // Items with a fifth mod.
+        let room = |it: &&Item| it.mods.iter().any(|x| family(x) == "Room");
+        let more: Vec<Item> = items
+            .iter()
+            .filter(room)
+            .step_by(7)
+            .filter_map(|it| oracle.apply(it, &exalt(0, None, 1)))
+            .flatten()
+            .map(|x| x.0)
+            .filter(|it| it.mods.len() == 5)
+            .collect();
+        assert!(!more.is_empty());
+        items = items.into_iter().step_by(3).chain(more).collect();
+        compared += compare_items(&m, &items, &ops);
+    }
+    println!("{compared} comparisons");
 }
 
 /// Bases that change how many prefixes and suffixes an item can have.
