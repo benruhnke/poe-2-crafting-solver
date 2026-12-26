@@ -106,11 +106,21 @@ impl TargetScreen {
                 let Ok(class) = data.class(&self.problem.class) else {
                     return;
                 };
-                ui.columns(2, |cols| {
-                    for (ui, side) in cols.iter_mut().zip([Side::Prefix, Side::Suffix]) {
-                        style::card(ui, |ui| self.lines(ui, class, side));
+                let sides = [Side::Prefix, Side::Suffix];
+                // One above the other if there is no room side by side.
+                if ui.available_width() < 520.0 {
+                    for side in sides {
+                        ui.push_id(side as usize, |ui| {
+                            style::card(ui, |ui| self.lines(ui, class, side));
+                        });
                     }
-                });
+                } else {
+                    ui.columns(2, |cols| {
+                        for (ui, side) in cols.iter_mut().zip(sides) {
+                            style::card(ui, |ui| self.lines(ui, class, side));
+                        }
+                    });
+                }
                 style::card(ui, |ui| self.methods(ui, data));
                 style::card(ui, |ui| request = self.start(ui, data, running));
                 style::card(ui, |ui| {
@@ -124,7 +134,7 @@ impl TargetScreen {
 
     fn base(&mut self, ui: &mut Ui, data: &GameData) {
         style::title(ui, "Base item");
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if let Some(class) = class_picker(ui, data, &self.problem.class) {
                 self.problem.class = class;
                 if data
@@ -147,7 +157,7 @@ impl TargetScreen {
         let jewel = data
             .class(&self.problem.class)
             .is_ok_and(ItemClass::is_jewel);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if !jewel {
                 ui.label("Item level");
                 ui.add(egui::DragValue::new(&mut self.problem.ilvl).range(65..=100));
@@ -315,7 +325,12 @@ impl TargetScreen {
                 for (wi, w) in line.mods.iter_mut().enumerate() {
                     ui.push_id(wi, |ui| {
                         ui.horizontal(|ui| {
-                            mod_picker(ui, class, side, ilvl, &used, w);
+                            // Without a limit, a long name pushes the button out of the panel.
+                            let width = ui.available_width() - 44.0;
+                            ui.scope(|ui| {
+                                ui.set_max_width(width);
+                                mod_picker(ui, class, side, ilvl, &used, w);
+                            });
                             if ui
                                 .small_button("×")
                                 .on_hover_text("Remove this mod")
@@ -381,67 +396,63 @@ impl TargetScreen {
         let material = class.and_then(|c| c.forgemarks.last()).map(String::as_str);
         let jewel = class.is_some_and(ItemClass::is_jewel);
         let m = &mut self.problem.methods;
-        egui::Grid::new("methods")
-            .num_columns(2)
-            .spacing([18.0, 7.0])
-            .show(ui, |ui| {
-                muted(ui, "Expensive currencies");
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 18.0;
-                    ui.checkbox(&mut m.fracturing, labelled(ui, Some("Fracturing Orb"), "Fracturing Orb")).on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
-                    ui.checkbox(&mut m.lock, labelled(ui, Some(LOCK), LOCK)).on_hover_text("Rarely worth its price. The Overview shows up to which price it would help, even if it is not allowed here.");
-                });
-                ui.end_row();
-                muted(ui, "Temporary mechanics");
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 18.0;
-                    ui.checkbox(&mut m.forgemarks, labelled(ui, material, "Forgemarks")).on_hover_text(if jewel {
-                        "Mark mods with Raw Bloodstone and reforge. Slower to solve."
-                    } else {
-                        "Mark mods and reforge. Slower to solve. Crimson Iron, Scarlet Hide and Vermilion Gold only work up to item level 64, so better bases need the Greater or Perfect material."
-                    });
-                });
-                ui.end_row();
-                if jewel {
-                    // Without sockets, hidden choices from the last item must not count.
-                    (m.rune, m.aldur, m.extra_suffix) = (false, false, false);
-                } else {
-                    muted(ui, "Special runes");
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 18.0;
-                        if weapon {
-                            ui.checkbox(&mut m.aldur, labelled(ui, Some("Breath of Aldur"), "Runes of Aldur")).on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
-                        }
-                        if sockets > 0 {
-                            ui.checkbox(&mut m.extra_suffix, labelled(ui, Some(SUFFIX_RUNE_ITEM), SUFFIX_RUNE_ITEM)).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
-                        }
-                        ui.checkbox(&mut m.rune, labelled(ui, Some("Astrid's Creativity"), "Astrid's Creativity")).on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
-                    });
-                    ui.end_row();
-                }
-                if jewellery || resistances {
-                    muted(ui, "Other");
-                    ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 18.0;
-                        if jewellery {
-                            ui.checkbox(&mut m.catalysts, labelled(ui, Some("Flesh Catalyst"), "Catalysts")).on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
-                        }
-                        if resistances {
-                            ui.checkbox(&mut m.fluxes, labelled(ui, Some("Blazing Flux"), "Fluxes")).on_hover_text("Turn a random elemental resistance into a wanted one, or into chaos resistance. Slower to solve.");
-                        }
-                    });
-                    ui.end_row();
-                }
-                muted(ui, "Solver");
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.problem.detail, Detail::Fast, "Fast").on_hover_text("Counts unwanted mods per side. Usually 1-2% too high, up to 4% with a mod from Desecration.");
-                    ui.selectable_value(&mut self.problem.detail, Detail::Fine, "Detailed").on_hover_text("Tells unwanted prefixes apart. Several times slower.");
-                    ui.add_space(12.0);
-                    ui.label("Memory limit");
-                    ui.add(egui::DragValue::new(&mut self.memory_gb).range(1.0..=128.0).speed(0.1).max_decimals(0).suffix(" GB")).on_hover_text("The solver stops with a message instead of using more than this (estimated).");
-                });
-                ui.end_row();
+        choices(ui, "Expensive currencies", |ui| {
+            ui.checkbox(
+                &mut m.fracturing,
+                labelled(ui, Some("Fracturing Orb"), "Fracturing Orb"),
+            )
+            .on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
+            ui.checkbox(&mut m.lock, labelled(ui, Some(LOCK), LOCK)).on_hover_text("Rarely worth its price. The Overview shows up to which price it would help, even if it is not allowed here.");
+        });
+        choices(ui, "Temporary mechanics", |ui| {
+            ui.checkbox(&mut m.forgemarks, labelled(ui, material, "Forgemarks")).on_hover_text(if jewel {
+                "Mark mods with Raw Bloodstone and reforge. Slower to solve."
+            } else {
+                "Mark mods and reforge. Slower to solve. Crimson Iron, Scarlet Hide and Vermilion Gold only work up to item level 64, so better bases need the Greater or Perfect material."
             });
+        });
+        if jewel {
+            // Without sockets, hidden choices from the last item must not count.
+            (m.rune, m.aldur, m.extra_suffix) = (false, false, false);
+        } else {
+            choices(ui, "Special runes", |ui| {
+                if weapon {
+                    ui.checkbox(&mut m.aldur, labelled(ui, Some("Breath of Aldur"), "Runes of Aldur")).on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
+                }
+                if sockets > 0 {
+                    ui.checkbox(&mut m.extra_suffix, labelled(ui, Some(SUFFIX_RUNE_ITEM), SUFFIX_RUNE_ITEM)).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
+                }
+                ui.checkbox(&mut m.rune, labelled(ui, Some("Astrid's Creativity"), "Astrid's Creativity")).on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
+            });
+        }
+        if jewellery || resistances {
+            choices(ui, "Other", |ui| {
+                if jewellery {
+                    ui.checkbox(&mut m.catalysts, labelled(ui, Some("Flesh Catalyst"), "Catalysts")).on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
+                }
+                if resistances {
+                    ui.checkbox(&mut m.fluxes, labelled(ui, Some("Blazing Flux"), "Fluxes")).on_hover_text("Turn a random elemental resistance into a wanted one, or into chaos resistance. Slower to solve.");
+                }
+            });
+        }
+        choices(ui, "Solver", |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.selectable_value(&mut self.problem.detail, Detail::Fast, "Fast").on_hover_text("Counts unwanted mods per side. Usually 1-2% too high, up to 4% with a mod from Desecration.");
+            ui.selectable_value(&mut self.problem.detail, Detail::Fine, "Detailed")
+                .on_hover_text("Tells unwanted prefixes apart. Several times slower.");
+            ui.add_space(12.0);
+            ui.label("Memory limit");
+            ui.add(
+                egui::DragValue::new(&mut self.memory_gb)
+                    .range(1.0..=128.0)
+                    .speed(0.1)
+                    .max_decimals(0)
+                    .suffix(" GB"),
+            )
+            .on_hover_text(
+                "The solver stops with a message instead of using more than this (estimated).",
+            );
+        });
     }
 
     fn start(
@@ -506,6 +517,20 @@ impl TargetScreen {
         });
         request
     }
+}
+
+/// The name of a group and its choices next to each other, in several lines if there is no room.
+fn choices(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.scope(|ui| {
+            ui.set_width(156.0);
+            muted(ui, name);
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            add(ui);
+        });
+    });
 }
 
 /// Where the prices come from. True if new ones are wanted.
@@ -722,7 +747,7 @@ fn mod_picker(
     };
     egui::ComboBox::from_id_salt("mod")
         .selected_text(label(&w.family))
-        .width(ui.available_width() - 50.0)
+        .width(ui.available_width())
         .height(460.0)
         .truncate()
         .show_ui(ui, |ui| {
@@ -792,7 +817,7 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
         .find(|(i, _)| g.tiers[*i].level >= w.min_level)
         .copied();
     if g.source != Source::Normal && g.tiers.len() == 1 {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let from = match (class.only_essence(gi), vial_names(class, gi)) {
                 (Some(e), _) => e.currency.clone(),
                 (_, vials) if !vials.is_empty() => vials,
@@ -828,7 +853,7 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
     };
     ui.horizontal(|ui| {
         let shown = current.map_or("Choose a tier".to_string(), |(i, n)| text(i, n));
-        let width = ui.available_width() - 110.0;
+        let width = ui.available_width() - 75.0;
         ui.scope(|ui| {
             ui.set_max_width(width);
             egui::ComboBox::from_id_salt("tier")

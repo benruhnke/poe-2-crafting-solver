@@ -859,6 +859,11 @@ fn magic_starts_break_even_at_their_price() {
     // Three single mods, and each prefix with the suffix.
     assert_eq!(starts.len(), 5, "{starts:#?}");
     assert!(starts.is_sorted_by(|x, y| x.price >= y.price));
+    // The items to start with are the ones the prices are for.
+    for s in &starts {
+        let (worth, exact) = b.worth(&s.item);
+        assert!(exact && (worth - s.price.max(0.0)).abs() < 1e-3 * fresh);
+    }
 
     let mut solved = solve(data(), &p, Arc::new(Control::default())).unwrap();
     let mut offer = |dist: &[(State, f64)], price: f64| offer(&mut solved, dist, price);
@@ -1137,6 +1142,21 @@ fn fractured_starts_break_even_at_their_price() {
                 starts[0].fractured.starts_with(&group_label(group))
             })
             .unwrap();
+        for (s, o) in starts
+            .iter()
+            .flat_map(|s| s.offers.iter().map(move |o| (s, o)))
+        {
+            let mut item = s.item.clone();
+            b.add_unwanted(&mut item, o.unwanted);
+            assert_eq!(item.mods.len(), 1 + o.unwanted);
+            // The price is for the worst split of the unwanted mods.
+            let (worth, exact) = b.worth(&item);
+            assert!(
+                exact && worth > o.price - 1e-3 * fresh,
+                "{worth} {}",
+                o.price
+            );
+        }
         for o in &starts[0].offers {
             assert!(o.price > 0.01 * fresh && o.price < fresh);
             // The worst split is the one that breaks even; the others are worth a little more.
