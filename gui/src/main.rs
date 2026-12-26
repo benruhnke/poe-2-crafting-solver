@@ -12,10 +12,10 @@ mod target;
 
 use craft::CraftScreen;
 use eframe::egui::{self, RichText, Ui};
-use poe_calc::data::Source;
+use poe_calc::data::{Side, Source};
 use poe_calc::model::NORMAL_AFFIXES;
 use poe_calc::prices::{MAX_AGE, PriceSet};
-use poe_calc::problem::{GameData, ItemClass, NORMAL_QUALITY, Problem, group_label, solve};
+use poe_calc::problem::{GameData, ItemClass, NORMAL_QUALITY, Problem, Wanted, group_label, solve};
 use poe_calc::solution::{Cache, Entry, Solution, Status};
 use poe_calc::solve::{CANCELLED, Control};
 use std::path::{Path, PathBuf};
@@ -160,40 +160,40 @@ struct App {
     message: Option<String>,
 }
 
-/// Short name of a target, e.g. "Crossbow: Adds Physical Damage T3+, ...".
-fn name(data: &GameData, p: &Problem) -> (String, String) {
+/// A wanted mod of a solved item.
+struct WantedMod {
+    side: Side,
+    /// E.g. "T3+"; empty for mods that have no tiers.
+    tier: String,
+    name: String,
+}
+
+/// The target lines, prefixes first: how many of which mods.
+fn wanted_mods(data: &GameData, p: &Problem) -> Vec<(usize, Vec<WantedMod>)> {
     let Ok(class) = data.class(&p.class) else {
-        return (p.class.clone(), String::new());
+        return Vec::new();
     };
-    let lines: Vec<String> = p
-        .lines
-        .iter()
-        .map(|l| {
-            let mods: Vec<String> = l
-                .mods
-                .iter()
-                .filter_map(|w| {
-                    let g = class.pool.groups.iter().find(|g| g.name == w.family)?;
-                    if g.source != Source::Normal {
-                        return Some(group_label(g));
-                    }
-                    let first = g.tiers.iter().position(|t| t.level >= w.min_level)?;
-                    let tier = g.tiers.len() - first;
-                    Some(format!(
-                        "{} T{tier}{}",
-                        group_label(g),
-                        if tier > 1 { "+" } else { "" }
-                    ))
-                })
-                .collect();
-            if mods.len() > 1 {
-                format!("{} of ({})", l.count, mods.join(", "))
-            } else {
-                mods.concat()
-            }
+    let wanted = |w: &Wanted| {
+        let g = class.pool.groups.iter().find(|g| g.name == w.family)?;
+        let tier = if g.source == Source::Normal {
+            let first = g.tiers.iter().position(|t| t.level >= w.min_level)?;
+            let n = g.tiers.len() - first;
+            format!("T{n}{}", if n > 1 { "+" } else { "" })
+        } else {
+            String::new()
+        };
+        Some(WantedMod {
+            side: g.side,
+            tier,
+            name: group_label(g),
         })
+    };
+    let lines = p.lines.iter();
+    let mut lines: Vec<(usize, Vec<WantedMod>)> = lines
+        .map(|l| (l.count, l.mods.iter().filter_map(wanted).collect()))
         .collect();
-    (base_name(class, p), lines.join("\n"))
+    lines.sort_by_key(|(_, mods)| mods.first().is_some_and(|m| m.side == Side::Suffix));
+    lines
 }
 
 /// The item type, or the base where it makes a difference to the solver. Ordinary bases of a type
@@ -232,6 +232,10 @@ impl App {
             message: None,
         };
         app.refresh_list();
+        // Go on with the last item.
+        if let Some(last) = app.list.first() {
+            app.target.problem = last.header.problem.clone();
+        }
         app
     }
 
@@ -323,10 +327,7 @@ impl App {
     fn solved_list(&mut self, ui: &mut Ui, data: &GameData) {
         style::title(ui, "Solved items");
         if self.list.is_empty() {
-            style::muted(
-                ui,
-                "Nothing yet. Solutions are kept here, so nothing has to be solved twice.",
-            );
+            style::muted(ui, "Nothing yet");
         }
         let mut load = None;
         let mut delete = None;
@@ -335,13 +336,12 @@ impl App {
             .show(ui, |ui| {
                 for e in &self.list {
                     let h = &e.header;
-                    let (class, mods) = name(data, &h.problem);
+                    let base = data.class(&h.problem.class);
+                    let base = base.map_or(h.problem.class.clone(), |c| base_name(c, &h.problem));
                     let open = self.open.as_ref().is_some_and(|o| o.path == e.path);
                     let m = &h.problem.methods;
                     let methods: Vec<&str> = [
                         (m.forgemarks, "Forgemarks"),
-                        (m.desecration, "bones"),
-                        (m.essences, "essences"),
                         (m.fracturing, "Fracturing"),
                         (m.catalysts, "catalysts"),
                         (m.fluxes, "fluxes"),
@@ -354,23 +354,56 @@ impl App {
                     .filter(|x| x.0)
                     .map(|x| x.1)
                     .collect();
-                    let text = format!(
-                        "{class}, {}\n{mods}",
-                        style::money(h.overview.expected, h.divine)
+                    let status = match e.status {
+                        Status::Current => None,
+                        Status::OtherPrices => Some((
+                            "older prices",
+                            style::MUTED,
+                            "Solved with other prices than now. Still a good plan, but the costs differ.",
+                        )),
+                        Status::Outdated => Some((
+                            "outdated",
+                            style::LOW,
+                            "The mod data or the solver have changed since. Solve it again to update.",
+                        )),
+                    };
+                    let r = style::entry(ui, open, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(base).strong());
+                            let right = egui::Layout::right_to_left(egui::Align::Center);
+                            ui.with_layout(right, |ui| {
+                                let cost = style::money(h.overview.expected, h.divine);
+                                ui.label(RichText::new(cost).strong().color(style::GOLD));
+                            });
+                        });
+                        for (count, mods) in wanted_mods(data, &h.problem) {
+                            if mods.len() > 1 {
+                                ui.label(
+                                    RichText::new(format!("{count} of these:"))
+                                        .small()
+                                        .color(style::MUTED),
+                                );
+                            }
+                            for m in &mods {
+                                style::mod_row(ui, m.side, &m.tier, &m.name);
+                            }
+                        }
+                        if let Some((text, color, _)) = status {
+                            style::tag(ui, text, color);
+                        }
+                    });
+                    let mut tip = format!(
+                        "Item level {}, base {} Ex\n",
+                        h.problem.ilvl, h.problem.base_price
                     );
-                    let r = ui.add(
-                        egui::Button::new(RichText::new(text).size(13.5))
-                            .selected(open)
-                            .wrap()
-                            .min_size(egui::vec2(ui.available_width(), 0.0)),
-                    );
-                    let r = r.on_hover_text(format!(
-                        "Item level {}, base {} Ex\nWith {}\nPrices: {}",
-                        h.problem.ilvl,
-                        h.problem.base_price,
-                        methods.join(", "),
-                        h.price_label
-                    ));
+                    if !methods.is_empty() {
+                        tip += &format!("With {}\n", methods.join(", "));
+                    }
+                    tip += &format!("Prices: {}", h.price_label);
+                    if let Some((_, _, why)) = status {
+                        tip += &format!("\n{why}");
+                    }
+                    let r = r.on_hover_text(tip);
                     if r.clicked() {
                         load = Some(e.path.clone());
                     }
@@ -380,19 +413,6 @@ impl App {
                             ui.close();
                         }
                     });
-                    let note = match e.status {
-                        Status::Current => None,
-                        Status::OtherPrices => {
-                            Some(("Solved with other prices. Still usable.", style::MUTED))
-                        }
-                        Status::Outdated => Some((
-                            "Mod data or solver changed since. Solve again to update.",
-                            style::LOW,
-                        )),
-                    };
-                    if let Some((text, color)) = note {
-                        ui.label(RichText::new(text).small().color(color));
-                    }
                 }
             });
         if let Some(p) = load {

@@ -287,7 +287,7 @@ impl CraftScreen {
                 if self.view.pending.is_none()
                     && ui
                         .button("Set item...")
-                        .on_hover_text("Enter an item you already have, or correct this one")
+                        .on_hover_text("Enter an item you have or bought, or correct this one. It also shows what an item is worth paying for.\n\nMaking many bases at once? Skip the failures and enter the first one worth keeping.")
                         .clicked()
                 {
                     self.editing = Some(item.clone());
@@ -510,28 +510,16 @@ impl CraftScreen {
                 );
             }
         }
-        if self.session.item == Item::base() && self.starts.iter().any(worth_buying) {
-            muted(
-                ui,
-                "A cheap Magic item can be a better start: the Overview lists what to pay at most. Enter a bought one with \"Set item...\".",
-            );
-        }
-        if self.session.item.mods.is_empty() {
-            muted(
-                ui,
-                if bench.starts_rare() {
-                    "Enter the 4 mods of the item you bought, or any other item with \"Set item...\"."
-                } else {
-                    "Making many bases at once? Skip the failures and enter the first one worth keeping with \"Set item...\"."
-                },
-            );
-        }
     }
 
     /// What to do with an item that foresees the next result.
     fn foresight(&mut self, ui: &mut Ui) {
-        style::title(ui, "What does the Lock show?");
-        ui.label("Hold each currency over the item, with its omens active, and use the first one in this list whose result you see. A side omen only shows something new if it forces the change to the other side.");
+        style::title_info(
+            ui,
+            "What does the Lock show?",
+            "Hold each currency over the item, with its omens active. A side omen only shows something new if it forces the change to the other side.",
+        );
+        ui.label("Use the first currency in this list whose result you see.");
         let mut chosen = None;
         let width = (ui.available_width() - 480.0).max(120.0);
         egui::ScrollArea::vertical()
@@ -575,10 +563,12 @@ impl CraftScreen {
             });
         ui.add_space(4.0);
         if let Some(clear) = self.bench.clear_action() {
-            ui.label("None of them? A harmless change such as a Divine Orb takes the foresight away, so that the next Lock shows new results.");
-            if ui.button("I used a Divine Orb").clicked() {
-                chosen = Some(clear);
-            }
+            ui.horizontal(|ui| {
+                ui.label("None of them?");
+                if ui.button("I used a Divine Orb").on_hover_text("A harmless change such as a Divine Orb takes the foresight away, so that the next Lock shows new results.").clicked() {
+                    chosen = Some(clear);
+                }
+            });
         }
         if let Some(a) = chosen {
             self.record(a, Answers::default());
@@ -590,10 +580,6 @@ impl CraftScreen {
             if self.view.alternatives.is_none() {
                 self.view.alternatives = Some(self.bench.alternatives(&self.session.item));
             }
-            muted(
-                ui,
-                "Every action that can be used now, with the expected cost to finish after it.",
-            );
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
                     .hint_text("Search, e.g. chaos")
@@ -646,6 +632,9 @@ impl CraftScreen {
                 });
             chosen
         });
+        open.header_response.on_hover_text(
+            "Every action that can be used now, with the expected cost to finish after it",
+        );
         if let Some(Some(a)) = open.body_returned {
             self.record(a, Answers::default());
         }
@@ -731,13 +720,26 @@ impl CraftScreen {
                     others(ui, &mut chosen);
                 }
                 if !rest.is_empty() {
-                    egui::CollapsingHeader::new("Enter the exact unwanted mod").show(ui, |ui| {
-                        muted(ui, "Only needed if you want the item to look right, or for exact odds later.");
-                        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search, e.g. fire").desired_width(240.0));
-                        let words = self.search.to_lowercase();
-                        let found = rest.iter().copied().filter(|o| words.split_whitespace().all(|w| b.mod_text(o.0.kind).to_lowercase().contains(w)));
-                        mod_rows(ui, b, divine, "unwanted", found, &mut chosen);
-                    });
+                    let exact = egui::CollapsingHeader::new("Enter the exact unwanted mod").show(
+                        ui,
+                        |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.search)
+                                    .hint_text("Search, e.g. fire")
+                                    .desired_width(240.0),
+                            );
+                            let words = self.search.to_lowercase();
+                            let found = rest.iter().copied().filter(|o| {
+                                words
+                                    .split_whitespace()
+                                    .all(|w| b.mod_text(o.0.kind).to_lowercase().contains(w))
+                            });
+                            mod_rows(ui, b, divine, "unwanted", found, &mut chosen);
+                        },
+                    );
+                    exact.header_response.on_hover_text(
+                        "Only needed if you want the item to look right, or for exact odds later",
+                    );
                 }
             }
             Step::Done(_) => {}

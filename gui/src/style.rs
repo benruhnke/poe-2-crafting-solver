@@ -1,6 +1,7 @@
 //! Colours, number formats and small widgets shared by the screens.
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Ui};
+use poe_calc::data::Side;
 
 pub const GOLD: Color32 = Color32::from_rgb(214, 178, 106);
 pub const GOOD: Color32 = Color32::from_rgb(126, 200, 120);
@@ -10,6 +11,9 @@ pub const MUTED: Color32 = Color32::from_rgb(160, 156, 150);
 pub const MAGIC: Color32 = Color32::from_rgb(136, 144, 255);
 const CARD: Color32 = Color32::from_rgb(36, 34, 33);
 const EDGE: Color32 = Color32::from_rgb(66, 61, 55);
+/// Backgrounds of mods, by side.
+const PREFIX: Color32 = Color32::from_rgb(43, 52, 66);
+const SUFFIX: Color32 = Color32::from_rgb(62, 49, 41);
 
 pub fn setup(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
@@ -50,6 +54,83 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 pub fn title(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(17.0).strong().color(GOLD));
+}
+
+/// A title with a question mark that explains it.
+pub fn title_info(ui: &mut Ui, text: &str, tip: &str) {
+    ui.horizontal(|ui| {
+        title(ui, text);
+        info(ui, tip);
+    });
+}
+
+/// A small question mark with an explanation as its tooltip.
+pub fn info(ui: &mut Ui, tip: &str) {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+    let color = if r.hovered() { GOLD } else { MUTED };
+    let p = ui.painter();
+    p.circle_stroke(rect.center(), 7.0, Stroke::new(1.0, color));
+    let font = egui::FontId::proportional(11.5);
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, "?", font, color);
+    r.on_hover_text(tip);
+}
+
+/// One wanted mod in a list: its tier and name on a background that tells prefixes and suffixes apart.
+pub fn mod_row(ui: &mut Ui, side: Side, tier: &str, name: &str) {
+    egui::Frame::new()
+        .fill(if side == Side::Prefix { PREFIX } else { SUFFIX })
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if !tier.is_empty() {
+                    ui.scope(|ui| {
+                        ui.set_width(27.0);
+                        ui.label(RichText::new(tier).size(13.0).strong().color(GOLD));
+                    });
+                }
+                ui.add(egui::Label::new(RichText::new(name).size(13.0)).wrap());
+            });
+        });
+}
+
+/// A short word on a coloured outline.
+pub fn tag(ui: &mut Ui, text: &str, color: Color32) -> egui::Response {
+    egui::Frame::new()
+        .stroke(Stroke::new(1.0, color))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(5, 0))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.5).color(color))
+        })
+        .response
+}
+
+/// A list entry that can be clicked as a whole.
+pub fn entry(ui: &mut Ui, selected: bool, add: impl FnOnce(&mut Ui)) -> egui::Response {
+    let click = egui::UiBuilder::new().sense(egui::Sense::click());
+    ui.scope_builder(click, |ui| {
+        let hovered = ui.response().hovered();
+        ui.style_mut().interaction.selectable_labels = false;
+        let edge = if selected || hovered { GOLD } else { EDGE };
+        egui::Frame::new()
+            .fill(if selected {
+                Color32::from_rgb(58, 48, 31)
+            } else {
+                CARD
+            })
+            .stroke(Stroke::new(1.0, edge))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::same(7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 3.0;
+                add(ui);
+            });
+    })
+    .response
 }
 
 pub fn muted(ui: &mut Ui, text: impl Into<String>) -> egui::Response {

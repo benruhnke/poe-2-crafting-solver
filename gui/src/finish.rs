@@ -1,6 +1,6 @@
 //! Card on the overview: gamble with the finished item, with or without Hinekora's Lock.
 
-use crate::style::{self, money, muted, percent};
+use crate::style::{self, money, percent};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::finish::{Gamble, VaalWish, sanctify_chance, vaal_adds_socket, vaal_chance};
 use poe_calc::problem::{CLEAR_FORESIGHT, GameData, LOCK};
@@ -54,13 +54,13 @@ impl FinishCard {
             return;
         };
         style::card(ui, |ui| {
-            style::title(ui, "Gamble with the finished item");
-            muted(
+            style::title_info(
                 ui,
+                "Gamble with the finished item",
                 "A failed gamble costs the item. With Hinekora's Lock you see the result first. What a failed item still sells for is not counted.",
             );
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.kind, Kind::Vaal, "Vaal Orb");
+                ui.selectable_value(&mut self.kind, Kind::Vaal, "Vaal Orb").on_hover_text("Nothing, 1-3 new mods, an enchantment, a socket or quality: about 1 in 4 each, from community tests.");
                 ui.selectable_value(&mut self.kind, Kind::Sanctify, "Sanctification");
             });
             let gamble = match self.kind {
@@ -92,11 +92,8 @@ impl FinishCard {
                                 .speed(0.05),
                         );
                         ui.label("mods that matter");
+                        style::info(ui, "Each mod is multiplied by a random factor from 0.78 to 1.22. All values in that range are equally likely.");
                     });
-                    muted(
-                        ui,
-                        "Each mod is multiplied by a random factor from 0.78 to 1.22. All values in that range are equally likely.",
-                    );
                     Gamble {
                         chance: sanctify_chance(self.mods, self.factor),
                         price: divine + omen,
@@ -127,18 +124,31 @@ impl FinishCard {
                 .num_columns(2)
                 .spacing([14.0, 4.0])
                 .show(ui, |ui| {
+                    let with_item = "Includes the item itself.";
                     let rows = [
-                        ("Chance per try", percent(gamble.chance), false),
+                        ("Chance per try", percent(gamble.chance), false, ""),
                         (
                             "Average cost without a Lock",
                             money(c.without_lock, divine),
                             !best,
+                            with_item,
                         ),
-                        ("Average cost with Locks", money(c.with_lock, divine), best),
-                        ("A Lock helps below", money(c.limit, divine), false),
+                        (
+                            "Average cost with Locks",
+                            money(c.with_lock, divine),
+                            best,
+                            "Includes the item itself. A preview that shows nothing useful gets cleared with a Divine Orb, which also rerolls the values.",
+                        ),
+                        ("Price of a Lock", money(lock, divine), false, ""),
+                        ("A Lock helps below", money(c.limit, divine), false, ""),
                     ];
-                    for (name, value, strong) in rows {
-                        ui.label(name);
+                    for (name, value, strong, tip) in rows {
+                        ui.horizontal(|ui| {
+                            ui.label(name);
+                            if !tip.is_empty() {
+                                style::info(ui, tip);
+                            }
+                        });
                         let text = RichText::new(value);
                         ui.label(if strong {
                             text.strong().color(style::GOOD)
@@ -148,13 +158,6 @@ impl FinishCard {
                         ui.end_row();
                     }
                 });
-            muted(
-                ui,
-                format!(
-                    "Both with the item itself. A Lock costs {} now. A preview that shows nothing useful gets cleared with a Divine Orb, which also rerolls the values.",
-                    money(lock, divine)
-                ),
-            );
         });
     }
 
@@ -180,9 +183,5 @@ impl FinishCard {
                 }
             });
         });
-        muted(
-            ui,
-            "Nothing, 1-3 new mods, an enchantment, a socket or quality: about 1 in 4 each, from community tests.",
-        );
     }
 }
