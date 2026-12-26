@@ -65,6 +65,25 @@ fn search(class: &ItemClass, problem: &Problem, wanted: &Wanted) -> Result<Value
             groups.push(json!({"type": "count", "value": {"min": 1}, "filters": any}));
         }
     }
+    if wanted.fractured {
+        let own: Vec<Kind> = wanted.mods.concat();
+        // Another fractured modifier can't be removed, so it has to be a wanted one too.
+        let mut any = vec![json!({
+            "id": "pseudo.pseudo_number_of_fractured_mods",
+            "value": {"max": wanted.mods.len()},
+        })];
+        let own_filters: Vec<Filter> = own
+            .iter()
+            .flat_map(|k| filters_of(k).unwrap_or_default())
+            .collect();
+        for k in also_wanted(class, problem, &own) {
+            // Of a modifier with two lines, one that the item doesn't have anyway.
+            let lines = filters_of(&k).unwrap_or_default();
+            let new = |f: &&Filter| own_filters.iter().all(|o| o.stat.id != f.stat.id);
+            any.extend(lines.iter().find(new).map(|f| f.json(true)));
+        }
+        groups.push(json!({"type": "count", "value": {"min": 1}, "filters": any}));
+    }
     let mut all: Vec<Value> = all.iter().map(|f| f.json(wanted.fractured)).collect();
     if let Some(n) = wanted.max_mods {
         all.push(json!({"id": "pseudo.pseudo_number_of_affix_mods", "value": {"max": n}}));
@@ -103,7 +122,29 @@ fn search(class: &ItemClass, problem: &Problem, wanted: &Wanted) -> Result<Value
         }
     }
     query["filters"]["type_filters"] = json!({"filters": types});
+    if !wanted.fractured {
+        query["filters"]["misc_filters"]["filters"]["fractured_item"] = json!({"option": "false"});
+    }
     Ok(json!({"query": query, "sort": {"price": "asc"}}))
+}
+
+/// The wanted mods that are still of use on an item with one of `own`, at their lowest good tier.
+fn also_wanted(class: &ItemClass, problem: &Problem, own: &[Kind]) -> Vec<Kind> {
+    let mut out = Vec::new();
+    for line in &problem.lines {
+        let kinds = line.mods.iter().filter_map(|w| {
+            let group = class.pool.group_index(&w.family).ok()?;
+            let tiers = &class.pool.groups[group].tiers;
+            let tier = tiers.iter().position(|t| t.level >= w.min_level)?;
+            Some(Kind::Regular { group, tier })
+        });
+        let kinds: Vec<Kind> = kinds.collect();
+        // A line that needs one mod is done with the one that the item has.
+        if line.count > 1 || !kinds.iter().any(|k| own.contains(k)) {
+            out.extend(kinds.into_iter().filter(|k| !own.contains(k)));
+        }
+    }
+    out
 }
 
 /// What the trade site calls an item type.
@@ -347,7 +388,7 @@ mod tests {
     use super::*;
     use crate::data::Source;
     use crate::prices::PriceSet;
-    use crate::problem::{Detail, GameData, Methods};
+    use crate::problem::{self, Detail, GameData, Methods};
     use std::path::Path;
 
     fn data() -> GameData {
@@ -424,6 +465,57 @@ mod tests {
     }
 
     #[test]
+    fn further_fractured_mods_must_be_wanted() {
+        let data = data();
+        let class = data.class("ring").unwrap();
+        let wanted = |family: &str| problem::Wanted {
+            family: family.into(),
+            min_level: 1,
+        };
+        let line = |count, families: &[&str]| problem::Line {
+            count,
+            mods: families.iter().map(|f| wanted(f)).collect(),
+        };
+        let own = Kind::Regular {
+            group: class.pool.group_index("FireResistance").unwrap(),
+            tier: 0,
+        };
+        // The ids in the group that begins with the number of fractured mods.
+        let ids = |count: usize| -> Vec<String> {
+            let resistances = line(count, &["FireResistance", "ColdResistance"]);
+            let p = ring(vec![line(1, &["IncreasedLife"]), resistances]);
+            let mods = [vec![own]];
+            let w = Wanted {
+                mods: &mods,
+                fractured: true,
+                max_mods: None,
+            };
+            let q = search(class, &p, &w).unwrap();
+            let group = &q["query"]["stats"][1];
+            assert_eq!(group["value"]["min"], 1);
+            let filters = group["filters"].as_array().unwrap();
+            assert_eq!(filters[0]["value"]["max"], 1);
+            let id = |f: &Value| f["id"].as_str().unwrap().to_string();
+            filters[1..].iter().map(id).collect()
+        };
+        let life = "fractured.stat_3299347043";
+        assert_eq!(ids(1), [life]);
+        assert_eq!(ids(2), [life, "fractured.stat_4220027924"]);
+    }
+
+    fn ring(lines: Vec<problem::Line>) -> Problem {
+        Problem {
+            base: Some("Sapphire Ring (x)".into()),
+            class: "ring".into(),
+            ilvl: 82,
+            base_price: 1.0,
+            lines,
+            methods: Methods::default(),
+            detail: Detail::Fast,
+        }
+    }
+
+    #[test]
     fn a_link_holds_the_whole_search() {
         let data = data();
         let class = data.class("ring").unwrap();
@@ -431,15 +523,7 @@ mod tests {
             group: class.pool.group_index(family).unwrap(),
             tier: 0,
         };
-        let problem = Problem {
-            base: Some("Sapphire Ring (x)".into()),
-            class: "ring".into(),
-            ilvl: 82,
-            base_price: 1.0,
-            lines: Vec::new(),
-            methods: Methods::default(),
-            detail: Detail::Fast,
-        };
+        let problem = ring(Vec::new());
         let mods = [
             vec![first("IncreasedLife")],
             vec![first("FireResistance"), first("ColdResistance")],

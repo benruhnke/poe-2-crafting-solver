@@ -24,7 +24,7 @@ poe.ninja asks clients to name a contact. If you set the environment variable `P
 
 ## Trade site
 
-The "Trade" buttons next to the items worth buying open a search on the [trade site](https://www.pathofexile.com/trade2/search/poe2) in the chosen league: the wanted modifiers at the lowest good values, the rarity, the item level, the base if one was chosen, and at most as many modifiers as the column says. The app only makes the link and never asks the site itself. The list of leagues of the official API can't be used, because it is only open to registered servers and not to desktop programs.
+The "Trade" buttons next to the items worth buying open a search on the [trade site](https://www.pathofexile.com/trade2/search/poe2) in the chosen league: the wanted modifiers at the lowest good values, the rarity, the item level, the base if one was chosen, and at most as many modifiers as the column says. Further fractured modifiers are only accepted if they are wanted ones. The app only makes the link and never asks the site itself. The list of leagues of the official API can't be used, because it is only open to registered servers and not to desktop programs.
 
 ## Samples
 
