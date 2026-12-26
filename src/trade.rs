@@ -67,11 +67,7 @@ fn search(class: &ItemClass, problem: &Problem, wanted: &Wanted) -> Result<Value
     }
     if wanted.fractured {
         let own: Vec<Kind> = wanted.mods.concat();
-        // Another fractured modifier can't be removed, so it has to be a wanted one too.
-        let mut any = vec![json!({
-            "id": "pseudo.pseudo_number_of_fractured_mods",
-            "value": {"max": wanted.mods.len()},
-        })];
+        let mut others = Vec::new();
         let own_filters: Vec<Filter> = own
             .iter()
             .flat_map(|k| filters_of(k).unwrap_or_default())
@@ -80,9 +76,9 @@ fn search(class: &ItemClass, problem: &Problem, wanted: &Wanted) -> Result<Value
             // Of a modifier with two lines, one that the item doesn't have anyway.
             let lines = filters_of(&k).unwrap_or_default();
             let new = |f: &&Filter| own_filters.iter().all(|o| o.stat.id != f.stat.id);
-            any.extend(lines.iter().find(new).map(|f| f.json(true)));
+            others.extend(lines.iter().find(new).map(|f| f.json(true)));
         }
-        groups.push(json!({"type": "count", "value": {"min": 1}, "filters": any}));
+        groups.push(only_these_fractured(others));
     }
     let mut all: Vec<Value> = all.iter().map(|f| f.json(wanted.fractured)).collect();
     if let Some(n) = wanted.max_mods {
@@ -126,6 +122,21 @@ fn search(class: &ItemClass, problem: &Problem, wanted: &Wanted) -> Result<Value
         query["filters"]["misc_filters"]["filters"]["fractured_item"] = json!({"option": "false"});
     }
     Ok(json!({"query": query, "sort": {"price": "asc"}}))
+}
+
+/// No fractured modifier besides the one searched for and `others`: a fractured modifier can't be
+/// removed.
+///
+/// With n of them, the item must have n - 1 of the others. The site can only count how many filters
+/// of a group match, so there is one for "at most 1", "at most 2" and so on up to `limit`. Of these,
+/// limit + 1 - n match, and with n - 1 of the others that makes `limit`.
+fn only_these_fractured(others: Vec<Value>) -> Value {
+    // One more than can be right, and never more than an item with 6 modifiers needs.
+    let limit = (others.len() + 1).min(5);
+    let at_most = (1..=limit)
+        .map(|n| json!({"id": "pseudo.pseudo_number_of_fractured_mods", "value": {"max": n}}));
+    let filters: Vec<Value> = at_most.chain(others).collect();
+    json!({"type": "count", "value": {"min": limit}, "filters": filters})
 }
 
 /// The wanted mods that are still of use on an item with one of `own`, at their lowest good tier.
@@ -492,15 +503,31 @@ mod tests {
             };
             let q = search(class, &p, &w).unwrap();
             let group = &q["query"]["stats"][1];
-            assert_eq!(group["value"]["min"], 1);
             let filters = group["filters"].as_array().unwrap();
-            assert_eq!(filters[0]["value"]["max"], 1);
             let id = |f: &Value| f["id"].as_str().unwrap().to_string();
-            filters[1..].iter().map(id).collect()
+            let ids = filters.iter().map(id);
+            ids.filter(|x| x.starts_with("fractured")).collect()
         };
         let life = "fractured.stat_3299347043";
         assert_eq!(ids(1), [life]);
         assert_eq!(ids(2), [life, "fractured.stat_4220027924"]);
+    }
+
+    #[test]
+    fn useless_fractured_mods_are_counted_exactly() {
+        for others in 0..=5 {
+            let group = only_these_fractured(vec![json!({"id": "other"}); others]);
+            let filters = group["filters"].as_array().unwrap();
+            for useful in 0..=others {
+                for useless in 0..=5 - useful {
+                    let fractured = 1 + useful + useless;
+                    let at_most = filters.iter().filter_map(|f| f["value"]["max"].as_u64());
+                    let matches = useful + at_most.filter(|&n| fractured as u64 <= n).count();
+                    let found = matches as u64 >= group["value"]["min"].as_u64().unwrap();
+                    assert_eq!(found, useless == 0, "{others} {useful} {useless}");
+                }
+            }
+        }
     }
 
     fn ring(lines: Vec<problem::Line>) -> Problem {
