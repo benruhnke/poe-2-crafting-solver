@@ -158,6 +158,17 @@ impl Mdp {
         actions: &[Action],
         control: Arc<Control>,
     ) -> Result<Mdp, String> {
+        Self::build_from(model, actions, &[], control)
+    }
+
+    /// Like `build_with`, with every state that can be reached from `more`, too. Those don't change
+    /// what the best plan from the start state costs.
+    pub fn build_from(
+        model: &Model,
+        actions: &[Action],
+        more: &[State],
+        control: Arc<Control>,
+    ) -> Result<Mdp, String> {
         type Expanded = Option<Vec<(usize, Dist)>>; // None = terminal
         let threads = rayon::current_num_threads();
         let start_state = model.start();
@@ -168,7 +179,13 @@ impl Mdp {
         let mut choices: Vec<Vec<Choice>> = Vec::new();
         let mut next_state = Vec::new();
         let mut next_prob = Vec::new();
-        let mut queue = VecDeque::from([0usize]);
+        for s in more {
+            if !index.contains_key(s) {
+                index.insert(s.clone(), states.len());
+                states.push(s.clone());
+            }
+        }
+        let mut queue: VecDeque<usize> = (0..states.len()).collect();
         let expand = |s: &State| -> Expanded {
             if model.is_success(s) {
                 return None;

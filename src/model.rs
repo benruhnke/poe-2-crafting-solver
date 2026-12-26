@@ -1474,22 +1474,58 @@ impl Model {
             .map(|set| &set[..])
     }
 
-    /// A Magic item with target `i` at the lowest good tier and one unwanted mod.
-    pub fn magic_with_unwanted(&self, i: usize) -> Option<Dist> {
+    /// An item with only target `i`, at the lowest good tier.
+    fn only_target(&self, rarity: Rarity, i: usize) -> Option<State> {
         let t = &self.targets[i];
         let tiers = &self.pool.groups[t.group].tiers;
         let good = tiers.iter().find(|x| x.level >= t.min_level)?;
-        let mut m = self.start();
-        m.rarity = Rarity::Magic;
-        m.tgt[i] = GOOD;
-        m.tgt_lvl[i] = self.target_bucket(i, good.level) as u8;
-        let mut d = self.add_dist(&m, LevelFilter::NONE, None);
-        d.retain(|(x, _)| x.tgt == m.tgt);
-        if d.is_empty() {
-            return None;
+        let mut s = self.start();
+        s.rarity = rarity;
+        s.tgt[i] = GOOD;
+        s.tgt_lvl[i] = self.target_bucket(i, good.level) as u8;
+        Some(s)
+    }
+
+    /// Adds a random unwanted mod to an item with the wanted mods `tgt`. `None` if there is none.
+    fn add_unwanted(&self, d: Dist, side: Option<Side>) -> Option<Dist> {
+        let mut out = Vec::new();
+        for (s, p) in d {
+            let mut new = self.add_dist(&s, LevelFilter::NONE, side);
+            new.retain(|(x, _)| x.tgt == s.tgt && self.total_mods(x) > self.total_mods(&s));
+            if new.is_empty() {
+                return None;
+            }
+            out.extend(normalize(new).into_iter().map(|(x, q)| (x, p * q)));
         }
-        let d = normalize(d).into_iter();
-        Some(merge(d.map(|(x, p)| (self.project(x), p)).collect()))
+        Some(merge(out))
+    }
+
+    fn projected(&self, d: Dist) -> Dist {
+        merge(d.into_iter().map(|(x, p)| (self.project(x), p)).collect())
+    }
+
+    /// A Magic item with target `i` at the lowest good tier and one unwanted mod.
+    pub fn magic_with_unwanted(&self, i: usize) -> Option<Dist> {
+        let magic = self.only_target(Rarity::Magic, i)?;
+        let d = self.add_unwanted(vec![(magic, 1.0)], None)?;
+        Some(self.projected(d))
+    }
+
+    /// A Rare item with target `i` fractured at the lowest good tier, and this many random unwanted
+    /// prefixes and suffixes. `None` if they don't fit.
+    pub fn fractured_start(&self, i: usize, unwanted: [usize; 2]) -> Option<Dist> {
+        let mut s = self.only_target(Rarity::Rare, i)?;
+        s.frac = self.encode_fractured(Fractured::Target(i));
+        let mut d = vec![(s, 1.0)];
+        for side in [Side::Prefix, Side::Suffix] {
+            if self.room(&d[0].0, side) < unwanted[side as usize] {
+                return None;
+            }
+            for _ in 0..unwanted[side as usize] {
+                d = self.add_unwanted(d, Some(side))?;
+            }
+        }
+        Some(self.projected(d))
     }
 
     pub fn target_of_group(&self, group: usize) -> Option<usize> {

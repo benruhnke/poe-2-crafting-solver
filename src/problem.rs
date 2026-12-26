@@ -719,6 +719,12 @@ impl Problem {
         } else {
             ""
         };
+        // Older solutions only know what to do with a bought fractured item if they could make one.
+        let fractured = if self.makes_fractured(class) {
+            ""
+        } else {
+            "fractured starts\n"
+        };
         // The fingerprint leaves these out, so that adding them kept all other solutions valid.
         let bloodmarks: String = self
             .bloodvials(class)
@@ -757,10 +763,15 @@ impl Problem {
         problem.base = None;
         let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
         Ok(format!(
-            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{rare}{limit}{bloodmarks}{runes}{}",
+            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{rare}{limit}{fractured}{bloodmarks}{runes}{}",
             class.fingerprint,
             prices.join("\n")
         ))
+    }
+
+    /// Can the allowed methods lead to an item with any one mod fractured?
+    fn makes_fractured(&self, class: &ItemClass) -> bool {
+        self.methods.fracturing || self.methods.forgemarks && !class.forgemarks.is_empty()
     }
 
     /// Bloodvials that can give a wanted mod.
@@ -2130,7 +2141,12 @@ pub fn solve_with(
     let recipes = problem.recipes_with(data, tuning)?;
     let actions: Vec<Action> = recipes.iter().map(|r| r.action.clone()).collect();
     control.update(|p| p.phase = "Finding all item states".into());
-    let mut mdp = Mdp::build_with(&model, &actions, control.clone())?;
+    // For `Bench::fractured_starts`.
+    let useful = |i: &usize| !model.is_helper(*i) && !model.is_before_aldur(*i);
+    let bought = (0..model.targets.len()).filter(useful);
+    let bought = bought.filter_map(|i| model.fractured_start(i, [0, 0]));
+    let bought: Vec<State> = bought.flatten().map(|(s, _)| s).collect();
+    let mut mdp = Mdp::build_from(&model, &actions, &bought, control.clone())?;
     control.update(|p| {
         (p.states, p.queued, p.transitions) = (mdp.states.len(), 0, mdp.n_transitions());
         p.phase = "Looking for the cheapest plan".into();
