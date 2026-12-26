@@ -513,7 +513,7 @@ impl eframe::App for App {
                 let recipes = craft.map_or(&[][..], |c| c.recipes());
                 let starts = craft.map_or(&[][..], |c| &c.starts);
                 let fractured = craft.map_or(&[][..], |c| &c.fractured);
-                overview::ui(
+                let start = overview::ui(
                     ui,
                     &o.solution.header,
                     recipes,
@@ -521,7 +521,11 @@ impl eframe::App for App {
                     fractured,
                     &mut o.finish,
                     &data,
-                )
+                );
+                if let (Some(s), Ok(c)) = (start, &mut o.craft) {
+                    c.start_with(s.item, s.unwanted);
+                    self.tab = Tab::Craft;
+                }
             }
             (Tab::Craft, Some(o)) => match &mut o.craft {
                 Ok(c) => c.ui(ui),

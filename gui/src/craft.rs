@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Name of the action to discard an item.
+const RESTART: &str = "Restart";
+
 /// One recorded action, with the item before it.
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
@@ -38,6 +41,8 @@ pub struct CraftScreen {
     session: Session,
     view: View,
     editing: Option<Item>,
+    /// The item in `editing` begins a new craft, instead of correcting the current item.
+    starting: bool,
     /// Price of the item in `editing`, if it was bought.
     paid: f64,
     /// The last item in `editing` with what it is worth, and whether that is exact.
@@ -148,6 +153,7 @@ impl CraftScreen {
             session,
             view,
             editing: None,
+            starting: false,
             paid: 0.0,
             worth: None,
             starts,
@@ -168,6 +174,17 @@ impl CraftScreen {
 
     pub fn recipes(&self) -> &[Recipe] {
         &self.bench.recipes
+    }
+
+    /// Open the editor with an item to start a new craft with. Nothing changes until the player
+    /// confirms it, so a craft in progress is safe.
+    pub fn start_with(&mut self, mut item: Item, unwanted: usize) {
+        self.bench.add_unwanted(&mut item, unwanted);
+        self.view.pending = None;
+        self.search.clear();
+        self.editing = Some(item);
+        self.starting = true;
+        self.paid = 0.0;
     }
 
     fn money(&self, ex: f64) -> String {
@@ -305,6 +322,7 @@ impl CraftScreen {
                             ..item.clone()
                         });
                     }
+                    self.starting = false;
                     self.paid = 0.0;
                 }
             });
@@ -822,7 +840,7 @@ impl CraftScreen {
                 for (i, r) in h.iter().enumerate().rev().take(200) {
                     ui.horizontal_wrapped(|ui| {
                         muted(ui, format!("{}.", i + 1));
-                        ui.label(if r.fresh_base {
+                        ui.label(if r.action == RESTART {
                             "Start over"
                         } else {
                             &r.action
@@ -859,7 +877,12 @@ impl CraftScreen {
         let Some(mut item) = self.editing.take() else {
             return;
         };
-        style::title(ui, "Set item");
+        let (title, confirm) = if self.starting {
+            ("Start with this item", "Start the craft")
+        } else {
+            ("Set item", "Use this item")
+        };
+        style::title(ui, title);
         ui.horizontal(|ui| {
             let all = [ItemRarity::Normal, ItemRarity::Magic, ItemRarity::Rare];
             let first = self.bench.start_rarity() as usize;
@@ -868,6 +891,8 @@ impl CraftScreen {
             }
         });
         let mut remove = None;
+        // What the buttons and checkboxes leave.
+        let width = (ui.available_width() - 370.0).max(160.0);
         egui::Grid::new("edit")
             .num_columns(5)
             .spacing([14.0, 4.0])
@@ -877,7 +902,10 @@ impl CraftScreen {
                     if ui.small_button("×").clicked() {
                         remove = Some(i);
                     }
-                    ui.label(mod_label(&self.bench, m));
+                    ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        ui.add(egui::Label::new(mod_label(&self.bench, m)).wrap());
+                    });
                     let regular = matches!(m.kind, Kind::Regular { .. } | Kind::Other(_));
                     if regular {
                         ui.checkbox(&mut m.fractured, "fractured");
@@ -920,7 +948,7 @@ impl CraftScreen {
             }
         });
         ui.horizontal(|ui| {
-            if style::main_button(ui, "Use this item", problem.is_none()).clicked() {
+            if style::main_button(ui, confirm, problem.is_none()).clicked() {
                 let before = std::mem::replace(&mut self.session.item, item.clone());
                 let (action, cost) = if self.paid > 0.0 {
                     // It replaces an unused base, which is already counted.
@@ -930,14 +958,18 @@ impl CraftScreen {
                         format!("Bought an item for {}", self.money(self.paid)),
                         self.paid - if unused { base } else { 0.0 },
                     )
+                } else if self.starting {
+                    ("Started with another item".into(), 0.0)
                 } else {
                     ("Item set by hand".into(), 0.0)
                 };
+                // Then the last item is given up.
+                let fresh_base = self.starting && !before.mods.is_empty();
                 self.session.history.push(Record {
                     action,
                     cost,
                     before,
-                    fresh_base: false,
+                    fresh_base,
                 });
                 self.changed();
                 return;
