@@ -8,9 +8,7 @@ use crate::data::Prices;
 use crate::lock::Foresight;
 use crate::model::{Fractured, GOOD, Model, Op, Rarity, State};
 use crate::prices::PriceSet;
-use crate::problem::{
-    BASE_ITEM, CLEAR_FORESIGHT, GameData, LOCK, Problem, RARE_BASE_ITEM, Solved, start_rare,
-};
+use crate::problem::{CLEAR_FORESIGHT, GameData, LOCK, Problem, Solved, base_item, start_rarity};
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -425,10 +423,10 @@ fn overview(solved: &Solved) -> Overview {
         ..
     } = solved;
     let sim = mdp.simulate(policy, 20_000, 200_000_000, 777);
-    // For a base that is only found as a Rare item, Normal means that the next one isn't bought yet.
-    let rare_only = start_rare(recipes);
+    // For a base that is never Normal, that state means that the next one isn't bought yet.
+    let start = start_rarity(recipes.iter().map(|r| r.action.name.as_str()));
     let describe = |m: &Model, s: &State| {
-        if rare_only && s.rarity == Rarity::Normal {
+        if start != Rarity::Normal && s.rarity == Rarity::Normal {
             "No item yet".to_string()
         } else {
             describe(m, s)
@@ -452,8 +450,7 @@ fn overview(solved: &Solved) -> Overview {
     }
     // The first base, which the solver takes for granted.
     let base = solved.problem.base_price;
-    let base_item = if rare_only { RARE_BASE_ITEM } else { BASE_ITEM };
-    shopping.entry(base_item).or_insert((0.0, base)).0 += 1.0;
+    shopping.entry(base_item(start)).or_insert((0.0, base)).0 += 1.0;
     shopping.retain(|_, x| x.0 > 0.0);
     let mut shopping: Vec<Purchase> = shopping
         .into_iter()

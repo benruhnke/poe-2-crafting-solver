@@ -6,6 +6,7 @@ use crate::style::{self, money, muted, number};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::side_name;
 use poe_calc::data::{Group, Side, Source};
+use poe_calc::model::Rarity;
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
     Detail, FLUXES, GameData, ItemClass, LOCK, Line, Methods, NORMAL_QUALITY, Problem,
@@ -168,12 +169,9 @@ impl TargetScreen {
                 ui.add_space(12.0);
             }
             let class = data.class(&self.problem.class).ok();
-            let rare_only = class.is_some_and(|c| self.problem.rare_only(c) == Ok(true));
-            ui.label(if rare_only {
-                "Price of a Rare base"
-            } else {
-                "Price of a Normal base"
-            });
+            let start = class.and_then(|c| self.problem.start_rarity(c).ok());
+            let start = start.unwrap_or(Rarity::Normal);
+            ui.label(format!("Price of a {start:?} base"));
             ui.add(
                 egui::DragValue::new(&mut self.problem.base_price)
                     .range(0.0..=100_000.0)
@@ -181,10 +179,16 @@ impl TargetScreen {
                     .max_decimals(2)
                     .suffix(" Ex"),
             );
-            if rare_only {
+            if start == Rarity::Rare {
                 style::info(
                     ui,
                     "This base is only found as a Rare item, so enter what one costs. The solver assumes that it has 4 random mods.",
+                );
+            }
+            if start == Rarity::Magic {
+                style::info(
+                    ui,
+                    "Jewels are never Normal, so enter what a Magic one costs. The solver assumes that it has 1 random mod.",
                 );
             }
         });

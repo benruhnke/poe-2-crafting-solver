@@ -2368,7 +2368,9 @@ impl Model {
                 self.add_dist(&r, *f, None)
             }
             Op::Alchemy => {
-                if s.rarity == Rarity::Rare {
+                // Jewels are never Normal, so that state stands for the next one to buy.
+                let no_item = self.options.jewel && s.rarity == Rarity::Normal;
+                if s.rarity == Rarity::Rare || no_item {
                     return None;
                 }
                 let mut r = self.start();

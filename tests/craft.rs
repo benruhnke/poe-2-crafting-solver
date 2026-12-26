@@ -140,6 +140,20 @@ fn problems() -> Vec<Problem> {
             ],
         ),
         problem(
+            "diamond",
+            jewel,
+            &[
+                (1, &[("EnergyShieldPercent", 1)]),
+                (
+                    1,
+                    &[(
+                        "Concentrated Liquid Isolation: +1% to Maximum Chaos Resistance",
+                        1,
+                    )],
+                ),
+            ],
+        ),
+        problem(
             "sapphire",
             jewel,
             &[
@@ -326,7 +340,7 @@ fn exact_bench(p: &Problem) -> Bench {
     let normal = match p.class.as_str() {
         "boots_str" => "MovementVelocity",
         "amulet" | "ring" => "IncreasedLife",
-        "ruby" | "emerald" | "sapphire" => "CriticalStrikeMultiplier",
+        "ruby" | "emerald" | "sapphire" | "diamond" => "CriticalStrikeMultiplier",
         _ => "IncreasedAttackSpeed",
     };
     let mut b = bench(&problem(
@@ -501,7 +515,8 @@ fn concrete_results_match_the_modeler() {
                 }
                 // Without room for mods, or on a base that is always Rare, no action uses a Magic item.
                 let magic = |side| b.capacity(ItemRarity::Magic, side, 0, &[]);
-                let magic = magic(Side::Prefix) + magic(Side::Suffix) > 0 && !b.starts_rare();
+                let magic = magic(Side::Prefix) + magic(Side::Suffix) > 0
+                    && b.start_rarity() != ItemRarity::Rare;
                 // Jewels have fewer currencies.
                 let least = match magic && p.methods.desecration {
                     true if b.class.is_jewel() => 8,
