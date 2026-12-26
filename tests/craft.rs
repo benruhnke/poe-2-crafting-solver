@@ -2,7 +2,7 @@
 
 use poe_calc::craft::*;
 use poe_calc::data::Side;
-use poe_calc::lock::LockUse;
+use poe_calc::lock::can_foresee;
 use poe_calc::moddata::repo_db;
 use poe_calc::model::{Op, State};
 use poe_calc::prices::PriceSet;
@@ -19,7 +19,7 @@ const ALL: Methods = Methods {
     fracturing: true,
     rune: false,
     catalysts: true,
-    lock: LockUse::Never,
+    lock: false,
 };
 
 fn data() -> &'static GameData {
@@ -221,7 +221,7 @@ fn exact_bench(p: &Problem) -> Bench {
             fracturing: false,
             rune: false,
             catalysts: false,
-            lock: LockUse::Never,
+            lock: false,
         },
         &[(1, &[(normal, 1)])],
     ));
@@ -815,7 +815,53 @@ fn magic_starts_fit_the_base() {
     assert!(starts("ring", Some("Penumbra Ring")).is_empty());
 }
 
-/// Whole crafts with cheap Locks: preview the suggested currency, and use it if the result is worth it.
+/// What a Lock shows on a concrete item: a result for every currency. A side omen shows the same as
+/// the currency without it, unless it forces the change to the other side.
+fn shown(b: &Bench, it: &Item, rng: &mut Rng) -> Vec<(usize, Item)> {
+    let op = |a: usize| &b.recipes[a].action.op;
+    let side = |a: usize| match op(a) {
+        Op::Exalt { side, .. } | Op::Annul { side, .. } | Op::Chaos { side, .. } => *side,
+        _ => None,
+    };
+    let key = |a: usize| {
+        let mut o = op(a).clone();
+        if let Op::Exalt { side, .. } | Op::Annul { side, .. } | Op::Chaos { side, .. } = &mut o {
+            *side = None;
+        }
+        format!("{o:?}")
+    };
+    let usable: Vec<usize> = (0..b.recipes.len())
+        .filter(|&a| can_foresee(op(a)) && b.usable(it, a))
+        .collect();
+    let mut plain: HashMap<String, Item> = HashMap::new();
+    let mut out = Vec::new();
+    for &a in usable.iter().filter(|&&a| side(a).is_none()) {
+        let x = random_result(b, it, a, rng);
+        plain.insert(key(a), x.clone());
+        out.push((a, x));
+    }
+    for &a in usable.iter().filter(|&&a| side(a).is_some()) {
+        // Sides of the removed mod, or else of the added ones.
+        let same = plain.get(&key(a)).filter(|x| {
+            let gone = it.mods.iter().find(|m| !x.mods.contains(m));
+            let changed: Vec<Side> = match gone {
+                Some(m) => vec![b.side(m.kind)],
+                None => x.mods[it.mods.len()..]
+                    .iter()
+                    .map(|m| b.side(m.kind))
+                    .collect(),
+            };
+            changed.iter().all(|s| Some(*s) == side(a))
+        });
+        let x = same
+            .cloned()
+            .unwrap_or_else(|| random_result(b, it, a, rng));
+        out.push((a, x));
+    }
+    out
+}
+
+/// Whole crafts with cheap Locks: take the best result that is shown, if it is worth it.
 #[test]
 fn crafting_with_a_lock_costs_what_the_solver_says() {
     let mut prices = data().prices.clone();
@@ -827,7 +873,7 @@ fn crafting_with_a_lock_costs_what_the_solver_says() {
         Methods {
             desecration: false,
             forgemarks: false,
-            lock: LockUse::OneCurrency,
+            lock: true,
             ..ALL
         },
         &[
@@ -848,12 +894,12 @@ fn crafting_with_a_lock_costs_what_the_solver_says() {
         recipes: Arc::new(solution.header.problem.recipes(&data).unwrap()),
         solution: solution.clone(),
     };
-    p.methods.lock = LockUse::Never;
+    p.methods.lock = false;
     let (without, plain) = expected(&p);
     assert!(cost < 0.99 * without, "{cost} with, {without} without");
     let plain = Solution::new(&plain, &data, 0.0).unwrap();
     let limit = plain.header.overview.lock.unwrap();
-    assert!(limit.limit_one > 60.0 && limit.limit_all >= limit.limit_one);
+    assert!(limit.limit > 60.0);
     assert!(solution.header.overview.lock.is_none());
     let shopping = &solution.header.overview.shopping;
     let spent: f64 = shopping.iter().map(|x| x.count * x.price).sum();
@@ -874,17 +920,24 @@ fn crafting_with_a_lock_costs_what_the_solver_says() {
                 locks += 1;
                 let same = b.alternatives(&it).into_iter().find(|x| x.0 == a).unwrap();
                 assert!((same.1 / advice.cost - 1.0).abs() < 1e-3);
-                let look_at = b.lock_target(&it).unwrap();
                 let Step::Done(ready) = b.step(&it, a, &Answers::default()) else {
                     panic!("a Lock asks nothing")
                 };
                 assert!(ready.foresight);
-                let worth = b.foreseen(&ready);
-                assert!(worth.iter().any(|f| f.action == look_at));
-                let next = random_result(&b, &ready, look_at, &mut rng);
+                assert!(!b.foreseen(&ready).is_empty());
+                // The solver compares single or double Exalts per Lock; here single ones are better.
+                let double =
+                    |a: usize| matches!(b.recipes[a].action.op, Op::Exalt { count: 2, .. });
+                let results = shown(&b, &ready, &mut rng)
+                    .into_iter()
+                    .filter(|x| !double(x.0));
+                let (total, used, next) = results
+                    .map(|(a, x)| (price(a) + b.advise(&x).cost, a, x))
+                    .min_by(|x, y| x.0.total_cmp(&y.0))
+                    .unwrap();
                 assert!(!next.foresight);
-                if price(look_at) + b.advise(&next).cost < price(clear) + advice.cost {
-                    spent += price(look_at);
+                if total < price(clear) + advice.cost {
+                    spent += price(used);
                     it = next;
                     continue;
                 }

@@ -2,7 +2,7 @@
 //!
 //! cargo run --release --bin lock -- [name filter] [price of a Lock in Div, ...]
 
-use poe_calc::lock::{Foresight, LockUse};
+use poe_calc::lock::Foresight;
 use poe_calc::moddata::repo_db;
 use poe_calc::prices::PriceSet;
 use poe_calc::problem::*;
@@ -44,7 +44,7 @@ fn main() -> Result<(), String> {
         fracturing: true,
         rune: false,
         catalysts: false,
-        lock: LockUse::Never,
+        lock: false,
     };
     let crossbow = |levels: [u32; 4], more: &[(&str, u32)]| {
         let families = [
@@ -93,43 +93,32 @@ fn main() -> Result<(), String> {
             t.elapsed()
         );
         let actions: Vec<_> = s.recipes.iter().map(|r| r.action.clone()).collect();
-        for mode in [LockUse::OneCurrency, LockUse::AllCurrencies] {
-            let f = Foresight::new(&actions, mode, div);
-            let limit = s
-                .mdp
-                .lock_limit(&s.policy, &s.values, &f, |x| s.model.can_lock(x));
-            if let Some((x, state, setup)) = limit {
-                println!(
-                    "- {mode:?}: worth up to {:.1} Div, on \"{}\" (cost to finish {:.1} Div){}",
-                    x / div,
-                    describe(&s.model, &s.mdp.states[state]),
-                    s.values[state] / div,
-                    if f.setups[setup].len() == 1 {
-                        format!(", for {}", actions[f.setups[setup][0]].name)
-                    } else {
-                        String::new()
-                    }
-                );
-            }
+        let f = Foresight::new(&actions, div);
+        if let Some((x, state, main)) = s.mdp.lock_limit(&s.policy, &s.values, &f, &s.model) {
+            println!(
+                "- worth up to {:.1} Div, on \"{}\" (cost to finish {:.1} Div), most of all for {}",
+                x / div,
+                describe(&s.model, &s.mdp.states[state]),
+                s.values[state] / div,
+                actions[main].name
+            );
         }
         for &price in &divs {
             let mut prices = data.prices.clone();
             prices.set(LOCK, price * div);
             let data = data.with_prices(prices, "changed price of the Lock".into());
-            for mode in [LockUse::OneCurrency, LockUse::AllCurrencies] {
-                let mut p = p.clone();
-                p.methods.lock = mode;
-                let t = Instant::now();
-                let s = solve(&data, &p, Arc::<Control>::default())?;
-                let sim = s.mdp.simulate(&s.policy, 20_000, 20_000_000, 7);
-                let locks = s.recipes.iter().position(|r| r.action.name == LOCK);
-                println!(
-                    "- Lock at {price} Div, {mode:?}: {:.1} Div, {:.2} Locks per item ({:.0?})",
-                    s.cost() / div,
-                    locks.map_or(0.0, |a| sim.action_uses[a]),
-                    t.elapsed()
-                );
-            }
+            let mut p = p.clone();
+            p.methods.lock = true;
+            let t = Instant::now();
+            let s = solve(&data, &p, Arc::<Control>::default())?;
+            let sim = s.mdp.simulate(&s.policy, 20_000, 20_000_000, 7);
+            let locks = s.recipes.iter().position(|r| r.action.name == LOCK);
+            println!(
+                "- Lock at {price} Div: {:.1} Div, {:.2} Locks per item ({:.0?})",
+                s.cost() / div,
+                locks.map_or(0.0, |a| sim.action_uses[a]),
+                t.elapsed()
+            );
         }
     }
     Ok(())

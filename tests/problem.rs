@@ -2,7 +2,6 @@
 //! The larger ones take up to a few minutes each: `cargo test --release -- --ignored`.
 
 use poe_calc::data::{ModPool, Prices};
-use poe_calc::lock::LockUse;
 use poe_calc::moddata::BaseItem;
 use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::Op;
@@ -45,7 +44,7 @@ const NONE: Methods = Methods {
     fracturing: false,
     rune: false,
     catalysts: false,
-    lock: LockUse::Never,
+    lock: false,
 };
 
 fn crossbow(levels: [u32; 3], methods: Methods) -> Problem {
@@ -531,7 +530,7 @@ fn impossible_special_targets_are_explained() {
         fracturing: false,
         rune: false,
         catalysts: false,
-        lock: LockUse::Never,
+        lock: false,
     };
     let error = |methods, lines| {
         Problem {
@@ -687,7 +686,7 @@ fn cost_of_a_recipe_is_the_sum_of_its_items() {
         fracturing: true,
         rune: true,
         catalysts: false,
-        lock: LockUse::Never,
+        lock: false,
     };
     for p in [crossbow(T3, all), boots(all)] {
         let list = p.recipes(&d).unwrap();
@@ -707,6 +706,29 @@ fn cost_of_a_recipe_is_the_sum_of_its_items() {
         names.dedup();
         assert_eq!(names.len(), n, "two actions have the same name");
     }
+}
+
+#[test]
+fn vaal_orb_outcomes() {
+    use poe_calc::finish::{VaalWish, vaal_adds_socket, vaal_chance};
+    let d = data("");
+    let chance = |class: &str, wish| vaal_chance(d.class(class).unwrap(), 82, wish);
+    let one = VaalWish {
+        enchantments: 1,
+        ..VaalWish::default()
+    };
+    // 11 enchantments on crossbows, 10 on boots.
+    assert!((chance("crossbow", one) - 0.25 / 11.0).abs() < 1e-12);
+    assert!((chance("boots_str", one) - 0.25 / 10.0).abs() < 1e-12);
+    let socket = VaalWish {
+        socket: true,
+        ..VaalWish::default()
+    };
+    assert_eq!(chance("crossbow", socket), 0.25);
+    assert_eq!(chance("amulet", socket), 0.0);
+    assert!(vaal_adds_socket(d.class("quarterstaff").unwrap()));
+    assert!(!vaal_adds_socket(d.class("staff_fire").unwrap()));
+    assert!(d.classes.iter().all(|c| !c.corruptions.is_empty()));
 }
 
 #[test]
@@ -834,7 +856,7 @@ fn maximum_quality() {
         lines: families.iter().map(|&f| line(1, &[f])).collect(),
         methods: Methods {
             catalysts: true,
-            lock: LockUse::Never,
+            lock: false,
             essences,
             ..NONE
         },

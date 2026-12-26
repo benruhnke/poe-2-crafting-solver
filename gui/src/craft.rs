@@ -51,8 +51,6 @@ struct View {
     outcomes: Vec<Outcome>,
     /// Which mods to put Forgemarks on, if the advice is a Reforge.
     marks: Vec<String>,
-    /// The currency to look at, if the advice is a Lock for a single one.
-    lock_target: Option<usize>,
     /// With foresight on the item: the results worth taking.
     foreseen: Vec<Foreseen>,
     /// Costs of all usable actions; only computed when the list is open.
@@ -87,11 +85,7 @@ impl View {
                 marks.push(b.mod_text(item.mods[best].kind));
             }
         }
-        let lock = advice
-            .action
-            .is_some_and(|a| matches!(b.recipes[a].action.op, Op::Lock));
         View {
-            lock_target: if lock { b.lock_target(item) } else { None },
             foreseen: if item.foresight {
                 b.foreseen(item)
             } else {
@@ -448,13 +442,7 @@ impl CraftScreen {
         }
         let lock = matches!(r.action.op, Op::Lock);
         if lock {
-            ui.label(match self.view.lock_target {
-                Some(a) => format!(
-                    "The plan is to look at {}. It costs nothing to look at every other currency, too.",
-                    bench.recipes[a].action.name
-                ),
-                None => "Then look at every currency and take the best result.".to_string(),
-            });
+            ui.label("Then look at every currency and take the best result.");
             if bench.solution.header.problem.methods.catalysts {
                 muted(ui, "Catalysts have to be on the item before the Lock.");
             }
@@ -520,7 +508,7 @@ impl CraftScreen {
     /// What to do with an item that foresees the next result.
     fn foresight(&mut self, ui: &mut Ui) {
         style::title(ui, "What does the Lock show?");
-        ui.label("Hold each currency over the item, with its omens active. Use the first one in this list whose result you see.");
+        ui.label("Hold each currency over the item, with its omens active, and use the first one in this list whose result you see. A side omen only shows something new if it forces the change to the other side.");
         let mut chosen = None;
         let width = (ui.available_width() - 480.0).max(120.0);
         egui::ScrollArea::vertical()

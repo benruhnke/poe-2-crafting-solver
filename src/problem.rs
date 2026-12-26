@@ -7,7 +7,7 @@
 use crate::data::{
     Exclusive, Group, ModPool, ModRow, Prices, Side, Source, Tier, exclusives_from_rows,
 };
-use crate::lock::{LockRule, LockUse};
+use crate::lock::LockRule;
 use crate::moddata::{BaseItem, CatalystInfo, ClassInfo, ModData};
 use crate::model::{
     Action, Catalyst, EXCLUSIVE_LEVEL, LevelFilter, Marks, Model, ModelOptions, NORMAL_AFFIXES, Op,
@@ -67,6 +67,8 @@ pub struct ItemClass {
     pub bloodvials: Vec<Bloodvial>,
     /// Empty for everything but rings and amulets.
     pub catalysts: Vec<CatalystInfo>,
+    /// Enchantments that a Vaal Orb can add: modifier level and text.
+    pub corruptions: Vec<(u32, String)>,
     /// The base items the player can choose from.
     pub bases: Vec<BaseItem>,
     /// Changes when any mod data of the class changes.
@@ -330,6 +332,11 @@ impl ItemClass {
             forgemarks,
             bloodvials,
             catalysts: Vec::new(),
+            corruptions: rows
+                .iter()
+                .filter(|r| r.section == "corrupted")
+                .map(|r| (r.level, r.stat.clone()))
+                .collect(),
             bases: Vec::new(),
             fingerprint,
         })
@@ -421,8 +428,8 @@ pub struct Methods {
     #[serde(default, skip_serializing_if = "is_false")]
     pub catalysts: bool,
     /// Hinekora's Lock.
-    #[serde(default, skip_serializing_if = "LockUse::is_never")]
-    pub lock: LockUse,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lock: bool,
 }
 
 /// Leaves `catalysts` out of the cache key where it has no effect, so that solutions from before
@@ -1341,7 +1348,7 @@ impl Problem {
                 }
             }
         }
-        if !self.methods.lock.is_never() {
+        if self.methods.lock {
             r.add(LOCK.into(), Op::Lock, s(LOCK))?;
             r.add(
                 "Divine Orb to clear the foresight".into(),
@@ -1612,9 +1619,9 @@ pub fn solve_with(
         p.phase = "Looking for the cheapest plan".into();
         p.round = 1;
     });
-    let lock = LockRule::new(&actions, problem.methods.lock);
+    let lock = LockRule::new(&actions);
     let optimize = |mdp: &mut Mdp, model: &Model, init: Policy| match &lock {
-        Some(rule) => mdp.optimize_with_lock(init, rule, |s| model.can_lock(s)),
+        Some(rule) => mdp.optimize_with_lock(init, rule, model),
         None => mdp.optimize(init),
     };
     let init = initial_policy(&model, &mdp, &actions)?;

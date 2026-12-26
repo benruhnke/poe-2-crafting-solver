@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use poe_calc::data::Side;
-use poe_calc::lock::{Foresight, LockRule, LockUse, can_foresee};
+use poe_calc::lock::{Foresight, LockRule, can_foresee};
 use poe_calc::model::*;
 use poe_calc::solve::{Mdp, Policy};
 
@@ -40,7 +40,11 @@ fn actions(lock: Option<f64>) -> Vec<Action> {
         a("Regal", Op::Regal(min(0)), 1.0),
         a("Exalt", exalt(0, None, 1), 2.0),
         a("Exalt + Sinistral", exalt(0, PRE, 1), 5.0),
+        a("Exalt + Dextral", exalt(0, SUF, 1), 4.0),
+        a("Exalt + Greater", exalt(0, None, 2), 6.0),
         a("Annul", annul(None), 8.0),
+        a("Annul + Sinistral", annul(PRE), 15.0),
+        a("Annul + Dextral", annul(SUF), 14.0),
         a("Chaos", chaos(0, None, false), 4.0),
         a("Greater Chaos", chaos(35, None, false), 9.0),
         a("Fracture", Op::Fracture, 20.0),
@@ -64,25 +68,49 @@ fn simple_policy(m: &Model, mdp: &Mdp) -> Policy {
     .unwrap()
 }
 
-/// E[min(limit, X_1, X_2, ...)] for independent X_i, from P(all > x) between the possible values.
-fn expected_minimum(xs: &[Vec<(f64, f64)>], limit: f64) -> f64 {
-    let mut values: Vec<f64> = xs.iter().flatten().map(|x| x.0).collect();
+/// Results of an action: (cost, chance, does it change prefixes, suffixes).
+type Shown = Vec<(f64, f64, [bool; 2])>;
+
+/// E[min(limit, all results the Lock shows)], from P(all > x) between the possible values.
+/// `groups`: the same orb without an omen, with the omen for prefixes and for suffixes.
+fn expected_minimum(groups: &[[&Shown; 3]], limit: f64) -> f64 {
+    let mut values: Vec<f64> = groups
+        .iter()
+        .flatten()
+        .flat_map(|x| x.iter())
+        .map(|x| x.0)
+        .collect();
     values.retain(|&x| x < limit);
     values.push(limit);
     values.sort_by(f64::total_cmp);
-    let mut total = values[0];
-    for w in values.windows(2) {
-        let above: f64 = xs
-            .iter()
-            .map(|x| x.iter().filter(|o| o.0 > w[0]).map(|o| o.1).sum::<f64>())
-            .product();
-        total += above * (w[1] - w[0]);
-    }
-    total
+    let above = |x: f64| -> f64 {
+        let one = |list: &Shown| -> f64 {
+            if list.is_empty() {
+                return 1.0;
+            }
+            list.iter().filter(|o| o.0 > x).map(|o| o.1).sum()
+        };
+        // Given the result of the plain orb, an omen shows a new one only if it forces another side.
+        let group = |[plain, pre, suf]: &[&Shown; 3]| -> f64 {
+            if plain.is_empty() {
+                return one(pre) * one(suf);
+            }
+            let with_omens = |sides: [bool; 2]| {
+                let pre = if sides[1] { one(pre) } else { 1.0 };
+                let suf = if sides[0] { one(suf) } else { 1.0 };
+                pre * suf
+            };
+            let high = plain.iter().filter(|o| o.0 > x);
+            high.map(|o| o.1 * with_omens(o.2)).sum()
+        };
+        groups.iter().map(group).product()
+    };
+    let steps = values.windows(2).map(|w| above(w[0]) * (w[1] - w[0]));
+    values[0] + steps.sum::<f64>()
 }
 
 /// Optimal values by value iteration from below.
-fn value_iteration(m: &Model, mdp: &Mdp, acts: &[Action], mode: LockUse) -> Vec<f64> {
+fn value_iteration(m: &Model, mdp: &Mdp, acts: &[Action]) -> Vec<f64> {
     let kernels: Vec<Vec<(usize, Vec<(usize, f64)>)>> = mdp
         .states
         .iter()
@@ -107,26 +135,51 @@ fn value_iteration(m: &Model, mdp: &Mdp, acts: &[Action], mode: LockUse) -> Vec<
             };
             let mean = |x: &[(f64, f64)]| x.iter().map(|o| o.0 * o.1).sum::<f64>();
             let mut new = f64::INFINITY;
-            let mut seen = Vec::new();
+            let mut seen: Vec<Shown> = vec![Vec::new(); acts.len()];
+            let count = |x: usize| [Side::Prefix, Side::Suffix].map(|i| m.count(&mdp.states[x], i));
             for (a, d) in &kernels[s] {
                 let r = results(*a, d);
                 new = new.min(mean(&r));
                 if can_foresee(&acts[*a].op) {
-                    seen.push(r);
+                    let sides = |n: usize| [0, 1].map(|i| count(n)[i] != count(s)[i]);
+                    let shown = r.iter().zip(d).map(|(x, y)| (x.0, x.1, sides(y.0)));
+                    seen[*a] = shown.collect();
                 }
             }
             if let (Some(lock), Some(clear), true) =
                 (price("Lock"), price("Clear"), m.can_lock(&mdp.states[s]))
             {
                 let limit = clear + v[s];
-                let best = match mode {
-                    LockUse::Never => f64::INFINITY,
-                    LockUse::OneCurrency => seen
-                        .iter()
-                        .map(|x| expected_minimum(std::slice::from_ref(x), limit))
-                        .fold(f64::INFINITY, f64::min),
-                    LockUse::AllCurrencies => expected_minimum(&seen, limit),
+                let none = Vec::new();
+                let get = |name: &str| {
+                    acts.iter()
+                        .position(|a| a.name == name)
+                        .map_or(&none, |a| &seen[a])
                 };
+                let alone = [
+                    "Transmute",
+                    "Augment",
+                    "Regal",
+                    "Chaos",
+                    "Greater Chaos",
+                    "Fracture",
+                ];
+                let mut groups: Vec<[&Shown; 3]> =
+                    alone.iter().map(|x| [get(x), &none, &none]).collect();
+                groups.push([
+                    get("Annul"),
+                    get("Annul + Sinistral"),
+                    get("Annul + Dextral"),
+                ]);
+                // Exalts with or without Greater Exaltation.
+                let mut other = groups.clone();
+                groups.push([
+                    get("Exalt"),
+                    get("Exalt + Sinistral"),
+                    get("Exalt + Dextral"),
+                ]);
+                other.push([get("Exalt + Greater"), &none, &none]);
+                let best = expected_minimum(&groups, limit).min(expected_minimum(&other, limit));
                 new = new.min(lock + best);
             }
             change = change.max((new - v[s]).abs() / new);
@@ -147,40 +200,24 @@ fn optimal_costs_match_value_iteration() {
     let mdp = Mdp::build(&m, &plain);
     let (_, v, _) = mdp.optimize(simple_policy(&m, &mdp)).unwrap();
     let mut before = v[mdp.start];
-    for (price, mode) in [
-        (2.0, LockUse::OneCurrency),
-        (2.0, LockUse::AllCurrencies),
-        (0.5, LockUse::OneCurrency),
-        (0.5, LockUse::AllCurrencies),
-    ] {
+    for price in [2.0, 0.5] {
         let acts = actions(Some(price));
         let mut mdp = Mdp::build(&m, &acts);
         let init = simple_policy(&m, &mdp);
-        let rule = LockRule::new(&acts, mode).unwrap();
-        let (pol, v, _) = mdp
-            .optimize_with_lock(init, &rule, |s| m.can_lock(s))
-            .unwrap();
-        let w = value_iteration(&m, &mdp, &acts, mode);
+        let rule = LockRule::new(&acts).unwrap();
+        let (pol, v, _) = mdp.optimize_with_lock(init, &rule, &m).unwrap();
+        let w = value_iteration(&m, &mdp, &acts);
         for s in 0..v.len() {
             assert!(
                 (v[s] - w[s]).abs() <= 1e-4 * w[s].max(1.0),
-                "{mode:?} at {price}: {} instead of {} for {}",
+                "at {price}: {} instead of {} for {}",
                 v[s],
                 w[s],
                 m.describe(&mdp.states[s])
             );
         }
-        let used = (0..v.len())
-            .filter(|&s| mdp.lock_used(&pol, s).is_some())
-            .count();
-        assert!(used > 0, "{mode:?} at {price}: no Lock used");
-        assert!(
-            v[mdp.start] < before,
-            "{mode:?} at {price} should be cheaper"
-        );
-        if mode == LockUse::OneCurrency {
-            before = v[mdp.start];
-        }
+        assert!(v[mdp.start] < before, "at {price} it should be cheaper");
+        before = v[mdp.start];
         // The simulation draws the number of Locks itself.
         let sim = mdp.simulate(&pol, 200_000, u64::MAX, 5);
         assert!((sim.mean / v[mdp.start] - 1.0).abs() < 0.01);
@@ -201,42 +238,32 @@ fn the_price_limit_is_sharp() {
     let plain = actions(None);
     let mdp = Mdp::build(&m, &plain);
     let (pol, v, _) = mdp.optimize(simple_policy(&m, &mdp)).unwrap();
-    for mode in [LockUse::OneCurrency, LockUse::AllCurrencies] {
-        let f = Foresight::new(&plain, mode, 3.0);
-        let (limit, s, _) = mdp.lock_limit(&pol, &v, &f, |s| m.can_lock(s)).unwrap();
-        assert!(limit > 0.0);
-        let cost_at = |price: f64| {
-            let acts = actions(Some(price));
-            let mut mdp = Mdp::build(&m, &acts);
-            let init = simple_policy(&m, &mdp);
-            let rule = LockRule::new(&acts, mode).unwrap();
-            let (_, v, _) = mdp
-                .optimize_with_lock(init, &rule, |s| m.can_lock(s))
-                .unwrap();
-            (v[mdp.start], v[s])
-        };
-        assert!(cost_at(0.99 * limit).1 < v[s] * (1.0 - 1e-6));
-        let above = cost_at(1.01 * limit);
-        // States off the plan may gain from a more expensive Lock, and pull the plan there.
-        assert!(above.0 <= v[mdp.start] * (1.0 + 1e-6));
-        assert!(cost_at(100.0 * limit).0 > v[mdp.start] * (1.0 - 1e-6));
-    }
+    let f = Foresight::new(&plain, 3.0);
+    let (limit, s, _) = mdp.lock_limit(&pol, &v, &f, &m).unwrap();
+    assert!(limit > 0.0);
+    let cost_at = |price: f64| {
+        let acts = actions(Some(price));
+        let mut mdp = Mdp::build(&m, &acts);
+        let init = simple_policy(&m, &mdp);
+        let rule = LockRule::new(&acts).unwrap();
+        let (_, v, _) = mdp.optimize_with_lock(init, &rule, &m).unwrap();
+        (v[mdp.start], v[s])
+    };
+    assert!(cost_at(0.99 * limit).1 < v[s] * (1.0 - 1e-6));
+    // States off the plan may gain from a more expensive Lock, and pull the plan there.
+    assert!(cost_at(1.01 * limit).0 <= v[mdp.start] * (1.0 + 1e-6));
+    assert!(cost_at(100.0 * limit).0 > v[mdp.start] * (1.0 - 1e-6));
 }
 
 #[test]
 fn what_can_be_foreseen() {
     let acts = actions(Some(1.0));
-    let one = Foresight::new(&acts, LockUse::OneCurrency, 1.0);
-    let names: Vec<&str> = one
-        .setups
-        .iter()
-        .map(|x| acts[x[0]].name.as_str())
+    let names: Vec<&str> = Foresight::new(&acts, 1.0)
+        .actions()
+        .map(|a| acts[a].name.as_str())
         .collect();
     assert!(names.contains(&"Fracture") && names.contains(&"Exalt + Sinistral"));
     assert!(!names.contains(&"Bone") && !names.contains(&"Restart") && !names.contains(&"Lock"));
-    let all = Foresight::new(&acts, LockUse::AllCurrencies, 1.0);
-    assert_eq!(all.setups.len(), 1);
-    assert_eq!(all.setups[0].len(), names.len());
     // Only items with a mod can lose the foresight again.
     let m = small_model();
     assert!(!m.can_lock(&m.start()));

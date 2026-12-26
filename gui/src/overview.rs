@@ -1,12 +1,20 @@
 //! Overview screen: what a solution costs, what to buy, and how the plan works.
 
 use crate::craft::worth_buying;
+use crate::finish::FinishCard;
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::MagicStart;
+use poe_calc::problem::GameData;
 use poe_calc::solution::Header;
 
-pub fn ui(ui: &mut Ui, h: &Header, starts: &[MagicStart]) {
+pub fn ui(
+    ui: &mut Ui,
+    h: &Header,
+    starts: &[MagicStart],
+    finish: &mut FinishCard,
+    data: &GameData,
+) {
     let (o, div) = (&h.overview, h.divine);
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.columns(4, |cols| {
@@ -51,6 +59,7 @@ pub fn ui(ui: &mut Ui, h: &Header, starts: &[MagicStart]) {
         });
         magic_starts(ui, starts, div);
         lock_value(ui, h);
+        finish.ui(ui, h, data);
         ui.columns(2, |cols| {
             style::card(&mut cols[0], |ui| {
                 style::title(ui, "Shopping list");
@@ -152,19 +161,16 @@ fn lock_value(ui: &mut Ui, h: &Header) {
     let Some(l) = &h.overview.lock else { return };
     let money = |x: f64| money(x, h.divine);
     style::card(ui, |ui| {
-        style::title(ui, "Is Hinekora's Lock worth it?");
-        let verdict = if l.price < l.limit_one {
+        style::title(ui, "Is Hinekora's Lock worth it while crafting?");
+        let verdict = if l.price < l.limit {
             "Yes: allow it in the methods and solve again."
-        } else if l.price < l.limit_all {
-            "Maybe: only if the previews of different currencies are independent."
         } else {
             "No."
         };
-        ui.label(format!("{verdict} It costs {} now.", money(l.price)));
         ui.label(format!(
-            "It starts to help below {} if you look at one currency per Lock, and below {} at best if you compare all of them.",
-            money(l.limit_one),
-            money(l.limit_all)
+            "{verdict} It costs {} now, and starts to help below {}.",
+            money(l.price),
+            money(l.limit)
         ));
         muted(ui, format!("Most useful for {} on: {}", l.action, l.item));
     });

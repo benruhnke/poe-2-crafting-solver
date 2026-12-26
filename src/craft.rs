@@ -5,7 +5,7 @@
 //! asks for what the game did (which mod left, which one came), one mod at a time.
 
 use crate::data::{Group, Side, Source};
-use crate::lock::{LockRule, Seen, can_foresee, cheapest};
+use crate::lock::{self, LockRule, can_foresee};
 use crate::model::{
     Abyss, Action, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op, Rarity, State, TWO_CRAFTED,
 };
@@ -607,7 +607,7 @@ impl Bench {
     fn cost_with(&self, s: &State, action: usize) -> Option<f64> {
         let a = &self.recipes[action].action;
         if matches!(a.op, Op::Lock) {
-            return self.lock_plan(s).map(|x| x.0);
+            return self.lock_cost(s);
         }
         let mut cost = a.cost;
         for (n, p) in self.model.apply(s, &a.op)? {
@@ -752,48 +752,36 @@ impl Bench {
 
     fn lock_rule(&self) -> Option<LockRule> {
         let actions: Vec<Action> = self.recipes.iter().map(|r| r.action.clone()).collect();
-        LockRule::new(&actions, self.solution.header.problem.methods.lock)
+        LockRule::new(&actions)
     }
 
-    /// The best use of one Lock: expected cost to finish, and the currencies to compare.
-    fn lock_plan(&self, s: &State) -> Option<(f64, Vec<usize>)> {
+    /// Expected cost to finish with a Lock now.
+    fn lock_cost(&self, s: &State) -> Option<f64> {
         let rule = self.lock_rule().filter(|_| self.model.can_lock(s))?;
         let limit = rule.foresight.clear_cost + self.known_cost(s)?;
-        let results = |a: usize| -> Option<Vec<(f64, f64)>> {
-            let a = &self.recipes[a].action;
-            let d = self.model.apply(s, &a.op)?;
-            d.iter()
-                .map(|(n, p)| Some((a.cost + self.known_cost(n)?, *p)))
-                .collect()
-        };
-        let known: Vec<Option<Vec<(f64, f64)>>> = (0..self.recipes.len())
-            .map(|a| can_foresee(&self.recipes[a].action.op).then(|| results(a))?)
-            .collect();
-        let value = |setup: &Vec<usize>| {
-            let mut list = Vec::new();
-            for (slot, &a) in setup.iter().enumerate() {
-                list.extend(known[a].iter().flatten().map(|&(cost, chance)| Seen {
-                    cost,
-                    chance,
-                    slot,
-                    id: a,
-                }));
-            }
-            let clear = cheapest(&mut list, setup.len(), limit);
-            rule.price + clear * limit + list.iter().map(|x| x.chance * x.cost).sum::<f64>()
-        };
-        let setups = rule.foresight.setups.iter();
-        setups
-            .map(|x| (value(x), x.clone()))
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-    }
-
-    /// The currency a Lock is meant for, if the plan looks at a single one.
-    pub fn lock_target(&self, it: &Item) -> Option<usize> {
-        match self.lock_plan(&self.state(it))?.1[..] {
-            [a] => Some(a),
-            _ => None,
+        let mut states: Vec<State> = Vec::new();
+        let mut known: Vec<Option<Vec<lock::Outcome>>> = vec![None; self.recipes.len()];
+        for a in rule.foresight.actions() {
+            let Some(d) = self.model.apply(s, &self.recipes[a].action.op) else {
+                continue;
+            };
+            let first = states.len();
+            known[a] = d
+                .iter()
+                .enumerate()
+                .map(|(i, (n, p))| Some((self.known_cost(n)?, *p, first + i)))
+                .collect();
+            states.extend(d.into_iter().map(|x| x.0));
         }
+        let used = rule.foresight.best_use(
+            &self.model,
+            s,
+            |a| known[a].clone(),
+            |i| &states[i],
+            limit,
+            f64::INFINITY,
+        )?;
+        Some(rule.price + used.cost)
     }
 
     /// With foresight on the item: every result that beats clearing the foresight, best first.

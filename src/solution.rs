@@ -5,7 +5,7 @@
 //! Transitions are not stored: `Model::apply` recomputes them for one item at a time.
 
 use crate::data::Prices;
-use crate::lock::{Foresight, LockRule, LockUse};
+use crate::lock::Foresight;
 use crate::model::{Fractured, GOOD, Model, Op, Rarity, State};
 use crate::prices::PriceSet;
 use crate::problem::{
@@ -49,11 +49,9 @@ pub struct Overview {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LockValue {
     pub price: f64,
-    /// Highest price at which it helps if only one currency counts per Lock (certain), and if the
-    /// results of all currencies are independent (optimistic).
-    pub limit_one: f64,
-    pub limit_all: f64,
-    /// The item where the first limit applies, and the currency to preview.
+    /// Highest price at which it helps.
+    pub limit: f64,
+    /// The item where that is so, and the currency whose preview saves the most.
     pub item: String,
     pub action: String,
 }
@@ -403,25 +401,16 @@ fn lock_value(solved: &Solved, data: &GameData) -> Result<Option<LockValue>, Str
         return Ok(None);
     }
     let actions: Vec<_> = solved.recipes.iter().map(|r| r.action.clone()).collect();
-    let clear = data.prices.get(CLEAR_FORESIGHT)?;
-    let limit = |mode| {
-        let f = Foresight::new(&actions, mode, clear);
-        let l = mdp.lock_limit(&solved.policy, &solved.values, &f, |s| m.can_lock(s));
-        l.map(|(x, s, setup)| (x, s, f.setups[setup][0]))
-    };
-    let (Some(one), Some(all), Ok(price)) = (
-        limit(LockUse::OneCurrency),
-        limit(LockUse::AllCurrencies),
-        data.prices.get(LOCK),
-    ) else {
+    let f = Foresight::new(&actions, data.prices.get(CLEAR_FORESIGHT)?);
+    let limit = mdp.lock_limit(&solved.policy, &solved.values, &f, m);
+    let (Some((limit, s, main)), Ok(price)) = (limit, data.prices.get(LOCK)) else {
         return Ok(None);
     };
     Ok(Some(LockValue {
         price,
-        limit_one: one.0,
-        limit_all: all.0,
-        item: describe(m, &mdp.states[one.1]),
-        action: actions[one.2].name.clone(),
+        limit,
+        item: describe(m, &mdp.states[s]),
+        action: actions[main].name.clone(),
     }))
 }
 
@@ -446,18 +435,8 @@ fn overview(solved: &Solved) -> Overview {
     };
     let action = |s: usize| mdp.choices[s][policy[s]].action;
     let is_restart = |s: usize| matches!(recipes[action(s)].action.op, Op::Restart);
-    let rule = LockRule::new(
-        &recipes.iter().map(|r| r.action.clone()).collect::<Vec<_>>(),
-        solved.problem.methods.lock,
-    );
-    // Name of what to do, and what it costs on average (a Lock with what follows it).
-    let name = |s: usize| match (mdp.lock_used(policy, s), &rule) {
-        (Some(l), Some(r)) => match r.foresight.setups[l.setup][..] {
-            [a] => format!("{LOCK} for {}", recipes[a].action.name),
-            _ => format!("{LOCK}, best of all currencies"),
-        },
-        _ => recipes[action(s)].action.name.clone(),
-    };
+    let name = |s: usize| recipes[action(s)].action.name.clone();
+    // Average cost of what to do in a state (a Lock with what follows it).
     let spent = |s: usize| match mdp.lock_used(policy, s) {
         Some(_) => mdp.choices[s][policy[s]].cost,
         None => recipes[action(s)].price(),

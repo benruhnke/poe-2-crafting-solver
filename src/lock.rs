@@ -12,33 +12,29 @@
 //! `Mdp::optimize_with_lock` turns the best choice under the current V into an ordinary
 //! transition, solves again, and repeats until nothing improves.
 
-use crate::model::{Action, Op};
-use serde::{Deserialize, Serialize};
+use crate::data::Side;
+use crate::model::{Action, Model, Op, Rarity, State};
 
-/// Whether the solver uses Locks, and what it assumes about the results of different currencies.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LockUse {
-    #[default]
-    Never,
-    /// Only one currency (with fixed omens) counts per Lock. However the results of different
-    /// currencies depend on each other, a player who looks at all of them does at least as well.
-    OneCurrency,
-    /// Every currency and every set of omens shows an independent result. Optimistic if, for example, the
-    /// same orb with another omen shows a related result.
-    AllCurrencies,
-}
-
-impl LockUse {
-    pub fn is_never(&self) -> bool {
-        *self == LockUse::Never
-    }
+/// Actions with the same currency that differ only in the side omen.
+///
+/// Different currencies and tiers show unrelated results. A side omen shows a new one only if it
+/// forces the change to the other side; otherwise it shows the same as the currency alone (Ben, from
+/// PoE 1, assumed for PoE 2).
+#[derive(Clone, Debug, Default)]
+pub struct Family {
+    /// Without a side omen.
+    pub plain: Option<usize>,
+    /// With the omen for prefixes and for suffixes.
+    pub sided: [Option<usize>; 2],
 }
 
 /// What a player can compare with one Lock.
 #[derive(Clone, Debug)]
 pub struct Foresight {
-    /// Sets of actions whose results are compared. The player picks one set per Lock.
-    pub setups: Vec<Vec<usize>>,
+    actions: Vec<Action>,
+    families: Vec<Family>,
+    /// Sets of families that are compared; the player picks one set per Lock.
+    setups: Vec<Vec<usize>>,
     /// Cost of clearing the foresight without changing the modifiers.
     pub clear_cost: f64,
 }
@@ -52,6 +48,22 @@ pub struct LockRule {
     pub clear: usize,
     pub price: f64,
 }
+
+/// The best way to use one Lock on an item, given the remaining costs.
+#[derive(Clone, Debug)]
+pub struct Use {
+    /// Results that get accepted, with the chance that this happens.
+    pub accepted: Vec<Seen>,
+    /// Chance that the foresight gets cleared.
+    pub clear: f64,
+    /// Expected remaining cost, without the price of the Lock.
+    pub cost: f64,
+    /// The action that saves the most.
+    pub main: usize,
+}
+
+/// One result of an action: remaining cost afterwards, chance, and the caller's id.
+pub type Outcome = (f64, f64, usize);
 
 /// Can a Lock show the result of this action? Only that of a single currency item: bones are
 /// revealed later at the Well of Souls, and a reforge happens at a bench.
@@ -77,47 +89,237 @@ pub fn can_foresee(op: &Op) -> bool {
     }
 }
 
+/// The side omen of an action, and the action without it.
+fn without_side(op: &Op) -> (Op, Option<Side>) {
+    let mut plain = op.clone();
+    let side = match &mut plain {
+        Op::Exalt { side, .. }
+        | Op::Annul { side, .. }
+        | Op::Chaos { side, .. }
+        | Op::EssenceOfAbyss { side }
+        | Op::PerfectEssence { side, .. } => side.take(),
+        _ => None,
+    };
+    (plain, side)
+}
+
 impl Foresight {
-    pub fn new(actions: &[Action], mode: LockUse, clear_cost: f64) -> Foresight {
-        let seen: Vec<usize> = (0..actions.len())
-            .filter(|&a| can_foresee(&actions[a].op))
-            .collect();
-        let catalyst = |a: usize| match &actions[a].op {
-            Op::Exalt { filter, .. } => filter.catalyst,
-            _ => None,
-        };
-        let setups = match mode {
-            LockUse::Never => vec![],
-            LockUse::OneCurrency => seen.iter().map(|&a| vec![a]).collect(),
-            LockUse::AllCurrencies => {
-                // Catalysts change the item, so they have to be on it before the Lock: only one
-                // kind at a time.
-                let mut kinds: Vec<Option<usize>> = seen.iter().map(|&a| catalyst(a)).collect();
-                kinds.push(None);
-                kinds.sort_unstable();
-                kinds.dedup();
-                kinds
-                    .into_iter()
-                    .map(|k| {
-                        let fits = |a: &usize| catalyst(*a).is_none() || catalyst(*a) == k;
-                        seen.iter().copied().filter(fits).collect()
-                    })
-                    .collect()
+    pub fn new(actions: &[Action], clear_cost: f64) -> Foresight {
+        let mut keys: Vec<String> = Vec::new();
+        let mut families: Vec<Family> = Vec::new();
+        // Number of mods and catalyst, for Exalted Orbs.
+        let mut kinds: Vec<Option<(u8, Option<usize>)>> = Vec::new();
+        for (a, x) in actions.iter().enumerate().filter(|x| can_foresee(&x.1.op)) {
+            let (plain, side) = without_side(&x.op);
+            let key = format!("{plain:?}");
+            let i = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
+                keys.push(key);
+                families.push(Family::default());
+                kinds.push(match &x.op {
+                    Op::Exalt { filter, count, .. } => Some((*count, filter.catalyst)),
+                    _ => None,
+                });
+                families.len() - 1
+            });
+            match side {
+                None => families[i].plain = Some(a),
+                Some(s) => families[i].sided[s as usize] = Some(a),
             }
+        }
+        // How an Exalt with Greater or Catalysing Exaltation is related to the same orb without is
+        // unknown, so a Lock counts for one of these ways only. Catalysts also have to be on the item
+        // before the Lock.
+        let mut ways: Vec<(u8, Option<usize>)> = kinds.iter().flatten().copied().collect();
+        ways.sort_unstable();
+        ways.dedup();
+        let set = |way: Option<(u8, Option<usize>)>| -> Vec<usize> {
+            (0..families.len())
+                .filter(|&i| kinds[i].is_none() || kinds[i] == way)
+                .collect()
         };
-        Foresight { setups, clear_cost }
+        let setups = if ways.is_empty() {
+            vec![set(None)]
+        } else {
+            ways.into_iter().map(|w| set(Some(w))).collect()
+        };
+        Foresight {
+            actions: actions.to_vec(),
+            families,
+            setups,
+            clear_cost,
+        }
     }
+
+    pub fn actions(&self) -> impl Iterator<Item = usize> {
+        let of = |f: &Family| f.sided.into_iter().chain([f.plain]).flatten();
+        self.families.iter().flat_map(of)
+    }
+
+    /// The best use of the foresight on an item, or `None` if it costs `goal` or more.
+    /// `outcomes`: results of an action, `None` if it can't be used. `state`: the item after a
+    /// result. `limit`: clearing the foresight plus the remaining cost.
+    pub fn best_use<'a>(
+        &self,
+        model: &Model,
+        s: &State,
+        outcomes: impl Fn(usize) -> Option<Vec<Outcome>>,
+        state: impl Fn(usize) -> &'a State,
+        limit: f64,
+        goal: f64,
+    ) -> Option<Use> {
+        let families: Vec<Vec<Seen>> = self
+            .families
+            .iter()
+            .map(|f| self.family_minimum(f, model, s, &outcomes, &state, limit))
+            .collect();
+        let mut best: Option<Use> = None;
+        for setup in &self.setups {
+            let mut list = Vec::new();
+            for (slot, &f) in setup.iter().enumerate() {
+                list.extend(families[f].iter().map(|x| Seen { slot, ..*x }));
+            }
+            let clear = cheapest(&mut list, setup.len(), limit);
+            let cost = list.iter().map(|x| x.chance * x.cost).sum::<f64>() + clear * limit;
+            if cost < best.as_ref().map_or(goal, |b| b.cost) {
+                let mut saved = vec![0.0; self.actions.len()];
+                for x in &list {
+                    saved[x.action] += x.chance * (limit - x.cost);
+                }
+                let main = (0..saved.len()).max_by(|&a, &b| saved[a].total_cmp(&saved[b]));
+                best = Some(Use {
+                    accepted: list,
+                    clear,
+                    cost,
+                    main: main?,
+                });
+            }
+        }
+        best
+    }
+
+    /// The cheapest acceptable result within a family, as the results of a single slot.
+    fn family_minimum<'a>(
+        &self,
+        f: &Family,
+        model: &Model,
+        s: &State,
+        outcomes: &impl Fn(usize) -> Option<Vec<Outcome>>,
+        state: &impl Fn(usize) -> &'a State,
+        limit: f64,
+    ) -> Vec<Seen> {
+        let laws = f.sided.map(|a| Some((a?, outcomes(a?)?)));
+        let plain = f.plain.and_then(|a| Some((a, outcomes(a)?)));
+        // `law` seen through `action`, which is what the player pays for.
+        let show = |list: &mut Vec<Seen>, slot: usize, action: usize, law: &[Outcome]| {
+            let price = self.actions[action].cost;
+            list.extend(law.iter().map(|&(after, chance, id)| Seen {
+                cost: price + after,
+                chance,
+                slot,
+                action,
+                id,
+            }));
+        };
+        let Some((p, law)) = plain else {
+            let mut list = Vec::new();
+            for (slot, (a, law)) in laws.iter().flatten().enumerate() {
+                show(&mut list, slot, *a, law);
+            }
+            cheapest(&mut list, 2, limit);
+            return list;
+        };
+        if laws.iter().all(|l| l.is_none()) {
+            let mut list = Vec::new();
+            show(&mut list, 0, p, &law);
+            list.retain(|x| x.cost < limit);
+            return list;
+        }
+        let (sides, mixed) = split(model, s, &self.actions[p].op, &law, state);
+        let mut out = Vec::new();
+        let mut case = |chance: f64, mut list: Vec<Seen>| {
+            cheapest(&mut list, 3, limit);
+            out.extend(list.into_iter().map(|x| Seen {
+                chance: chance * x.chance,
+                ..x
+            }));
+        };
+        for side in 0..2 {
+            if sides[side] <= 0.0 {
+                continue;
+            }
+            // The currency alone shows what the omen of this side would, for less.
+            let mut list = Vec::new();
+            show(&mut list, 0, p, laws[side].as_ref().map_or(&law, |l| &l.1));
+            if let Some((a, other)) = &laws[1 - side] {
+                show(&mut list, 1, *a, other);
+            }
+            case(sides[side], list);
+        }
+        let rest: f64 = mixed.iter().map(|x| x.1).sum();
+        if rest > 0.0 {
+            // One new mod per side: both omens change that.
+            let mixed: Vec<Outcome> = mixed.iter().map(|x| (x.0, x.1 / rest, x.2)).collect();
+            let mut list = Vec::new();
+            show(&mut list, 0, p, &mixed);
+            for (slot, (a, other)) in laws.iter().flatten().enumerate() {
+                show(&mut list, 1 + slot, *a, other);
+            }
+            case(rest, list);
+        }
+        out
+    }
+}
+
+/// Chance that a currency without a side omen acts on prefixes only and on suffixes only, and its
+/// results that do both. For currencies that remove a mod, the removal is what the omen forces.
+fn split<'a>(
+    model: &Model,
+    s: &State,
+    op: &Op,
+    law: &[Outcome],
+    state: &impl Fn(usize) -> &'a State,
+) -> ([f64; 2], Vec<Outcome>) {
+    let count = |x: &State| [Side::Prefix, Side::Suffix].map(|side| model.count(x, side));
+    let before = count(s);
+    let mut sides = [0.0; 2];
+    let mut mixed = Vec::new();
+    if let Op::Exalt { .. } = op {
+        for x in law {
+            let after = count(state(x.2));
+            match [0, 1].map(|i| after[i] > before[i]) {
+                [true, false] => sides[0] += x.1,
+                [false, true] => sides[1] += x.1,
+                _ => mixed.push(*x),
+            }
+        }
+        return (sides, mixed);
+    }
+    // Without room for its mod, a Perfect Essence removes one of the same side.
+    let forced = match op {
+        Op::PerfectEssence { group, .. } => {
+            let own = model.pool.groups[*group].side;
+            (before[own as usize] >= model.capacity(Rarity::Rare, own)).then_some(own)
+        }
+        _ => None,
+    };
+    let removed = model.remove_dist(s, forced, false);
+    let total: f64 = removed.iter().map(|x| x.1).sum();
+    for (n, p) in &removed {
+        let after = count(n);
+        sides[usize::from(after[0] == before[0])] += p / total;
+    }
+    (sides, mixed)
 }
 
 impl LockRule {
     /// The rule for a list of actions; `None` if it has no Lock.
-    pub fn new(actions: &[Action], mode: LockUse) -> Option<LockRule> {
+    pub fn new(actions: &[Action]) -> Option<LockRule> {
         let action = actions.iter().position(|a| matches!(a.op, Op::Lock))?;
         let clear = actions
             .iter()
             .position(|a| matches!(a.op, Op::ClearForesight))?;
         Some(LockRule {
-            foresight: Foresight::new(actions, mode, actions[clear].cost),
+            foresight: Foresight::new(actions, actions[clear].cost),
             action,
             clear,
             price: actions[action].cost,
@@ -133,6 +335,8 @@ pub struct Seen {
     pub chance: f64,
     /// Position of the currency among those that are compared.
     pub slot: usize,
+    /// The action that gives it.
+    pub action: usize,
     /// For the caller: which result this is.
     pub id: usize,
 }
@@ -171,6 +375,7 @@ mod tests {
             cost,
             chance,
             slot,
+            action: 0,
             id: 0,
         }
     }
@@ -203,24 +408,37 @@ mod tests {
     }
 
     #[test]
-    fn one_kind_of_catalyst_per_lock() {
+    fn variants_of_an_orb_belong_together() {
         use crate::model::LevelFilter;
-        let exalt = |catalyst| Action {
+        let exalt = |side, count, catalyst| Action {
             name: String::new(),
             op: Op::Exalt {
                 filter: LevelFilter::NONE.with_catalyst(catalyst),
-                side: None,
-                count: 1,
+                side,
+                count,
             },
             cost: 1.0,
         };
-        let actions = [exalt(None), exalt(Some(0)), exalt(Some(1))];
-        let setups = |mode| Foresight::new(&actions, mode, 1.0).setups;
-        assert_eq!(
-            setups(LockUse::AllCurrencies),
-            [vec![0], vec![0, 1], vec![0, 2]]
-        );
-        assert_eq!(setups(LockUse::OneCurrency).len(), 3);
-        assert!(setups(LockUse::Never).is_empty());
+        let annul = Action {
+            name: String::new(),
+            op: Op::Annul {
+                side: None,
+                desecrated_only: false,
+            },
+            cost: 1.0,
+        };
+        let actions = [
+            exalt(None, 1, None),
+            exalt(Some(Side::Suffix), 1, None),
+            exalt(None, 2, None),
+            exalt(None, 1, Some(0)),
+            annul,
+        ];
+        let f = Foresight::new(&actions, 1.0);
+        assert_eq!(f.families.len(), 4);
+        assert_eq!(f.families[0].plain, Some(0));
+        assert_eq!(f.families[0].sided, [None, Some(1)]);
+        // One way to use Exalted Orbs per Lock, always together with the Annulment.
+        assert_eq!(f.setups, [vec![0, 3], vec![2, 3], vec![1, 3]]);
     }
 }

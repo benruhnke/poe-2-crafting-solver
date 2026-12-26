@@ -5,6 +5,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod craft;
+mod finish;
 mod overview;
 mod style;
 mod target;
@@ -143,6 +144,7 @@ struct Open {
     solution: Arc<Solution>,
     /// Error text if the model can't be rebuilt.
     craft: Result<CraftScreen, String>,
+    finish: finish::FinishCard,
 }
 
 struct App {
@@ -286,6 +288,7 @@ impl App {
                     path,
                     solution,
                     craft,
+                    finish: Default::default(),
                 });
                 self.tab = tab;
                 self.message = None;
@@ -342,7 +345,7 @@ impl App {
                         (m.fracturing, "Fracturing"),
                         (m.catalysts, "catalysts"),
                         (m.rune, "rune"),
-                        (!m.lock.is_never(), "Hinekora's Lock"),
+                        (m.lock, "Hinekora's Lock"),
                     ]
                     .iter()
                     .filter(|x| x.0)
@@ -471,7 +474,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| match (self.tab, &mut self.open) {
             (Tab::Overview, Some(o)) => {
                 let starts = o.craft.as_ref().map_or(&[][..], |c| &c.starts);
-                overview::ui(ui, &o.solution.header, starts)
+                overview::ui(ui, &o.solution.header, starts, &mut o.finish, &data)
             }
             (Tab::Craft, Some(o)) => match &mut o.craft {
                 Ok(c) => c.ui(ui),

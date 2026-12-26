@@ -3,7 +3,7 @@
 //! See `02_framework.md` §5. For a fixed policy the expected remaining cost V solves the linear
 //! system (I - Q) V = c (first-step analysis). The optimal policy is found by policy iteration.
 
-use crate::lock::{Foresight, LockRule, Seen, cheapest};
+use crate::lock::{Foresight, LockRule, Use};
 use crate::model::{Action, Dist, Model, State};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -101,8 +101,6 @@ pub struct Mdp {
 pub struct LockChoice {
     /// Position in `choices[state]`.
     choice: usize,
-    /// The actions whose results are compared, as an index into `Foresight::setups`.
-    pub setup: usize,
     /// Average number of uses of each action until a result is accepted, with the Lock itself.
     pub uses: Vec<(usize, f64)>,
     /// Chance that one Lock leads back to the same state.
@@ -110,17 +108,6 @@ pub struct LockChoice {
     /// Average cost of a Lock that does, and of one that doesn't.
     cost_repeat: f64,
     cost_final: f64,
-}
-
-/// The best way to use one Lock in a state, given the remaining costs.
-struct Preview {
-    setup: usize,
-    /// Accepted results: `Seen::id` is the position in `next_state`, `slot` the one in `setup`.
-    accepted: Vec<Seen>,
-    /// Chance that the foresight gets cleared.
-    clear: f64,
-    /// Expected remaining cost, without the price of the Lock.
-    cost: f64,
 }
 
 /// Transition matrix of one policy without the start state, inactive states and self-loops,
@@ -722,7 +709,7 @@ impl Mdp {
         Err("policy iteration did not converge in 200 iterations".into())
     }
 
-    /// Like `optimize`, with Hinekora's Lock in the states where `usable` says so.
+    /// Like `optimize`, with Hinekora's Lock.
     ///
     /// Policy iteration around `optimize`: the best use of a Lock under the current costs becomes an
     /// ordinary choice, which can only lower them. Done when no Lock helps any further.
@@ -730,18 +717,18 @@ impl Mdp {
         &mut self,
         init: Policy,
         rule: &LockRule,
-        usable: impl Fn(&State) -> bool + Sync,
+        model: &Model,
     ) -> Result<(Policy, Vec<f64>, usize), String> {
         let (mut pol, mut v, mut iterations) = self.optimize(init)?;
         for _ in 0..200 {
             self.control.check()?;
-            let better: Vec<(usize, Preview)> = (0..self.states.len())
+            let better: Vec<(usize, Use)> = (0..self.states.len())
                 .into_par_iter()
                 .with_min_len(256)
-                .filter(|&s| !self.terminal[s] && usable(&self.states[s]))
+                .filter(|&s| !self.terminal[s] && model.can_lock(&self.states[s]))
                 .filter_map(|s| {
                     let goal = v[s] * (1.0 - 1e-6) - rule.price;
-                    let p = self.preview(s, &v, &rule.foresight, goal)?;
+                    let p = self.preview(model, s, &v, &rule.foresight, goal)?;
                     Some((s, p))
                 })
                 .collect();
@@ -760,56 +747,42 @@ impl Mdp {
     }
 
     /// The best use of the foresight in a state, or `None` if it costs `goal` or more.
-    fn preview(&self, s: usize, v: &[f64], f: &Foresight, goal: f64) -> Option<Preview> {
-        let after = |c: &Choice, k: usize| c.cost + v[self.next_state[k] as usize];
-        // Quick test: is even the best result of any currency too expensive?
-        let limit = f.clear_cost + v[s];
-        let seen = f.setups.iter().flatten();
+    fn preview(&self, model: &Model, s: usize, v: &[f64], f: &Foresight, goal: f64) -> Option<Use> {
         let mut used: Vec<Option<&Choice>> = vec![None; self.action_names.len()];
         self.choices[s]
             .iter()
             .for_each(|c| used[c.action] = Some(c));
-        if !seen
-            .filter_map(|&a| used[a])
-            .any(|c| (c.start..c.end).any(|k| after(c, k) < goal))
+        let after = |k: usize| v[self.next_state[k] as usize];
+        // Quick test: is even the best result of any currency too expensive?
+        if !f
+            .actions()
+            .filter_map(|a| used[a])
+            .any(|c| (c.start..c.end).any(|k| c.cost + after(k) < goal))
         {
             return None;
         }
-        let mut best: Option<Preview> = None;
-        for (setup, actions) in f.setups.iter().enumerate() {
-            let mut list = Vec::new();
-            for (slot, c) in actions
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &a)| Some((i, used[a]?)))
-            {
-                // Stored as f32, so the sum is not exactly 1.
-                let r = c.start..c.end;
-                let total: f64 = self.next_prob[r.clone()].iter().map(|&p| p as f64).sum();
-                list.extend(r.map(|k| Seen {
-                    cost: after(c, k),
-                    chance: self.next_prob[k] as f64 / total,
-                    slot,
-                    id: k,
-                }));
-            }
-            let clear = cheapest(&mut list, actions.len(), limit);
-            let cost = list.iter().map(|x| x.chance * x.cost).sum::<f64>() + clear * limit;
-            if cost < best.as_ref().map_or(goal, |b| b.cost) {
-                best = Some(Preview {
-                    setup,
-                    accepted: list,
-                    clear,
-                    cost,
-                });
-            }
-        }
-        best
+        let outcomes = |a: usize| {
+            let r = used[a]?.start..used[a]?.end;
+            // Stored as f32, so the sum is not exactly 1.
+            let total: f64 = self.next_prob[r.clone()].iter().map(|&p| p as f64).sum();
+            Some(
+                r.map(|k| (after(k), self.next_prob[k] as f64 / total, k))
+                    .collect(),
+            )
+        };
+        let state = |k: usize| &self.states[self.next_state[k] as usize];
+        f.best_use(
+            model,
+            &self.states[s],
+            outcomes,
+            state,
+            f.clear_cost + v[s],
+            goal,
+        )
     }
 
     /// Store the use of a Lock as a choice of the state. Returns its position.
-    fn install_lock(&mut self, s: usize, p: Preview, rule: &LockRule) -> Option<usize> {
-        let actions = &rule.foresight.setups[p.setup];
+    fn install_lock(&mut self, s: usize, p: Use, rule: &LockRule) -> Option<usize> {
         let price = |a: usize| {
             let c = self.choices[s].iter().find(|c| c.action == a);
             c.expect("the action was possible").cost
@@ -820,9 +793,9 @@ impl Mdp {
         let (mut repeat, mut spent_repeat, mut spent) =
             (p.clear, p.clear * rule.foresight.clear_cost, 0.0);
         let mut accepted = p.accepted;
-        accepted.sort_unstable_by_key(|x| (x.slot, x.id));
-        for group in accepted.chunk_by(|a, b| a.slot == b.slot) {
-            let a = actions[group[0].slot];
+        accepted.sort_unstable_by_key(|x| (x.action, x.id));
+        for group in accepted.chunk_by(|a, b| a.action == b.action) {
+            let a = group[0].action;
             let cost = price(a);
             uses.push((a, group.iter().map(|x| x.chance).sum()));
             for x in group {
@@ -890,7 +863,6 @@ impl Mdp {
             s,
             LockChoice {
                 choice,
-                setup: p.setup,
                 uses,
                 repeat,
                 cost_repeat,
@@ -908,20 +880,21 @@ impl Mdp {
     /// The highest price at which a Lock helps in any state that an optimal policy without Locks
     /// visits, and that state. Exact: at a higher price the policy stays optimal there, at a lower
     /// one the Lock improves it.
+    /// Also returns the action that saves the most there.
     pub fn lock_limit(
         &self,
         pol: &Policy,
         v: &[f64],
         f: &Foresight,
-        usable: impl Fn(&State) -> bool + Sync,
+        model: &Model,
     ) -> Option<(f64, usize, usize)> {
         let seen = self.reachable(pol);
         (0..self.states.len())
             .into_par_iter()
-            .filter(|&s| seen[s] && !self.terminal[s] && usable(&self.states[s]))
+            .filter(|&s| seen[s] && !self.terminal[s] && model.can_lock(&self.states[s]))
             .filter_map(|s| {
-                let p = self.preview(s, v, f, v[s])?;
-                Some((v[s] - p.cost, s, p.setup))
+                let p = self.preview(model, s, v, f, v[s])?;
+                Some((v[s] - p.cost, s, p.main))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
     }

@@ -5,7 +5,6 @@ use crate::style::{self, money, muted, number};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::side_name;
 use poe_calc::data::{Group, Side, Source};
-use poe_calc::lock::LockUse;
 use poe_calc::model::{NORMAL_AFFIXES, Op};
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
@@ -53,7 +52,7 @@ fn examples() -> Vec<(&'static str, Problem)> {
         fracturing: false,
         rune: false,
         catalysts: true,
-        lock: LockUse::Never,
+        lock: false,
     };
     let make = |class: &str, lines: Vec<(usize, Vec<Wanted>)>| Problem {
         class: class.into(),
@@ -460,13 +459,7 @@ impl TargetScreen {
                 ui.checkbox(&mut m.catalysts, "Catalysts").on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
             }
             ui.checkbox(&mut m.rune, "Astrid's Creativity").on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
-        });
-        ui.horizontal_wrapped(|ui| {
-            let lock = &mut self.problem.methods.lock;
-            ui.label("Hinekora's Lock:");
-            ui.selectable_value(lock, LockUse::Never, "No").on_hover_text("The Overview still shows up to which price it would help.");
-            ui.selectable_value(lock, LockUse::OneCurrency, "One currency each").on_hover_text("Every Lock is for one chosen currency. This is certain: looking at the others too can only help.");
-            ui.selectable_value(lock, LockUse::AllCurrencies, "Compare all").on_hover_text("Assumes that every currency and every set of omens shows an independent result. Optimistic: nobody has documented this.");
+            ui.checkbox(&mut m.lock, "Hinekora's Lock").on_hover_text("Rarely worth its price. The Overview shows up to which price it would help, even if it is not allowed here.");
         });
         if self.problem.methods.essences {
             let text = if self.essences.is_empty() {
