@@ -5,7 +5,8 @@
 //! (the other sections, in an extra `section` column) if there are such files, and otherwise from
 //! `coe.json`, the export of Craft of Exile (`coe.rs`). All base items come from `coe.json`.
 //! `desecrated_lich.tsv` and `extra_mods.tsv` fill gaps of that export. `bloodforged_mods.tsv` has the
-//! modifiers from Bloodmarks of all classes. `catalysts.tsv` has the
+//! modifiers from Bloodmarks of all classes, `rune_mods.tsv` those that runes like Thrud's Might add.
+//! `mod_equivalents.tsv` says what fluxes and the runes of Aldur make of a modifier. `catalysts.tsv` has the
 //! modifier tag that each jewellery catalyst enhances. Columns of modifiers are found by name.
 
 use super::coe::Export;
@@ -22,13 +23,16 @@ const EXPORT: &str = "coe.json";
 const LICHES: &str = "desecrated_lich.tsv";
 const EXTRA: &str = "extra_mods.tsv";
 const BLOODFORGED: &str = "bloodforged_mods.tsv";
-const SECTIONS: [&str; 6] = [
+const RUNES: &str = "rune_mods.tsv";
+const EQUIVALENTS: &str = "mod_equivalents.tsv";
+const SECTIONS: [&str; 7] = [
     "normal",
     "desecrated",
     "essence",
     "perfect_essence",
     "corrupted",
     "bloodforged",
+    "rune",
 ];
 
 pub struct Report {
@@ -79,7 +83,8 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
         None
     };
     let extra = read_optional(EXTRA)?;
-    let bloodforged = read_optional(BLOODFORGED)?;
+    let later = [BLOODFORGED, RUNES].map(|file| Ok((file, read_optional(file)?)));
+    let later: Vec<(&str, String)> = later.into_iter().collect::<Result<_, String>>()?;
 
     let tmp = db.with_extension("sqlite.tmp");
     if tmp.exists() {
@@ -136,11 +141,13 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
                 texts.push((more, format!("{EXTRA} ({})", class.label)));
             }
         }
-        // Not part of the fingerprint: only solutions with a bloodforged target depend on them, and
+        // Not part of the fingerprint: only solutions with such a target depend on them, and
         // `Problem::key` lists them there.
-        let blood = extra_mods(&bloodforged, class.name)?;
-        if !blood.is_empty() {
-            texts.push((blood, format!("{BLOODFORGED} ({})", class.label)));
+        for (file, text) in &later {
+            let rows = extra_mods(text, class.name)?;
+            if !rows.is_empty() {
+                texts.push((rows, format!("{file} ({})", class.label)));
+            }
         }
         for (text, file) in &texts {
             import(&tx, class.name, file, text, &mut report).map_err(|e| format!("{file}: {e}"))?;
@@ -155,6 +162,7 @@ pub fn build(source: &Path, db: &Path) -> Result<Report, Box<dyn Error>> {
         }
     }
     catalysts(&tx, &read(CATALYSTS)?).map_err(|e| format!("{CATALYSTS}: {e}"))?;
+    equivalents(&tx, &read_optional(EQUIVALENTS)?).map_err(|e| format!("{EQUIVALENTS}: {e}"))?;
     tx.commit()?;
     conn.close().map_err(|(_, e)| e)?;
     std::fs::rename(&tmp, db).map_err(|e| {
@@ -191,7 +199,7 @@ fn without_replaced(text: &str, extra: &str) -> String {
         .collect()
 }
 
-/// The rows of one class in `extra_mods.tsv` or `bloodforged_mods.tsv`, without the class column and with a header. Empty if
+/// The rows of one class in a table of all classes like `extra_mods.tsv`, without the class column and with a header. Empty if
 /// there are none.
 fn extra_mods(text: &str, class: &str) -> Result<String, String> {
     let lines = text.lines().filter(|l| !l.starts_with('#'));
@@ -316,6 +324,20 @@ pub fn catalysts(tx: &Transaction, text: &str) -> Result<(), Box<dyn Error>> {
         if added == 0 {
             return Err(format!("no modifier has the tag '{tag}' of {name}").into());
         }
+    }
+    Ok(())
+}
+
+/// `fire  cold  lightning  chaos`
+pub fn equivalents(tx: &Transaction, text: &str) -> Result<(), Box<dyn Error>> {
+    for line in table_lines(text) {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let cells =
+            <[&str; 4]>::try_from(cells).map_err(|_| format!("expected 4 columns in '{line}'"))?;
+        tx.execute(
+            "INSERT INTO equivalent (fire, cold, lightning, chaos) VALUES (?1, ?2, ?3, ?4)",
+            cells,
+        )?;
     }
     Ok(())
 }

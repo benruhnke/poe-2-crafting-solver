@@ -8,8 +8,8 @@ use poe_calc::data::{Group, Side, Source};
 use poe_calc::model::{NORMAL_AFFIXES, Op};
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
-    Detail, GameData, ItemClass, Line, Methods, NORMAL_QUALITY, Problem, Wanted, group_label,
-    is_mixed_family, takes_catalysts,
+    Detail, FLUXES, GameData, ItemClass, Line, Methods, NORMAL_QUALITY, Problem, SUFFIX_RUNE_ITEM,
+    Wanted, group_label, is_mixed_family, sockets, takes_catalysts,
 };
 use poe_calc::solution::Cache;
 use poe_calc::solve::Progress;
@@ -52,6 +52,9 @@ fn examples() -> Vec<(&'static str, Problem)> {
         fracturing: false,
         rune: false,
         catalysts: true,
+        fluxes: true,
+        aldur: false,
+        extra_suffix: false,
     };
     let make = |class: &str, lines: Vec<(usize, Vec<Wanted>)>| Problem {
         class: class.into(),
@@ -218,7 +221,7 @@ impl TargetScreen {
                         style::card(ui, |ui| self.lines(ui, class, side));
                     }
                 });
-                style::card(ui, |ui| self.methods(ui));
+                style::card(ui, |ui| self.methods(ui, data));
                 style::card(ui, |ui| request = self.start(ui, data, running));
                 style::card(ui, |ui| {
                     if prices(ui, market) {
@@ -336,7 +339,12 @@ impl TargetScreen {
             .iter()
             .flat_map(|l| l.mods.iter().map(|w| w.family.clone()))
             .collect();
-        let room = self.problem.max_affixes(class).unwrap_or(NORMAL_AFFIXES)[side as usize];
+        let mut room = self.problem.max_affixes(class).unwrap_or(NORMAL_AFFIXES)[side as usize];
+        // Serle's Triumph.
+        let fourth = side == Side::Suffix && sockets(&class.category, &class.id) > 0;
+        room += usize::from(fourth);
+        let most_per_line = self.problem.most_per_line(class);
+        let aldur = self.problem.aldur_rune(class);
         let needed: usize = self
             .problem
             .lines
@@ -353,7 +361,13 @@ impl TargetScreen {
                     "Suffixes"
                 },
             );
-            muted(ui, format!("{needed} of {room} slots needed"));
+            let normal = room - usize::from(fourth);
+            let more = if fourth {
+                ", or one more with Serle's Triumph"
+            } else {
+                ""
+            };
+            muted(ui, format!("{needed} of {normal} slots needed{more}"));
         });
         let ilvl = self.problem.ilvl;
         let new_mod = |used: &[String]| -> Option<Wanted> {
@@ -377,16 +391,20 @@ impl TargetScreen {
         {
             ui.push_id(li, |ui| {
                 ui.separator();
-                if line.mods.len() > 1 {
+                let most = most_per_line.get(li).copied().unwrap_or(1);
+                if line.mods.len() > 1 || most > 1 {
                     ui.horizontal(|ui| {
                         ui.label("At least");
-                        let most = line.mods.len().min(room).max(1);
+                        let most = most.max(line.mods.len()).min(room).max(1);
                         ui.add(
                             egui::DragValue::new(&mut line.count)
                                 .range(1..=most)
                                 .speed(0.05),
                         );
                         ui.label("of these:");
+                        if let Some(rune) = aldur.filter(|_| most > line.mods.len()) {
+                            muted(ui, format!("{rune} can make several of a kind")).on_hover_text("It transforms the mods of the other elements, as the last step. Tiers count as if they were of the wanted element.");
+                        }
                     });
                 }
                 let mut drop = None;
@@ -441,13 +459,17 @@ impl TargetScreen {
         }
     }
 
-    fn methods(&mut self, ui: &mut Ui) {
+    fn methods(&mut self, ui: &mut Ui, data: &GameData) {
         style::title(ui, "Allowed methods");
         muted(
             ui,
             "Orbs, Exaltation, Annulment and Erasure omens are always allowed, and Bloodvials for a bloodforged mod.",
         );
         let jewellery = takes_catalysts(&self.problem.class);
+        let class = data.class(&self.problem.class).ok();
+        let resistances = class.is_some_and(|c| c.pool.group_index(FLUXES[0].1).is_ok());
+        let weapon = class.is_some_and(|c| c.category.ends_with("Weapons"));
+        let sockets = class.map_or(0, |c| sockets(&c.category, &c.id));
         let m = &mut self.problem.methods;
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut m.forgemarks, "Forgemarks").on_hover_text("Mark mods and reforge. Slower to solve. Crimson Iron, Scarlet Hide and Vermilion Gold only work up to item level 64, so better bases need the Greater or Perfect material.");
@@ -456,6 +478,15 @@ impl TargetScreen {
             ui.checkbox(&mut m.fracturing, "Fracturing Orb").on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
             if jewellery {
                 ui.checkbox(&mut m.catalysts, "Catalysts").on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
+            }
+            if resistances {
+                ui.checkbox(&mut m.fluxes, "Fluxes").on_hover_text("Turn a random elemental resistance into a wanted one, or into chaos resistance. Slower to solve.");
+            }
+            if weapon {
+                ui.checkbox(&mut m.aldur, "Runes of Aldur").on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
+            }
+            if sockets > 0 {
+                ui.checkbox(&mut m.extra_suffix, SUFFIX_RUNE_ITEM).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
             }
             ui.checkbox(&mut m.rune, "Astrid's Creativity").on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
         });
@@ -714,7 +745,7 @@ fn best_tier(class: &ItemClass, gi: usize, g: &Group, ilvl: u32) -> Wanted {
     }
 }
 
-fn source_text(s: Source) -> String {
+fn source_text(class: &ItemClass, s: Source) -> String {
     match s {
         Source::Normal => "Base Item".into(),
         Source::Desecration(lich) => {
@@ -722,6 +753,8 @@ fn source_text(s: Source) -> String {
         }
         Source::Essence => "Essence".into(),
         Source::Bloodforged => "Bloodforged".into(),
+        Source::Rune(r) => class.pool_runes[r].clone(),
+        Source::Transformed => "Betrayal of Aldur".into(),
     }
 }
 
@@ -768,6 +801,8 @@ fn mod_picker(
                 Source::Essence => 1,
                 Source::Desecration(lich) => 2 + lich,
                 Source::Bloodforged => 5,
+                Source::Rune(r) => 6 + r,
+                Source::Transformed => usize::MAX,
             });
             let mut section = None;
             for (gi, g) in groups {
@@ -776,7 +811,7 @@ fn mod_picker(
                 }
                 if section != Some(g.source) {
                     section = Some(g.source);
-                    heading(ui, &source_text(g.source));
+                    heading(ui, &source_text(class, g.source));
                 }
                 let r = ui.selectable_label(g.name == w.family, group_label(g));
                 let r = match (class.only_essence(gi), vial_names(class, gi)) {
@@ -816,12 +851,12 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
         .rev()
         .find(|(i, _)| g.tiers[*i].level >= w.min_level)
         .copied();
-    if g.source != Source::Normal {
+    if g.source != Source::Normal && g.tiers.len() == 1 {
         ui.horizontal(|ui| {
             let from = match (class.only_essence(gi), vial_names(class, gi)) {
                 (Some(e), _) => e.currency.clone(),
                 (_, vials) if !vials.is_empty() => vials,
-                _ => source_text(g.source),
+                _ => source_text(class, g.source),
             };
             muted(ui, from).on_hover_text(&g.tiers[0].stat);
             ui.label(

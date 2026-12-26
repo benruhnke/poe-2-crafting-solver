@@ -112,6 +112,25 @@ pub struct State {
     /// classes..]: number of fractured mods of that kind (0/1 for targets). Empty if the item has
     /// at most one, which is in `frac`, whether it came from a Fracturing Orb or a reforge.
     pub locked: Counts,
+    /// What the player socketed: `POOL_RUNE`, `SUFFIX_RUNE`, `ALDUR_RUNE`.
+    pub runes: u8,
+}
+
+/// `State::runes`: a rune that adds modifiers to the item's pool, like Thrud's Might.
+pub const POOL_RUNE: u8 = 1;
+/// `State::runes`: Serle's Triumph, one more suffix.
+pub const SUFFIX_RUNE: u8 = 2;
+/// `State::runes`: one of the four runes of Aldur, which transform elemental mods. Always the last
+/// step, so the item is finished.
+pub const ALDUR_RUNE: u8 = 4;
+
+/// How a flux transforms the mods of one group into those of another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conversion {
+    pub from: usize,
+    pub to: usize,
+    /// For each tier of `from`, the index of the equivalent tier of `to`.
+    pub tiers: Vec<usize>,
 }
 
 /// Forgemarks placed on one side of an item: how many, and their minimum modifier level
@@ -257,6 +276,21 @@ pub enum Op {
     /// offered once it is needed, because buying it later is never worse. Exact as long as the item
     /// can't get three different crafted mods.
     CraftedRune,
+    /// Socket a rune that lets the item roll the mods of `Source::Rune`.
+    PoolRune,
+    /// Socket Serle's Triumph: room for one more suffix. Needs `Model::with_suffix_rune`.
+    SuffixRune,
+    /// Rare: socket a rune of Aldur, which transforms the mods of the other elements. Only offered
+    /// if that finishes the item. Needs `Model::with_aldur_rune`.
+    AldurRune,
+    /// Magic or Rare: transform one random resistance into another one, at an equivalent tier. All
+    /// conversions have the same `to`. Refused if the item has that resistance already. Fractured
+    /// mods don't change. Not offered for items with a mod of `not_with`: other targets that
+    /// the flux could transform instead. Needs `Model::with_fluxes`.
+    Flux {
+        conversions: Vec<Conversion>,
+        not_with: Vec<usize>,
+    },
     /// Abandon the item and start again from a fresh base.
     Restart,
 }
@@ -345,6 +379,17 @@ pub struct Model {
     explore_picks: bool,
     /// Expected remaining cost per state, used to pick the best reveal option.
     pick_values: Option<PickValues>,
+    /// Per target: level bucket of each tier, if fluxes make more than "good" and "bad" matter.
+    tier_buckets: Vec<Option<Vec<u8>>>,
+    /// Targets that no requirement asks for: a flux can turn them into a wanted one.
+    helpers: Vec<usize>,
+    /// Groups that need the rune of `Op::PoolRune`; empty if none is wanted.
+    rune_groups: Vec<usize>,
+    suffix_rune: bool,
+    /// Members of requirements that only count once a rune of Aldur has transformed them.
+    before_aldur: Vec<usize>,
+    /// Targets that this rune would transform into something else.
+    lost_to_aldur: Vec<usize>,
     slot_of_group: Vec<Slot>,
     /// `compute_free_weight` for the level filters in use: [class][filter][number present].
     free_weights: Vec<Vec<[f64; 6]>>,
@@ -405,8 +450,20 @@ impl Model {
             .iter()
             .any(|t| pool.groups[t.group].source == Source::Bloodforged);
         let bloodforged = |g: usize| bloodmarks && pool.groups[g].source == Source::Bloodforged;
-        let can_exist =
-            |g: usize| pool.groups[g].source == Source::Normal || is_target(g) || bloodforged(g);
+        // The same for the mods of the rune in use, which join the pool together.
+        let rune = targets
+            .iter()
+            .find_map(|t| match pool.groups[t.group].source {
+                Source::Rune(r) => Some(r),
+                _ => None,
+            });
+        let from_rune = |g: usize| rune.is_some_and(|r| pool.groups[g].source == Source::Rune(r));
+        let can_exist = |g: usize| {
+            pool.groups[g].source == Source::Normal
+                || is_target(g)
+                || bloodforged(g)
+                || from_rune(g)
+        };
         let conflicts: Vec<(usize, Vec<usize>)> = (0..pool.groups.len())
             .map(|a| {
                 let clash = |b: usize| {
@@ -414,7 +471,9 @@ impl Model {
                         && (special_target(a)
                             || special_target(b)
                             || bloodforged(a)
-                            || bloodforged(b))
+                            || bloodforged(b)
+                            || from_rune(a)
+                            || from_rune(b))
                         // An item has at most one of them.
                         && !(bloodforged(a) && bloodforged(b))
                         && can_exist(a)
@@ -425,6 +484,17 @@ impl Model {
             })
             .filter(|x: &(usize, Vec<usize>)| !x.1.is_empty())
             .collect();
+        let family_id = |gi: usize| {
+            let same = |g: &Group| g.families == pool.groups[gi].families;
+            pool.groups.iter().position(same).unwrap() as u64
+        };
+        // Rune mods that are the only ones of their family.
+        let alone = |gi: usize| {
+            let clash = |b: usize| {
+                b != gi && can_exist(b) && pool.groups[b].shares_family(&pool.groups[gi].families)
+            };
+            !(0..pool.groups.len()).any(clash)
+        };
         for (gi, g) in pool.groups.iter().enumerate() {
             if let Some(ti) = targets.iter().position(|t| t.group == gi) {
                 slot_of_group.push(Slot::Target(ti));
@@ -440,8 +510,7 @@ impl Model {
                 .filter(|t| t.level <= ilvl)
                 .map(|t| (t.level, t.weight.to_bits(), enhanced(t)))
                 .collect();
-            let used =
-                g.source == Source::Normal || essence_groups.contains(&gi) || bloodforged(gi);
+            let used = can_exist(gi) || essence_groups.contains(&gi);
             if sig.is_empty() || !used {
                 // Cannot roll at this item level, or an unwanted special mod; never appears.
                 slot_of_group.push(Slot::Class(usize::MAX));
@@ -456,7 +525,17 @@ impl Model {
                 Side::Suffix => options.lump_suffix_junk,
                 Side::Prefix => options.lump_prefix_junk,
             };
-            let key = if essence_groups.contains(&gi) || conflicts.iter().any(|c| c.0 == gi) {
+            let key = if from_rune(gi) && alone(gi) {
+                // Together, but apart from the normal groups, because they need the rune.
+                let mut key = vec![(u32::MAX, 0, vec![])];
+                if !lump {
+                    key.extend(sig);
+                }
+                Some((g.side, key))
+            } else if from_rune(gi) && !essence_groups.contains(&gi) {
+                // One class per family: at most one of its mods is on the item.
+                Some((g.side, vec![(u32::MAX, 1 + family_id(gi), vec![])]))
+            } else if essence_groups.contains(&gi) || conflicts.iter().any(|c| c.0 == gi) {
                 None
             } else if bloodforged(gi) {
                 // All in one class: they only take a slot.
@@ -486,6 +565,7 @@ impl Model {
                 count: 1,
             })
             .collect();
+        let rune_groups = (0..pool.groups.len()).filter(|&g| from_rune(g)).collect();
         let mut m = Model {
             pool,
             ilvl,
@@ -500,6 +580,12 @@ impl Model {
             dead_state: None,
             explore_picks: false,
             pick_values: None,
+            tier_buckets: Vec::new(),
+            helpers: Vec::new(),
+            rune_groups,
+            suffix_rune: false,
+            before_aldur: Vec::new(),
+            lost_to_aldur: Vec::new(),
             slot_of_group,
             free_weights: Vec::new(),
         };
@@ -572,11 +658,98 @@ impl Model {
                 }
             }
         }
-        if seen.contains(&false) {
+        if (0..seen.len()).any(|i| !seen[i] && !self.is_flux_source(i)) {
             return Err("every target must be in a requirement".into());
         }
+        self.helpers = (0..seen.len()).filter(|&i| !seen[i]).collect();
         self.requirements = reqs;
         Ok(self)
+    }
+
+    /// Prepare for these `Op::Flux`. Their groups have to be targets; those that only serve as a
+    /// source may be left out of the requirements, with the lowest useful level as `min_level`.
+    /// Call this right before `with_requirements`.
+    pub fn with_fluxes(mut self, conversions: &[Conversion]) -> Result<Self, String> {
+        if !self.options.level_cuts.is_empty() {
+            return Err("fluxes don't work together with level cuts".into());
+        }
+        let target = |g: usize| {
+            self.target_of_group(g)
+                .ok_or_else(|| format!("{} is not a target", self.pool.groups[g].name))
+        };
+        // Split the tiers of each target until those in one set are equally good and stay so
+        // after every conversion.
+        let mut sets: Vec<Vec<usize>> = (self.targets.iter())
+            .map(|t| {
+                let tiers = self.pool.groups[t.group].tiers.iter();
+                tiers.map(|x| usize::from(x.level >= t.min_level)).collect()
+            })
+            .collect();
+        let steps: Vec<(usize, usize, &[usize])> = (conversions.iter())
+            .map(|c| Ok((target(c.from)?, target(c.to)?, &c.tiers[..])))
+            .collect::<Result<_, String>>()?;
+        loop {
+            let mut next = sets.clone();
+            for i in 0..sets.len() {
+                let after = |t: usize| {
+                    let to = steps.iter().filter(|s| s.0 == i);
+                    let to = to.map(|s| sets[s.1][s.2[t]]).collect::<Vec<_>>();
+                    (sets[i][t], to)
+                };
+                let mut keys: Vec<_> = (0..sets[i].len()).map(after).collect();
+                let all = keys.clone();
+                keys.sort();
+                keys.dedup();
+                next[i] = (all.iter())
+                    .map(|k| keys.iter().position(|x| x == k).unwrap())
+                    .collect();
+            }
+            // A split only ever adds sets.
+            let count = |s: &[Vec<usize>]| -> usize {
+                s.iter().map(|x| x.iter().max().map_or(0, |m| m + 1)).sum()
+            };
+            let done = count(&next) == count(&sets);
+            sets = next;
+            if done {
+                break;
+            }
+        }
+        // Number the sets of good tiers and those of bad ones on their own.
+        let buckets = (0..self.targets.len()).map(|i| {
+            let t = &self.targets[i];
+            let tiers = &self.pool.groups[t.group].tiers;
+            let good = |k: usize| tiers[k].level >= t.min_level;
+            let bucket = |k: usize| {
+                let same = (0..tiers.len()).filter(|&x| good(x) == good(k));
+                let mut before: Vec<usize> = same.map(|x| sets[i][x]).collect();
+                before.retain(|&x| x < sets[i][k]);
+                before.sort_unstable();
+                before.dedup();
+                before.len() as u8
+            };
+            let used = steps.iter().any(|s| s.0 == i);
+            used.then(|| (0..tiers.len()).map(bucket).collect())
+        });
+        self.tier_buckets = buckets.collect();
+        Ok(self)
+    }
+
+    fn is_flux_source(&self, i: usize) -> bool {
+        matches!(self.tier_buckets.get(i), Some(Some(_)))
+    }
+
+    /// Offer `Op::SuffixRune`.
+    pub fn with_suffix_rune(mut self) -> Self {
+        self.suffix_rune = true;
+        self
+    }
+
+    /// Offer `Op::AldurRune`. `before`: members of requirements that only count after the rune has
+    /// transformed them. `lost`: targets that it would transform into something else.
+    pub fn with_aldur_rune(mut self, before: Vec<usize>, lost: Vec<usize>) -> Self {
+        self.before_aldur = before;
+        self.lost_to_aldur = lost;
+        self
     }
 
     /// Merge states that differ only by swapping these targets. They must have the same tiers
@@ -609,7 +782,12 @@ impl Model {
                 .requirements
                 .iter()
                 .position(|r| r.members.contains(&i));
-            (self.target_side(i), tiers, w, good, req)
+            let rune = (
+                self.before_aldur.contains(&i),
+                self.lost_to_aldur.contains(&i),
+            );
+            let buckets = self.tier_buckets.get(i).cloned().flatten();
+            (self.target_side(i), tiers, w, good, req, rune, buckets)
         };
         if set.windows(2).any(|w| sig(w[0]) != sig(w[1])) {
             return Err("targets are not interchangeable".into());
@@ -668,7 +846,10 @@ impl Model {
                 Source::Bloodforged => {
                     self.target_of_group(g).is_some() || self.class_of_group(g).is_some()
                 }
-                Source::Desecration(_) => false,
+                Source::Rune(_) => {
+                    self.target_of_group(g).is_some() || self.class_of_group(g).is_some()
+                }
+                Source::Desecration(_) | Source::Transformed => false,
             };
             let hits: Vec<usize> = (0..self.pool.groups.len())
                 .filter(|&g| self.pool.groups[g].shares_family(&e.families) && exists(g))
@@ -750,17 +931,22 @@ impl Model {
                 out.push(*g);
             }
         }
+        if s.runes & POOL_RUNE == 0 {
+            out.extend_from_slice(&self.rune_groups);
+        }
         out
     }
 
-    /// Does this junk class consist of one blocked group?
+    /// Does this junk class consist of blocked groups? Groups are only blocked one by one if they
+    /// have a class of their own.
     fn class_blocked(&self, blocked: &[usize], ci: usize) -> bool {
-        matches!(self.classes[ci].groups[..], [g] if blocked.contains(&g))
+        !blocked.is_empty() && self.classes[ci].groups.iter().all(|g| blocked.contains(g))
     }
 
-    /// Does the target come from outside the normal pool?
+    /// Is the target a mod that no random draw gives?
     fn is_special(&self, i: usize) -> bool {
-        self.pool.groups[self.targets[i].group].source != Source::Normal
+        let source = self.pool.groups[self.targets[i].group].source;
+        !matches!(source, Source::Normal | Source::Rune(_))
     }
 
     fn is_bloodforged(&self, i: usize) -> bool {
@@ -962,6 +1148,7 @@ impl Model {
             hist: smallvec![0; 2 * self.n_buckets()],
             crafted: 0,
             locked: Counts::new(),
+            runes: 0,
         }
     }
 
@@ -981,23 +1168,34 @@ impl Model {
             .count()
     }
 
+    /// The bucket for `State::tgt_lvl` of a target at this level: with fluxes, tiers of one bucket
+    /// that are equally good become equally good mods.
+    pub fn target_bucket(&self, i: usize, level: u32) -> usize {
+        match self.tier_buckets.get(i) {
+            Some(Some(buckets)) => {
+                let tiers = &self.pool.groups[self.targets[i].group].tiers;
+                let tier = tiers.iter().position(|t| t.level == level);
+                buckets[tier.expect("a level of the target's tiers")] as usize
+            }
+            _ => self.bucket(level),
+        }
+    }
+
     fn hidx(&self, side: Side, b: usize) -> usize {
         (if side == Side::Prefix { 0 } else { 1 }) * self.n_buckets() + b
     }
 
     /// Filtered tier weights of a target group, split by (good tier, level bucket).
-    fn target_tiers(
-        &self,
-        group: usize,
-        f: LevelFilter,
-        min_level: u32,
-    ) -> Vec<(bool, usize, f64)> {
+    fn target_tiers(&self, i: usize, f: LevelFilter) -> Vec<(bool, usize, f64)> {
+        let TargetMod {
+            group, min_level, ..
+        } = self.targets[i];
         let mut out: Vec<(bool, usize, f64)> = Vec::new();
         for (ti, t) in self.pool.groups[group].tiers.iter().enumerate() {
             if !self.tier_allowed(group, ti, f) {
                 continue;
             }
-            let key = (t.level >= min_level, self.bucket(t.level));
+            let key = (t.level >= min_level, self.target_bucket(i, t.level));
             match out.iter_mut().find(|x| (x.0, x.1) == key) {
                 Some(x) => x.2 += self.tier_weight(t, f),
                 None => out.push((key.0, key.1, self.tier_weight(t, f))),
@@ -1196,9 +1394,21 @@ impl Model {
         }
     }
 
+    /// The same with the runes in the item's sockets.
+    pub fn capacity_with(&self, rarity: Rarity, side: Side, runes: u8) -> usize {
+        let more = rarity != Rarity::Normal && side == Side::Suffix && runes & SUFFIX_RUNE != 0;
+        self.capacity(rarity, side) + usize::from(more)
+    }
+
+    /// Affix slots on a side of a Rare item with every rune that is offered.
+    pub fn most_affixes(&self, side: Side) -> usize {
+        let more = side == Side::Suffix && self.suffix_rune;
+        self.options.max_affixes[side as usize] + usize::from(more)
+    }
+
     /// Free affix slots on a side.
     fn room(&self, s: &State, side: Side) -> usize {
-        self.capacity(s.rarity, side)
+        self.capacity_with(s.rarity, side, s.runes)
             .saturating_sub(self.count(s, side))
     }
 
@@ -1218,8 +1428,16 @@ impl Model {
         let (mut needed, mut wasted) = ([0; 2], [0; 2]);
         for r in &self.requirements {
             let side = self.target_side(r.members[0]) as usize;
-            let bad = r.members.iter().filter(|&&i| locked(i, BAD)).count();
+            // A rune of Aldur does not transform fractured mods.
+            let useless =
+                |i: usize| locked(i, BAD) || locked(i, GOOD) && self.before_aldur.contains(&i);
+            let bad = r.members.iter().filter(|&&i| useless(i)).count();
             let good = r.members.iter().filter(|&&i| locked(i, GOOD)).count();
+            let good = good
+                - r.members
+                    .iter()
+                    .filter(|&&i| useless(i) && s.tgt[i] == GOOD)
+                    .count();
             // An item with a fractured mod can't get a Bloodmark any more.
             let too_late = |i: &&usize| s.tgt[**i] == ABSENT && self.is_bloodforged(**i);
             let too_late = r.members.iter().filter(too_late).count();
@@ -1232,7 +1450,12 @@ impl Model {
         for (ci, c) in self.classes.iter().enumerate() {
             wasted[c.side as usize] += self.class_locked(s, ci) as usize;
         }
-        (0..2).any(|side| needed[side] + wasted[side] > self.options.max_affixes[side])
+        for &i in self.helpers.iter().filter(|&&i| self.target_locked(s, i)) {
+            wasted[self.target_side(i) as usize] += 1;
+        }
+        let sides = [Side::Prefix, Side::Suffix].into_iter();
+        let mut sides = sides.map(|x| (x as usize, self.most_affixes(x)));
+        sides.any(|(side, most)| needed[side] + wasted[side] > most)
     }
 
     /// Junk class of a group; `None` for targets and for groups that can't roll at this item level.
@@ -1259,7 +1482,7 @@ impl Model {
         let mut s = self.start();
         s.rarity = rarity;
         s.tgt[i] = GOOD;
-        s.tgt_lvl[i] = self.bucket(good.level) as u8;
+        s.tgt_lvl[i] = self.target_bucket(i, good.level) as u8;
         Some(s)
     }
 
@@ -1315,9 +1538,43 @@ impl Model {
     }
 
     pub fn is_success(&self, s: &State) -> bool {
-        self.requirements
-            .iter()
-            .all(|r| self.good_count(s, r) >= r.count)
+        let ready = |i: usize| s.tgt[i] == GOOD && !self.before_aldur.contains(&i);
+        s.runes & ALDUR_RUNE != 0 || self.all_met(ready)
+    }
+
+    /// Would a rune of Aldur finish the item now? It transforms every mod that is not fractured.
+    pub fn aldur_finishes(&self, s: &State) -> bool {
+        let ready = |i: usize| {
+            s.tgt[i] == GOOD
+                && if self.target_locked(s, i) {
+                    !self.before_aldur.contains(&i)
+                } else {
+                    !self.lost_to_aldur.contains(&i)
+                }
+        };
+        s.rarity == Rarity::Rare && !self.before_aldur.is_empty() && self.all_met(ready)
+    }
+
+    fn all_met(&self, ready: impl Fn(usize) -> bool) -> bool {
+        let count = |r: &Requirement| r.members.iter().filter(|&&i| ready(i)).count();
+        self.requirements.iter().all(|r| count(r) >= r.count)
+    }
+
+    /// The source of the mods that `Op::PoolRune` adds.
+    pub fn pool_rune(&self) -> Option<Source> {
+        self.rune_groups
+            .first()
+            .map(|&g| self.pool.groups[g].source)
+    }
+
+    /// Does a flux only need this target to make another one?
+    pub fn is_helper(&self, i: usize) -> bool {
+        self.helpers.contains(&i)
+    }
+
+    /// Does this wanted mod only count once a rune of Aldur has transformed it?
+    pub fn is_before_aldur(&self, i: usize) -> bool {
+        self.before_aldur.contains(&i)
     }
 
     pub fn good_count(&self, s: &State, r: &Requirement) -> usize {
@@ -1410,6 +1667,11 @@ impl Model {
     /// sum pi_i = present (successive-sampling approximation).
     fn compute_free_weight(&self, ci: usize, f: LevelFilter, present: usize) -> f64 {
         let g = &self.classes[ci].groups;
+        // Mods of a rune that share a family: only one of them fits on an item.
+        let families = |g: usize| &self.pool.groups[g].families;
+        if present > 0 && g.len() > 1 && families(g[0]) == families(g[1]) {
+            return 0.0;
+        }
         let fw: Vec<f64> = g.iter().map(|&gi| self.split_weight(gi, f, 0).0).collect();
         let bw: Vec<f64> = g
             .iter()
@@ -1478,7 +1740,7 @@ impl Model {
             {
                 continue;
             }
-            for (good, b, w) in self.target_tiers(t.group, f, t.min_level) {
+            for (good, b, w) in self.target_tiers(i, f) {
                 let mut n = s.clone();
                 n.tgt[i] = if good { GOOD } else { BAD };
                 n.tgt_lvl[i] = b as u8;
@@ -1686,9 +1948,11 @@ impl Model {
                 .iter()
                 .any(|r| r.members.contains(&i) && self.good_count(s, r) < r.count)
         };
-        // Fixed rule: needed good target (rarest first), desecration-only mod, junk, anything else.
+        // Fixed rule: needed good target (rarest first), one that a flux can use, desecration-only
+        // mod, junk, anything else.
         let rule_key = |p: Pick| match p {
             Pick::Good(i) if needed(i) => (0, good_weight(i)),
+            Pick::Good(i) if self.is_helper(i) => (1, -1.0),
             // Rather not one that blocks a needed target.
             Pick::ExclusiveFamily(k)
                 if self
@@ -1793,7 +2057,7 @@ impl Model {
                 }
                 None => outcomes
                     .iter()
-                    .map(|&o| matches!(o, Pick::Good(i) if needed(i)))
+                    .map(|&o| matches!(o, Pick::Good(i) if needed(i) || self.is_helper(i)))
                     .collect(),
             };
             let reroll: f64 = p_pick
@@ -1830,7 +2094,7 @@ impl Model {
         match pick {
             Pick::Good(i) if self.is_special(i) => {
                 n.tgt[i] = GOOD;
-                n.tgt_lvl[i] = self.bucket(EXCLUSIVE_LEVEL) as u8;
+                n.tgt_lvl[i] = self.target_bucket(i, EXCLUSIVE_LEVEL) as u8;
                 n.abyss = self.encode_abyss(Abyss::Target(i));
                 vec![(n, 1.0)]
             }
@@ -1838,9 +2102,8 @@ impl Model {
                 let good = matches!(pick, Pick::Good(_));
                 n.tgt[i] = if good { GOOD } else { BAD };
                 n.abyss = self.encode_abyss(Abyss::Target(i));
-                let t = &self.targets[i];
                 normalize(
-                    self.target_tiers(t.group, f, t.min_level)
+                    self.target_tiers(i, f)
                         .into_iter()
                         .filter(|x| x.0 == good)
                         .map(|(_, b, w)| {
@@ -1915,6 +2178,18 @@ impl Model {
                     }
                 }
                 d = merge(next);
+                left -= 1;
+            }
+        }
+        // Last, mods that a flux could still turn into a wanted one.
+        for &i in &self.helpers {
+            if left > 0 && d[0].0.tgt[i] == GOOD && self.target_side(i) == side {
+                for (x, _) in &mut d {
+                    if self.abyss(x) == Abyss::Target(i) {
+                        x.abyss = NO_ABYSS;
+                    }
+                    self.remove_target(x, i);
+                }
                 left -= 1;
             }
         }
@@ -2000,7 +2275,8 @@ impl Model {
 
     /// Apply an operation. `None` if the operation cannot be used on this state.
     pub fn apply(&self, s: &State, op: &Op) -> Option<Dist> {
-        if self.is_dead(s) && !matches!(op, Op::Restart) {
+        let finished = s.runes & ALDUR_RUNE != 0;
+        if (finished || self.is_dead(s)) && !matches!(op, Op::Restart) {
             return None;
         }
         let dist = match op {
@@ -2043,6 +2319,7 @@ impl Model {
                     r.frac = s.frac;
                     r.locked.clone_from(&s.locked);
                 }
+                r.runes = s.runes;
                 let kept = self.total_mods(&r);
                 let mut d = vec![(r, 1.0)];
                 for _ in kept..4 {
@@ -2070,7 +2347,7 @@ impl Model {
                         } else {
                             BAD
                         };
-                        r.tgt_lvl[i] = self.bucket(*level) as u8;
+                        r.tgt_lvl[i] = self.target_bucket(i, *level) as u8;
                         self.set_crafted(&mut r, 1 + i);
                     }
                     Slot::Class(ci) => {
@@ -2316,7 +2593,7 @@ impl Model {
                             } else {
                                 BAD
                             };
-                            n.tgt_lvl[i] = self.bucket(*level) as u8;
+                            n.tgt_lvl[i] = self.target_bucket(i, *level) as u8;
                             i
                         }
                         Slot::Class(ci) => {
@@ -2414,6 +2691,77 @@ impl Model {
                     d.push((rep.clone(), p_dead));
                 }
                 d
+            }
+            Op::PoolRune | Op::SuffixRune => {
+                let rune = if matches!(op, Op::PoolRune) {
+                    POOL_RUNE
+                } else {
+                    SUFFIX_RUNE
+                };
+                if s.runes & rune != 0 || rune == SUFFIX_RUNE && !self.suffix_rune {
+                    return None;
+                }
+                let mut n = s.clone();
+                n.runes |= rune;
+                vec![(n, 1.0)]
+            }
+            Op::AldurRune => {
+                if !self.aldur_finishes(s) {
+                    return None;
+                }
+                // One state stands for all items that are finished this way.
+                let mut n = self.start();
+                n.rarity = Rarity::Rare;
+                n.runes = ALDUR_RUNE;
+                vec![(n, 1.0)]
+            }
+            Op::Flux {
+                conversions,
+                not_with,
+            } => {
+                let on_item =
+                    |g: &usize| self.target_of_group(*g).is_some_and(|i| s.tgt[i] != ABSENT);
+                if not_with.iter().any(on_item) {
+                    return None;
+                }
+                let to = conversions.first().map(|c| c.to)?;
+                let j = self.target_of_group(to)?;
+                if s.rarity == Rarity::Normal
+                    || s.tgt[j] != ABSENT
+                    || self.blocked_groups(s).contains(&to)
+                {
+                    return None;
+                }
+                let mut d = Vec::new();
+                for c in conversions {
+                    let i = self.target_of_group(c.from)?;
+                    if s.tgt[i] == ABSENT || self.target_locked(s, i) {
+                        continue;
+                    }
+                    // Any tier that fits the state: they all become equally good.
+                    let level = |g: usize, t: usize| self.pool.groups[g].tiers[t].level;
+                    let good = |i: usize, level: u32| level >= self.targets[i].min_level;
+                    let fits = |t: &usize| {
+                        let level = level(c.from, *t);
+                        good(i, level) == (s.tgt[i] == GOOD)
+                            && self.target_bucket(i, level) == s.tgt_lvl[i] as usize
+                    };
+                    let tier = (0..c.tiers.len()).find(fits).expect("a tier per state");
+                    let new = level(to, c.tiers[tier]);
+                    let mut n = s.clone();
+                    let crafted = s.crafted as usize == i + 1;
+                    self.remove_target(&mut n, i);
+                    n.tgt[j] = if good(j, new) { GOOD } else { BAD };
+                    n.tgt_lvl[j] = self.target_bucket(j, new) as u8;
+                    if crafted {
+                        n.crafted = j as u8 + 1;
+                    }
+                    if self.abyss(s) == Abyss::Target(i) {
+                        n.abyss = self.encode_abyss(Abyss::Target(j));
+                    }
+                    d.push((n, 1.0));
+                }
+                normalize(d)
             }
             Op::Restart => vec![(self.start(), 1.0)],
         };
@@ -2526,6 +2874,15 @@ impl Model {
                 "crafted {}",
                 self.pool.groups[self.classes[c - 1 - self.targets.len()].groups[0]].name
             )),
+        }
+        for (rune, text) in [
+            (POOL_RUNE, "rune for more kinds of mods"),
+            (SUFFIX_RUNE, "rune for one more suffix"),
+            (ALDUR_RUNE, "transformed by a rune of Aldur"),
+        ] {
+            if s.runes & rune != 0 {
+                parts.push(text.into());
+            }
         }
         match self.fractured(s) {
             Fractured::None => {}

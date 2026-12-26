@@ -6,7 +6,8 @@
 
 use crate::data::{Group, Side, Source};
 use crate::model::{
-    Abyss, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op, Rarity, State, TWO_CRAFTED,
+    ALDUR_RUNE, Abyss, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op, POOL_RUNE, Rarity,
+    SUFFIX_RUNE, State, TWO_CRAFTED,
 };
 use crate::problem::{ItemClass, Line, Recipe, group_label, start_rare};
 use crate::solution::Solution;
@@ -93,6 +94,9 @@ pub struct Item {
     pub mods: Vec<ItemMod>,
     /// Astrid's Creativity is socketed.
     pub rune: bool,
+    /// Other runes, as in `State::runes`.
+    #[serde(default)]
+    pub runes: u8,
 }
 
 impl Item {
@@ -101,6 +105,7 @@ impl Item {
             rarity: ItemRarity::Normal,
             mods: Vec::new(),
             rune: false,
+            runes: 0,
         }
     }
 }
@@ -234,13 +239,13 @@ impl Bench {
         it.mods.iter().filter(|m| self.side(m.kind) == side).count()
     }
 
-    /// Affix slots on a side.
-    pub fn capacity(&self, rarity: ItemRarity, side: Side) -> usize {
-        self.model.capacity(rarity.into(), side)
+    /// Affix slots on a side, with these runes (see `Item::runes`).
+    pub fn capacity(&self, rarity: ItemRarity, side: Side, runes: u8) -> usize {
+        self.model.capacity_with(rarity.into(), side, runes)
     }
 
     fn room(&self, it: &Item, side: Side) -> usize {
-        self.capacity(it.rarity, side)
+        self.capacity(it.rarity, side, it.runes)
             .saturating_sub(self.count(it, side))
     }
 
@@ -259,12 +264,23 @@ impl Bench {
 
     /// Is this mod a wanted one? `Some(true)` at a good tier, `Some(false)` at a lower one.
     pub fn wanted(&self, k: Kind) -> Option<bool> {
-        let (group, tier) = match k {
-            Kind::Regular { group, tier } => (group, tier),
-            _ => (self.group(k)?, 0),
+        let target = self.model.target_of_group(self.group(k)?)?;
+        // A resistance that only a flux can use is not wanted as it is.
+        (!self.model.is_helper(target)).then(|| self.good_tier(k, target).0)
+    }
+
+    /// Is this mod of a target at a good tier, and in which level bucket is it?
+    fn good_tier(&self, k: Kind, target: usize) -> (bool, u8) {
+        let t = &self.model.targets[target];
+        let tier = match k {
+            Kind::Regular { tier, .. } => tier,
+            _ => 0,
         };
-        let t = &self.model.targets[self.model.target_of_group(group)?];
-        Some(self.model.pool.groups[group].tiers[tier].level >= t.min_level)
+        let level = self.model.pool.groups[t.group].tiers[tier].level;
+        (
+            level >= t.min_level,
+            self.model.target_bucket(target, level) as u8,
+        )
     }
 
     /// The solver's state for a concrete item.
@@ -272,6 +288,11 @@ impl Bench {
         let m = &self.model;
         let mut s = m.start();
         s.rarity = it.rarity.into();
+        s.runes = it.runes;
+        if it.runes & ALDUR_RUNE != 0 {
+            s.runes = ALDUR_RUNE;
+            return s; // finished, as in `Op::AldurRune`
+        }
         let nt = m.targets.len();
         // Code of each fractured mod: target index, or number of targets + class.
         let mut fractured = Vec::new();
@@ -279,11 +300,9 @@ impl Bench {
             |s: &mut State, x: &ItemMod, target: Option<usize>, class: Option<usize>| {
                 let code = match (target, class) {
                     (Some(i), _) => {
-                        s.tgt[i] = if self.wanted(x.kind) == Some(true) {
-                            GOOD
-                        } else {
-                            BAD
-                        };
+                        let (good, bucket) = self.good_tier(x.kind, i);
+                        s.tgt[i] = if good { GOOD } else { BAD };
+                        s.tgt_lvl[i] = bucket;
                         i
                     }
                     (None, Some(c)) => {
@@ -349,7 +368,12 @@ impl Bench {
         for x in &it.mods {
             match x.kind {
                 Kind::Mark(side) => s.abyss = m.encode_abyss(Abyss::Mark(side.into())),
-                Kind::Special(i) if self.wanted(x.kind).is_none() => {
+                Kind::Special(i)
+                    if self
+                        .group(x.kind)
+                        .and_then(|g| m.target_of_group(g))
+                        .is_none() =>
+                {
                     let e = &self.class.exclusives[i];
                     let shared = |g: &usize| m.pool.groups[*g].shares_family(&e.families);
                     // The largest one: "Strength and Dexterity" is not the same as "Strength".
@@ -391,10 +415,10 @@ impl Bench {
     }
 
     /// Interchangeable targets (fire, cold and lightning resistance) share their states: an item with
-    /// fire resistance may be stored as one with cold resistance. So an essence that adds one of them
+    /// fire resistance may be stored as one with cold resistance. So an essence or a flux that adds one of them
     /// has to be swapped for the cheapest one whose group is `free`.
     fn rename(&self, action: usize, free: impl Fn(usize) -> bool) -> usize {
-        let Some(group) = essence_group(&self.recipes[action].action.op) else {
+        let Some(group) = given_group(&self.recipes[action].action.op) else {
             return action;
         };
         let twins = self
@@ -405,12 +429,13 @@ impl Bench {
         let same_use = |a: &Op, b: &Op| match (a, b) {
             (Op::Essence { .. }, Op::Essence { .. }) => true,
             (Op::PerfectEssence { side: x, .. }, Op::PerfectEssence { side: y, .. }) => x == y,
+            (Op::Flux { .. }, Op::Flux { .. }) => true,
             _ => false,
         };
         (0..self.recipes.len())
             .filter(|&a| same_use(&self.recipes[a].action.op, &self.recipes[action].action.op))
             .filter(|&a| {
-                essence_group(&self.recipes[a].action.op).is_some_and(|g| {
+                given_group(&self.recipes[a].action.op).is_some_and(|g| {
                     free(g) && twins.iter().any(|&t| self.model.targets[t].group == g)
                 })
             })
@@ -425,7 +450,7 @@ impl Bench {
 
     /// The solver's name for an action on this item; `None` if the item already has the essence's mod.
     fn solver_action(&self, it: &Item, s: &State, action: usize) -> Option<usize> {
-        match essence_group(&self.recipes[action].action.op) {
+        match given_group(&self.recipes[action].action.op) {
             Some(g) if self.has_group(it, g) => None,
             Some(_) => Some(self.rename(action, |g| {
                 self.model.target_of_group(g).is_some_and(|i| s.tgt[i] == 0)
@@ -524,7 +549,7 @@ impl Bench {
                 let same_side = c.iter().filter(|&&k| self.side(wanted[k].2.kind) == side);
                 if !clash
                     && same_line.count() < new.3.count
-                    && same_side.count() < self.capacity(ItemRarity::Magic, side)
+                    && same_side.count() < self.capacity(ItemRarity::Magic, side, 0)
                 {
                     more.push([&c[..], &[i]].concat());
                 }
@@ -788,6 +813,9 @@ impl Bench {
             };
             parts.push(format!("Abyssal Mark as a {}", side_name(side)));
         }
+        if a.runes != b.runes || a.crafted != b.crafted && b.crafted == TWO_CRAFTED {
+            parts.push("The rune is in place".into());
+        }
         if parts.is_empty() {
             "Only unwanted mods change".into()
         } else {
@@ -835,6 +863,23 @@ impl Bench {
             Op::Restart => return Step::Done(Item::base()),
             Op::CraftedRune => {
                 cur.rune = true;
+                return Step::Done(cur);
+            }
+            Op::PoolRune | Op::SuffixRune | Op::AldurRune => {
+                cur.runes |= match op {
+                    Op::PoolRune => POOL_RUNE,
+                    Op::SuffixRune => SUFFIX_RUNE,
+                    _ => ALDUR_RUNE,
+                };
+                return Step::Done(cur);
+            }
+            Op::Flux { conversions, .. } => {
+                let changed = &mut cur.mods[ans.picked[0]];
+                if let Kind::Regular { group, tier } = &mut changed.kind {
+                    let c = conversions.iter().find(|c| c.from == *group);
+                    let c = c.expect("only these can be picked");
+                    (*group, *tier) = (c.to, c.tiers[*tier]);
+                }
                 return Step::Done(cur);
             }
             Op::Fracture => {
@@ -1137,6 +1182,13 @@ impl Bench {
             {
                 on(*side)
             }
+            Op::Flux { conversions, .. } => {
+                let source = |i: &usize| {
+                    let group = self.group(it.mods[*i].kind);
+                    conversions.iter().any(|c| Some(c.from) == group)
+                };
+                on(None).into_iter().filter(source).collect()
+            }
             Op::Fracture => on(None)
                 .into_iter()
                 .filter(|&i| {
@@ -1146,10 +1198,10 @@ impl Bench {
                 .collect(),
             _ => return None,
         };
-        let question = if matches!(op, Op::Fracture) {
-            "Which mod got fractured?"
-        } else {
-            "Which mod was removed?"
+        let question = match op {
+            Op::Fracture => "Which mod got fractured?",
+            Op::Flux { .. } => "Which resistance was transformed?",
+            _ => "Which mod was removed?",
         };
         Some((question.into(), from))
     }
@@ -1163,6 +1215,10 @@ impl Bench {
                 self.model.target_of_group(group),
                 self.model.class_of_group(group),
             ) {
+                // Last: a flux could still turn it into a wanted one.
+                (Some(i), _) if self.model.is_helper(i) && self.good_tier(m.kind, i).0 => {
+                    (4, 0.0, i, false)
+                }
                 (Some(i), _) => (0, 0.0, i, false),
                 (None, Some(c)) => (2, self.model.class_mark_weight(c), c, !m.desecrated),
                 (None, None) => (2, 0.0, 0, false),
@@ -1194,7 +1250,13 @@ impl Bench {
             if !slot.bloodmark.is_empty() {
                 break;
             }
-            if g.source == Source::Normal && fits(g.side) && !present(g) {
+            let rolls = match g.source {
+                Source::Normal => true,
+                // Of two runes with mods, only the wanted one is ever socketed.
+                Source::Rune(_) => it.runes & POOL_RUNE != 0 && m.pool_rune() == Some(g.source),
+                _ => false,
+            };
+            if rolls && fits(g.side) && !present(g) {
                 out.extend(
                     (0..g.tiers.len())
                         .filter(|&t| m.tier_allowed(group, t, slot.filter))
@@ -1245,7 +1307,8 @@ impl Bench {
     pub fn tier_text(&self, k: Kind) -> String {
         match k {
             Kind::Regular { group, tier }
-                if self.class.pool.groups[group].source == Source::Normal =>
+                if self.class.pool.groups[group].source == Source::Normal
+                    || self.class.pool.groups[group].tiers.len() > 1 =>
             {
                 format!("T{}", self.class.pool.groups[group].tiers.len() - tier)
             }
@@ -1254,9 +1317,11 @@ impl Bench {
     }
 }
 
-fn essence_group(op: &Op) -> Option<usize> {
+/// The group of the mod that an essence or a flux gives.
+fn given_group(op: &Op) -> Option<usize> {
     match op {
         Op::Essence { group, .. } | Op::PerfectEssence { group, .. } => Some(*group),
+        Op::Flux { conversions, .. } => conversions.first().map(|c| c.to),
         _ => None,
     }
 }

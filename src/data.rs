@@ -39,6 +39,11 @@ pub enum Source {
     Essence,
     /// Only from reforging a Bloodmark.
     Bloodforged,
+    /// Joins the normal pool once a rune like Thrud's Might is socketed; the index of the rune in
+    /// `ItemClass::pool_runes`. Then also at the Well of Souls and from Forgemarks [UNCERTAIN].
+    Rune(usize),
+    /// Never on an item before a rune of Aldur transforms another mod into it.
+    Transformed,
 }
 
 /// A modifier group (family): at most one tier of it can be on an item. A mod outside the normal
@@ -72,7 +77,7 @@ pub struct ModPool {
 /// One modifier as listed on PoE2DB, with its raw weight.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModRow {
-    /// normal, desecrated, essence, perfect_essence, corrupted or bloodforged.
+    /// normal, desecrated, essence, perfect_essence, corrupted, bloodforged or rune.
     pub section: String,
     /// prefix, suffix or implicit.
     pub side: String,
@@ -80,7 +85,7 @@ pub struct ModRow {
     pub family: String,
     pub level: u32,
     pub weight: f64,
-    /// For essences and bloodforged mods the currency.
+    /// For essences, bloodforged mods and those of runes the currency.
     pub name: String,
     pub stat: String,
     pub tags: Vec<String>,

@@ -38,6 +38,8 @@ pub struct Item {
     pub mods: Vec<Mod>,
     /// Astrid's Creativity is socketed: two crafted mods instead of one.
     pub rune: bool,
+    /// Bits as in the modeler: 1 = Thrud's Might or similar, 2 = Serle's Triumph.
+    pub runes: u8,
 }
 
 /// Regular groups that share a family with a desecration-only mod: two, or one twice.
@@ -57,6 +59,9 @@ pub struct Oracle {
     pub exclusive: Vec<(bool, usize, Families)>,
     /// Junk class of each group, for choosing which mods to Forgemark.
     pub classes: Vec<Vec<usize>>,
+    /// Groups among the targets that only a flux can use, and whether Serle's Triumph is offered.
+    pub helpers: Vec<usize>,
+    pub suffix_rune: bool,
 }
 
 fn plain(g: usize, t: usize) -> Mod {
@@ -117,6 +122,11 @@ impl Oracle {
             ilvl: m.ilvl,
             targets: m.targets.iter().map(|t| (t.group, t.min_level)).collect(),
             exclusive,
+            helpers: (0..m.targets.len())
+                .filter(|&i| m.is_helper(i))
+                .map(|i| m.targets[i].group)
+                .collect(),
+            suffix_rune: m.most_affixes(Side::Suffix) > m.options.max_affixes[1],
             classes: m.classes.iter().map(|c| c.groups.clone()).collect(),
         }
     }
@@ -143,8 +153,12 @@ impl Oracle {
             Rarity::Rare => rare,
         }
     }
+    fn cap_of(&self, it: &Item, prefix: bool) -> usize {
+        let rune = it.runes & 2 != 0 && !prefix && it.rarity != Rarity::Normal;
+        self.cap(it.rarity, prefix) + usize::from(rune)
+    }
     fn room(&self, it: &Item, prefix: bool) -> bool {
-        self.on_side(it, prefix) < self.cap(it.rarity, prefix)
+        self.on_side(it, prefix) < self.cap_of(it, prefix)
     }
     fn level(&self, k: Kind) -> u32 {
         match k {
@@ -187,7 +201,11 @@ impl Oracle {
         for (g, group) in self.pool.groups.iter().enumerate() {
             // One mod per family, whatever its source.
             // Only essences and Bloodmarks give the others.
-            if self.has_family(it, g) || !is(group.side, prefix) || group.source != Source::Normal {
+            if self.has_family(it, g)
+                || !is(group.side, prefix)
+                || !(group.source == Source::Normal
+                    || matches!(group.source, Source::Rune(_)) && it.runes & 1 != 0)
+            {
                 continue;
             }
             let rollable: Vec<usize> = (0..group.tiers.len())
@@ -412,9 +430,10 @@ impl Oracle {
             .filter(|m| m.fractured)
             .map(|m| m.kind)
             .collect();
-        let bad_target = locked
-            .iter()
-            .any(|&k| self.is_target(k) && !self.good_target(k));
+        let bad_target = locked.iter().any(|&k| {
+            let helper = matches!(k, Kind::Regular(g, _) if self.helpers.contains(&g));
+            self.is_target(k) && !helper && !self.good_target(k)
+        });
         // Bloodmarks only work before anything is fractured.
         let no_bloodmark = !locked.is_empty()
             && self.targets.iter().any(|t| {
@@ -427,16 +446,21 @@ impl Oracle {
         bad_target
             || no_bloodmark
             || [true, false].into_iter().any(|p| {
+                let helper = |g: usize| self.helpers.contains(&g);
                 let needed = self
                     .targets
                     .iter()
-                    .filter(|t| is(self.pool.groups[t.0].side, p))
+                    .filter(|t| is(self.pool.groups[t.0].side, p) && !helper(t.0))
                     .count();
                 let junk = locked
                     .iter()
-                    .filter(|&&k| !self.is_target(k) && self.prefix(k) == p)
+                    .filter(|&&k| {
+                        let useless = matches!(k, Kind::Regular(g, _) if helper(g));
+                        (useless || !self.is_target(k)) && self.prefix(k) == p
+                    })
                     .count();
-                junk > 0 && needed + junk > self.cap(Rarity::Rare, p)
+                let more = usize::from(self.suffix_rune && !p);
+                junk > 0 && needed + junk > self.cap(Rarity::Rare, p) + more
             })
     }
 
@@ -456,6 +480,9 @@ impl Oracle {
         };
         let rank = |k: Kind| -> (u8, f64, usize) {
             match k {
+                Kind::Regular(g, _) if self.helpers.contains(&g) && self.good_target(k) => {
+                    (3, 0.0, self.targets.iter().position(|t| t.0 == g).unwrap())
+                }
                 Kind::Regular(g, _) if self.is_target(k) => {
                     (0, 0.0, self.targets.iter().position(|t| t.0 == g).unwrap())
                 }
@@ -469,7 +496,9 @@ impl Oracle {
         };
         let unwanted: Vec<usize> = (0..it.mods.len())
             .filter(|&i| {
-                self.prefix(it.mods[i].kind) == prefix && !self.good_target(it.mods[i].kind)
+                let k = it.mods[i].kind;
+                let helper = matches!(k, Kind::Regular(g, _) if self.helpers.contains(&g));
+                self.prefix(k) == prefix && (helper || !self.good_target(k))
             })
             .collect();
         let Some(best) = unwanted
@@ -500,6 +529,7 @@ impl Oracle {
                     rarity: Rarity::Normal,
                     mods: vec![],
                     rune: false,
+                    runes: 0,
                 },
                 1.0,
             )]);
@@ -511,6 +541,7 @@ impl Oracle {
             rarity: r,
             mods: it.mods.clone(),
             rune: false,
+            runes: it.runes,
         };
         let then = |d: Dist, k: &dyn Fn(&Item) -> Dist| -> Dist {
             d.into_iter()
@@ -529,7 +560,8 @@ impl Oracle {
             Op::Transmute(_) => it.rarity == Rarity::Normal,
             Op::Augment(_) | Op::Regal(_) | Op::Essence { .. } => it.rarity == Rarity::Magic,
             Op::Alchemy => it.rarity != Rarity::Rare,
-            Op::Reforge { .. } => it.rarity != Rarity::Normal,
+            Op::Reforge { .. } | Op::Flux { .. } => it.rarity != Rarity::Normal,
+            Op::PoolRune | Op::SuffixRune => true,
             _ => it.rarity == Rarity::Rare,
         };
         if !needs {
@@ -550,6 +582,7 @@ impl Oracle {
                         rarity: Rarity::Rare,
                         mods: kept,
                         rune: false,
+                        runes: it.runes,
                     },
                     1.0,
                 )];
@@ -564,11 +597,7 @@ impl Oracle {
                     .iter()
                     .position(|t| t.level == *level)
                     .unwrap();
-                if it
-                    .mods
-                    .iter()
-                    .any(|m| matches!(m.kind, Kind::Regular(g, _) if g == *group))
-                {
+                if self.has_family(it, *group) {
                     return None;
                 }
                 vec![(
@@ -586,7 +615,7 @@ impl Oracle {
             } => {
                 let open = |p: bool| {
                     if side.is_none_or(|s| is(s, p)) {
-                        self.cap(Rarity::Rare, p) - self.on_side(it, p)
+                        self.cap_of(it, p) - self.on_side(it, p)
                     } else {
                         0
                     }
@@ -832,6 +861,38 @@ impl Oracle {
                 }
                 d
             }
+            Op::PoolRune | Op::SuffixRune => {
+                let bit = if matches!(op, Op::PoolRune) { 1 } else { 2 };
+                if it.runes & bit != 0 || bit == 2 && !self.suffix_rune {
+                    return None;
+                }
+                let runes = it.runes | bit;
+                vec![(
+                    Item {
+                        runes,
+                        ..it.clone()
+                    },
+                    1.0,
+                )]
+            }
+            Op::Flux { conversions, .. } => {
+                // One of the other resistances, at random, unless the new one is there already.
+                if self.has_family(it, conversions[0].to) {
+                    return None;
+                }
+                let mut d = Vec::new();
+                for (i, m) in it.mods.iter().enumerate().filter(|x| !x.1.fractured) {
+                    let Kind::Regular(g, t) = m.kind else {
+                        continue;
+                    };
+                    if let Some(c) = conversions.iter().find(|c| c.from == g) {
+                        let kind = Kind::Regular(c.to, c.tiers[t]);
+                        d.push(it.without(i).with(Mod { kind, ..*m }));
+                    }
+                }
+                let n = d.len() as f64;
+                d.into_iter().map(|x| (x, 1.0 / n)).collect()
+            }
             Op::Restart => unreachable!(),
             #[allow(unreachable_patterns)]
             other => {
@@ -881,7 +942,7 @@ impl Oracle {
                 .count();
             if let Some(i) = self.targets.iter().position(|t| t.0 == g) {
                 s.tgt[i] = if self.good_target(x.kind) { GOOD } else { BAD };
-                s.tgt_lvl[i] = bucket as u8;
+                s.tgt_lvl[i] = m.target_bucket(i, self.level(x.kind)).max(bucket) as u8;
                 if x.crafted {
                     s.crafted = 1 + i as u8;
                 }
@@ -922,6 +983,7 @@ impl Oracle {
         if it.rune {
             s.crafted = TWO_CRAFTED;
         }
+        s.runes = it.runes;
         s
     }
 
@@ -950,12 +1012,14 @@ impl Oracle {
             rarity: Rarity::Normal,
             mods: vec![],
             rune: false,
+            runes: 0,
         }];
         for s in sets {
             let base = Item {
                 rarity: Rarity::Rare,
                 mods: vec![],
                 rune: false,
+                runes: 0,
             };
             let base = s.iter().fold(base, |b, &m| b.with(m));
             let fits = |p| self.on_side(&base, p) <= self.cap(Rarity::Magic, p);
@@ -964,6 +1028,7 @@ impl Oracle {
                     rarity: Rarity::Magic,
                     mods: base.mods.clone(),
                     rune: false,
+                    runes: 0,
                 });
             }
             // Abyss slot: nothing, a desecrated good target, a desecration-only mod, the Mark.

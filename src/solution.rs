@@ -108,12 +108,13 @@ pub struct Solution {
 
 pub const DONE: u16 = u16::MAX;
 
-/// Fixed-width form of a state. The level fields are left out: they only repeat the junk counts
+/// Fixed-width form of a state. The levels of junk mods are left out: they only repeat the junk counts
 /// without level cuts, which the general setup never uses.
 fn pack(model: &Model, s: &State, out: &mut Vec<u8>) {
     debug_assert!(model.options.level_cuts.is_empty());
-    out.extend([s.rarity as u8, s.frac, s.abyss, s.crafted]);
-    out.extend_from_slice(&s.tgt);
+    // Runes and level buckets are 0 without the newer methods, so older files stay readable.
+    out.extend([s.rarity as u8 | s.runes << 2, s.frac, s.abyss, s.crafted]);
+    out.extend((s.tgt.iter().zip(&s.tgt_lvl)).map(|(t, level)| t | level << 2));
     out.extend_from_slice(&s.junk);
     let n = s.tgt.len() + s.junk.len();
     (0..n).for_each(|i| out.push(s.locked.get(i).copied().unwrap_or(0)));
@@ -430,7 +431,8 @@ fn overview(solved: &Solved) -> Overview {
     let mut discards: BTreeMap<String, f64> = BTreeMap::new();
     for s in (0..mdp.states.len()).filter(|&s| sim.visits[s] > 0.0 && !mdp.terminal[s]) {
         let (state, visits) = (&mdp.states[s], sim.visits[s]);
-        let stage = &mut stages[done_count(model, state)];
+        // Complete but for a rune of Aldur counts as the last stage.
+        let stage = &mut stages[done_count(model, state).min(total - 1)];
         stage.spend += visits * recipes[action(s)].price();
         if is_restart(s) {
             stage.discards += visits;
@@ -577,6 +579,14 @@ pub fn describe(m: &Model, s: &State) -> String {
     }
     if s.crafted == crate::model::TWO_CRAFTED {
         parts.push("rune".into());
+    }
+    for (rune, text) in [
+        (crate::model::POOL_RUNE, "rune for special mods"),
+        (crate::model::SUFFIX_RUNE, "rune for one more suffix"),
+    ] {
+        if s.runes & rune != 0 {
+            parts.push(text.into());
+        }
     }
     let mods = if parts.is_empty() {
         "no mods".into()
