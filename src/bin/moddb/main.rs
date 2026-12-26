@@ -587,7 +587,7 @@ mod tests {
         let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let db = ModData::open(&path).unwrap();
         let classes = db.solver_classes().unwrap();
-        assert_eq!(classes.len(), 61);
+        assert_eq!(classes.len(), 64);
         let mut categories: Vec<&str> = classes.iter().map(|c| c.category.as_str()).collect();
         categories.dedup();
         let count = categories.len();
@@ -597,7 +597,12 @@ mod tests {
         let equivalents = db.equivalents().unwrap();
         for info in classes {
             let id = info.id.clone();
-            assert_eq!((info.bones.len(), info.forgemarks.len()), (2, 3), "{id}");
+            let materials = if info.category == "Jewels" {
+                (1, 1)
+            } else {
+                (2, 3)
+            };
+            assert_eq!((info.bones.len(), info.forgemarks.len()), materials, "{id}");
             assert!(!db.bases(&id).unwrap().is_empty(), "{id}");
             let class = ItemClass::from_rows(info, &db.rows(&id).unwrap(), &equivalents).unwrap();
             let mut names: Vec<&str> = class.pool.groups.iter().map(|g| g.name.as_str()).collect();

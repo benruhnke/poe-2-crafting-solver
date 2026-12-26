@@ -111,7 +111,64 @@ fn problems() -> Vec<Problem> {
     };
     let pierce = "Kolr's Hunt: Surpassing chance to Pierce a target";
     let magnitude = "Thrud's Might: increased Explicit Fire Modifier magnitudes";
+    let jewel = Methods {
+        forgemarks: true,
+        fracturing: true,
+        ..plain
+    };
+    let jewel = Methods {
+        aldur: false,
+        fluxes: false,
+        extra_suffix: false,
+        desecration: true,
+        ..jewel
+    };
     vec![
+        // Jewels: with a mod that only an emotion gives, and with a third suffix.
+        problem(
+            "ruby",
+            jewel,
+            &[
+                (
+                    1,
+                    &[(
+                        "Potent Liquid Ferocity: (40—60)% increased Effect of Suffixes",
+                        1,
+                    )],
+                ),
+                (1, &[("CriticalStrikeMultiplier", 1), ("RageOnHit", 1)]),
+            ],
+        ),
+        problem(
+            "sapphire",
+            jewel,
+            &[
+                (1, &[("EnergyShieldPercent", 1)]),
+                (
+                    3,
+                    &[
+                        ("CriticalStrikeMultiplier", 1),
+                        ("IncreasedCastSpeed", 1),
+                        ("SkillEffectDuration", 1),
+                        ("ManaGainedOnKillPercentage", 1),
+                    ],
+                ),
+            ],
+        ),
+        problem(
+            "emerald",
+            jewel,
+            &[
+                (1, &[("Desecrated: (1—2)% increased Dexterity", 1)]),
+                (
+                    1,
+                    &[(
+                        "HazardRearmChance: Fragment Skills deal (10—15)% increased Damage",
+                        1,
+                    )],
+                ),
+            ],
+        ),
         // Fluxes, runes of Aldur, Serle's Triumph and runes that add mods.
         problem(
             "ring",
@@ -269,6 +326,7 @@ fn exact_bench(p: &Problem) -> Bench {
     let normal = match p.class.as_str() {
         "boots_str" => "MovementVelocity",
         "amulet" | "ring" => "IncreasedLife",
+        "ruby" | "emerald" | "sapphire" => "CriticalStrikeMultiplier",
         _ => "IncreasedAttackSpeed",
     };
     let mut b = bench(&problem(
@@ -442,9 +500,14 @@ fn concrete_results_match_the_modeler() {
                     }
                 }
                 // Without room for mods, or on a base that is always Rare, no action uses a Magic item.
-                let magic = |side| b.capacity(ItemRarity::Magic, side, 0);
+                let magic = |side| b.capacity(ItemRarity::Magic, side, 0, &[]);
                 let magic = magic(Side::Prefix) + magic(Side::Suffix) > 0 && !b.starts_rare();
-                let least = if magic && p.methods.desecration { 9 } else { 7 };
+                // Jewels have fewer currencies.
+                let least = match magic && p.methods.desecration {
+                    true if b.class.is_jewel() => 8,
+                    true => 9,
+                    false => 7,
+                };
                 assert!(
                     compared.len() >= least,
                     "{}: only {} kinds of actions compared",
@@ -515,7 +578,7 @@ fn reveal(
                 (
                     o.new,
                     if matches!(o.new.kind, Kind::Special(_)) {
-                        1000.0
+                        b.model.options.exclusive_weight
                     } else {
                         weight(o)
                     },

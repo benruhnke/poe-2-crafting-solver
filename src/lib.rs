@@ -53,6 +53,7 @@ mod tests {
                 catalysts: vec![],
                 max_quality: 20,
                 max_affixes: NORMAL_AFFIXES,
+                jewel: false,
             },
         )
     }
@@ -262,6 +263,7 @@ mod tests {
             catalysts: vec![],
             max_quality: 20,
             max_affixes: NORMAL_AFFIXES,
+            jewel: false,
         };
         let m = Model::new(
             pool,
@@ -303,6 +305,7 @@ mod tests {
             catalysts: vec![],
             max_quality: 20,
             max_affixes: NORMAL_AFFIXES,
+            jewel: false,
         };
         Model::new(
             pool,

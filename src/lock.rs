@@ -13,7 +13,7 @@
 //! transition, solves again, and repeats until nothing improves.
 
 use crate::data::Side;
-use crate::model::{Action, Model, Op, Rarity, State};
+use crate::model::{Action, Model, Op, State};
 
 /// Actions with the same currency that differ only in the side omen.
 ///
@@ -300,9 +300,11 @@ fn split<'a>(
     }
     // Without room for its mod, a Perfect Essence removes one of the same side.
     let forced = match op {
-        Op::PerfectEssence { group, .. } => {
+        Op::PerfectEssence {
+            group, or: None, ..
+        } => {
             let own = model.pool.groups[*group].side;
-            (before[own as usize] >= model.capacity_with(Rarity::Rare, own, s.runes)).then_some(own)
+            (before[own as usize] >= model.slots(s, own)).then_some(own)
         }
         _ => None,
     };

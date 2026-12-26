@@ -13,7 +13,6 @@ mod target;
 use craft::CraftScreen;
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::data::{Side, Source};
-use poe_calc::model::NORMAL_AFFIXES;
 use poe_calc::prices::{MAX_AGE, PriceSet};
 use poe_calc::problem::{GameData, ItemClass, NORMAL_QUALITY, Problem, Wanted, group_label, solve};
 use poe_calc::solution::{Cache, Entry, Solution, Status};
@@ -175,7 +174,7 @@ fn wanted_mods(data: &GameData, p: &Problem) -> Vec<(usize, Vec<WantedMod>)> {
     };
     let wanted = |w: &Wanted| {
         let g = class.pool.groups.iter().find(|g| g.name == w.family)?;
-        let tier = if g.source == Source::Normal {
+        let tier = if g.source == Source::Normal && !class.is_jewel() {
             let first = g.tiers.iter().position(|t| t.level >= w.min_level)?;
             let n = g.tiers.len() - first;
             format!("T{n}{}", if n > 1 { "+" } else { "" })
@@ -201,7 +200,7 @@ fn wanted_mods(data: &GameData, p: &Problem) -> Vec<(usize, Vec<WantedMod>)> {
 fn base_name(class: &ItemClass, p: &Problem) -> String {
     let differs = class.bases.iter().find(|b| {
         Some(&b.name) == p.base.as_ref()
-            && (b.max_quality != NORMAL_QUALITY || b.max_affixes() != NORMAL_AFFIXES)
+            && (b.max_quality != NORMAL_QUALITY || b.max_affixes() != class.normal_affixes())
     });
     differs.map_or(&class.name, |b| &b.name).clone()
 }
