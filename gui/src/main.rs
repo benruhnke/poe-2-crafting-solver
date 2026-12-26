@@ -528,7 +528,7 @@ impl eframe::App for App {
                 }
             }
             (Tab::Craft, Some(o)) => match &mut o.craft {
-                Ok(c) => c.ui(ui),
+                Ok(c) => c.ui(ui, &data),
                 Err(e) => {
                     ui.label(
                         RichText::new(format!("Can't craft along: {e}. Solve the item again."))

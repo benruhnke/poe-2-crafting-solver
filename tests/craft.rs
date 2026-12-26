@@ -876,7 +876,11 @@ fn magic_starts_break_even_at_their_price() {
     assert!(starts.is_sorted_by(|x, y| x.price >= y.price));
     // The items to start with are the ones the prices are for.
     for s in &starts {
-        let (worth, exact) = b.worth(&s.item);
+        let Worth {
+            price: worth,
+            exact,
+            ..
+        } = b.worth(&s.item);
         assert!(exact && (worth - s.price.max(0.0)).abs() < 1e-3 * fresh);
     }
 
@@ -1165,7 +1169,11 @@ fn fractured_starts_break_even_at_their_price() {
             b.add_unwanted(&mut item, o.unwanted);
             assert_eq!(item.mods.len(), 1 + o.unwanted);
             // The price is for the worst split of the unwanted mods.
-            let (worth, exact) = b.worth(&item);
+            let Worth {
+                price: worth,
+                exact,
+                ..
+            } = b.worth(&item);
             assert!(
                 exact && worth > o.price - 1e-3 * fresh,
                 "{worth} {}",
@@ -1205,7 +1213,11 @@ fn fractured_starts_break_even_at_their_price() {
             group,
             tier: tier.unwrap(),
         };
-        let (worth, exact) = b.worth(&Item {
+        let Worth {
+            price: worth,
+            exact,
+            ..
+        } = b.worth(&Item {
             rarity: ItemRarity::Rare,
             mods: vec![ItemMod {
                 fractured: true,

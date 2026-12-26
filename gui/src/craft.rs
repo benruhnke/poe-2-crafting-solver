@@ -5,9 +5,10 @@ use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, Color32, RichText, Ui};
 use poe_calc::craft::{
     Advice, Answers, Bench, Foreseen, FracturedStart, Item, ItemMod, ItemRarity, Kind, MagicStart,
-    Outcome, SideRef, Step, side_name,
+    Outcome, SideRef, Step, Worth, side_name,
 };
 use poe_calc::data::{Side, Source};
+use poe_calc::import::{is_item, read_item};
 use poe_calc::model::{ALDUR_RUNE, Op, POOL_RUNE, SUFFIX_RUNE};
 use poe_calc::problem::{GameData, Recipe, group_label};
 use poe_calc::solution::Solution;
@@ -45,8 +46,12 @@ pub struct CraftScreen {
     starting: bool,
     /// Price of the item in `editing`, if it was bought.
     paid: f64,
-    /// The last item in `editing` with what it is worth, and whether that is exact.
-    worth: Option<(Item, f64, bool)>,
+    /// The last item in `editing` with what it is worth.
+    worth: Option<(Item, Worth)>,
+    /// What to check about the item in `editing`, if it was pasted.
+    notes: Vec<String>,
+    /// Why the last text could not be pasted.
+    paste_error: Option<String>,
     /// Magic items to buy instead of a Normal base, and the price limits.
     pub starts: Vec<MagicStart>,
     /// The same for Rare items with one fractured mod.
@@ -156,6 +161,8 @@ impl CraftScreen {
             starting: false,
             paid: 0.0,
             worth: None,
+            notes: Vec::new(),
+            paste_error: None,
             starts,
             fractured,
             search: String::new(),
@@ -166,6 +173,7 @@ impl CraftScreen {
     fn changed(&mut self) {
         self.view = View::new(&self.bench, &self.session.item);
         self.search.clear();
+        self.paste_error = None;
         let text = serde_json::to_string(&self.session).expect("a session can be written as text");
         self.error = std::fs::write(&self.file, text)
             .err()
@@ -185,6 +193,30 @@ impl CraftScreen {
         self.editing = Some(item);
         self.starting = true;
         self.paid = 0.0;
+        self.notes.clear();
+        self.paste_error = None;
+    }
+
+    /// Open the editor with an item copied from the game or the trade site.
+    fn paste(&mut self, text: &str, data: &GameData) {
+        let class = &self.bench.class;
+        let plan = &self.bench.solution.header.problem;
+        let read = read_item(text, class, data).and_then(|i| {
+            i.differences(plan, class)
+                .map(|differences| (i, differences))
+        });
+        match read {
+            Ok((read, differences)) => {
+                self.start_with(read.item, 0);
+                self.notes = [differences, read.notes].concat();
+                self.paid = match read.price {
+                    Some((n, c)) if c == "divine" => n * self.divine,
+                    Some((n, c)) if c == "exalted" => n,
+                    _ => 0.0,
+                };
+            }
+            Err(e) => self.paste_error = Some(e),
+        }
     }
 
     fn money(&self, ex: f64) -> String {
@@ -247,7 +279,18 @@ impl CraftScreen {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui) {
+    pub fn ui(&mut self, ui: &mut Ui, data: &GameData) {
+        let pasted = ui.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            })
+        });
+        // Other texts can be meant for a text field.
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        if let Some(text) = pasted.filter(|t| is_item(t) || !typing) {
+            self.paste(&text, data);
+        }
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).color(style::BAD));
         }
@@ -259,6 +302,9 @@ impl CraftScreen {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                    if let Some(e) = &self.paste_error {
+                        style::card(ui, |ui| ui.label(RichText::new(e).color(style::BAD)));
+                    }
                     if self.editing.is_some() {
                         style::card(ui, |ui| self.edit(ui));
                         return;
@@ -324,6 +370,17 @@ impl CraftScreen {
                     }
                     self.starting = false;
                     self.paid = 0.0;
+                    self.notes.clear();
+                    self.paste_error = None;
+                }
+                if self.view.pending.is_none()
+                    && ui
+                        .button("Paste item")
+                        .on_hover_text("Is an item you found a better start than a new base? Copy it in the game with Ctrl+Alt+C, then press this button or Ctrl+V. The item in progress stays until you confirm.")
+                        .clicked()
+                {
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 }
             });
         });
@@ -883,6 +940,9 @@ impl CraftScreen {
             ("Set item", "Use this item")
         };
         style::title(ui, title);
+        for note in &self.notes {
+            ui.add(egui::Label::new(RichText::new(note).color(style::LOW)).wrap());
+        }
         ui.horizontal(|ui| {
             let all = [ItemRarity::Normal, ItemRarity::Magic, ItemRarity::Rare];
             let first = self.bench.start_rarity() as usize;
@@ -930,23 +990,10 @@ impl CraftScreen {
                     .suffix(" Ex"),
             )
             .on_hover_text("Counts as spent. Leave it at 0 if you didn't buy the item.");
-            if problem.is_none() && item.rarity != ItemRarity::Normal {
-                if self.worth.as_ref().is_none_or(|w| w.0 != item) {
-                    let (worth, exact) = self.bench.worth(&item);
-                    self.worth = Some((item.clone(), worth, exact));
-                }
-                let (worth, exact) = self.worth.as_ref().map_or((0.0, true), |w| (w.1, w.2));
-                let text = if worth < 0.1 {
-                    "Not worth buying: starting from a base is as cheap".into()
-                } else {
-                    let about = if exact { "" } else { "about " };
-                    format!("Worth buying below {about}{}", self.money(worth))
-                };
-                ui.label(RichText::new(text).color(style::GOLD)).on_hover_text(
-                    "At this price, going on from this item costs as much on average as starting from a base.",
-                );
-            }
         });
+        if problem.is_none() && item.rarity != ItemRarity::Normal {
+            self.compare(ui, &item);
+        }
         ui.horizontal(|ui| {
             if style::main_button(ui, confirm, problem.is_none()).clicked() {
                 let before = std::mem::replace(&mut self.session.item, item.clone());
@@ -1081,6 +1128,49 @@ impl CraftScreen {
     }
 
     /// Why an item can't exist, as far as the solver cares.
+    /// Is the item in the editor a better start than a new base?
+    fn compare(&mut self, ui: &mut Ui, item: &Item) {
+        if self.worth.as_ref().is_none_or(|w| w.0 != *item) {
+            self.worth = Some((item.clone(), self.bench.worth(item)));
+        }
+        let Some((_, worth)) = self.worth else {
+            return;
+        };
+        let about = if worth.exact { "" } else { "about " };
+        let new = self.bench.solution.header.overview.expected;
+        egui::Grid::new("compare")
+            .num_columns(2)
+            .spacing([14.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("Cost to finish it");
+                let mut text = format!("{about}{}", self.money(worth.cost));
+                if self.paid > 0.0 {
+                    let total = self.money(self.paid + worth.cost);
+                    text += &format!(", {total} with its price");
+                }
+                ui.label(RichText::new(text).strong());
+                ui.end_row();
+                ui.label("From a new base");
+                ui.label(self.money(new));
+                ui.end_row();
+            });
+        let (text, color) = if worth.price < 0.1 {
+            ("Not worth it: a new base is as cheap".into(), style::LOW)
+        } else if self.paid > worth.price {
+            let limit = self.money(worth.price);
+            (
+                format!("Too expensive: only worth buying below {about}{limit}"),
+                style::LOW,
+            )
+        } else {
+            let limit = self.money(worth.price);
+            (format!("Worth buying below {about}{limit}"), style::GOLD)
+        };
+        ui.label(RichText::new(text).color(color)).on_hover_text(
+            "At this price, going on from this item costs as much on average as starting from a new base.",
+        );
+    }
+
     fn item_problem(&self, it: &Item) -> Option<String> {
         for side in [Side::Prefix, Side::Suffix] {
             let cap = self.bench.capacity(it.rarity, side, it.runes, &it.mods);
