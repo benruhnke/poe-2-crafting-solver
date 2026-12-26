@@ -367,8 +367,9 @@ impl App {
                         }
                     });
                     let mut tip = format!(
-                        "Item level {}, base {} Ex\n",
-                        h.problem.ilvl, h.problem.base_price
+                        "Item level {}, base {}\n",
+                        h.problem.ilvl,
+                        style::money(h.problem.base_price, h.divine)
                     );
                     if !methods.is_empty() {
                         tip += &format!("With {}\n", methods.join(", "));

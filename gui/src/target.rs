@@ -24,6 +24,14 @@ pub struct TargetScreen {
     solved: bool,
     /// Text in the search field of the base list.
     base_search: String,
+    base_currency: Currency,
+}
+
+/// In what the player enters the price of the base. The solver counts in Exalted Orbs.
+struct Currency {
+    item: &'static str,
+    /// Its price in Exalted Orbs.
+    rate: f64,
 }
 
 pub enum Request {
@@ -68,6 +76,10 @@ impl TargetScreen {
             error: None,
             solved: false,
             base_search: String::new(),
+            base_currency: Currency {
+                item: "Exalted Orb",
+                rate: 1.0,
+            },
         }
     }
 
@@ -183,25 +195,19 @@ impl TargetScreen {
             let start = class.and_then(|c| self.problem.start_rarity(c).ok());
             let start = start.unwrap_or(Rarity::Normal);
             ui.label(format!("Price of a {start:?} base"));
-            ui.add(
-                egui::DragValue::new(&mut self.problem.base_price)
-                    .range(0.0..=100_000.0)
-                    .speed(0.1)
-                    .max_decimals(2)
-                    .suffix(" Ex"),
+            self.base_currency
+                .price(ui, data, &mut self.problem.base_price);
+            let special = match start {
+                Rarity::Normal => "",
+                Rarity::Magic => "Jewels are never Normal, so enter what a Magic one costs. The solver assumes that it has 1 random mod.\n\n",
+                Rarity::Rare => "This base is only found as a Rare item, so enter what one costs. The solver assumes that it has 4 random mods.\n\n",
+            };
+            style::info(
+                ui,
+                &format!(
+                    "{special}A craft can need many bases, and the price can rise while you buy them. The shopping list of a solution says how many it needs on average."
+                ),
             );
-            if start == Rarity::Rare {
-                style::info(
-                    ui,
-                    "This base is only found as a Rare item, so enter what one costs. The solver assumes that it has 4 random mods.",
-                );
-            }
-            if start == Rarity::Magic {
-                style::info(
-                    ui,
-                    "Jewels are never Normal, so enter what a Magic one costs. The solver assumes that it has 1 random mod.",
-                );
-            }
         });
         let Ok(class) = data.class(&self.problem.class) else {
             return;
@@ -536,6 +542,46 @@ fn choices(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
             add(ui);
         });
     });
+}
+
+impl Currency {
+    /// The fields for a price, which is kept in Exalted Orbs.
+    fn price(&mut self, ui: &mut Ui, data: &GameData, price: &mut f64) {
+        let rate = |item: &str| data.prices.get(item).unwrap_or(1.0);
+        // With new prices, the player still means the same number of orbs.
+        if self.rate != rate(self.item) {
+            *price *= rate(self.item) / self.rate;
+            self.rate = rate(self.item);
+        }
+        let mut amount = *price / self.rate;
+        let field = egui::DragValue::new(&mut amount)
+            .range(0.0..=100_000.0)
+            .speed(0.1)
+            .max_decimals(2);
+        if ui.add(field).changed() {
+            *price = amount * self.rate;
+        }
+        let name = if icons::exists(ui, self.item) {
+            ""
+        } else {
+            self.item
+        };
+        egui::ComboBox::from_id_salt("currency")
+            .selected_text(labelled(ui, Some(self.item), name))
+            .width(30.0)
+            .show_ui(ui, |ui| {
+                for item in ["Exalted Orb", "Chaos Orb", "Divine Orb"] {
+                    let text = labelled(ui, Some(item), item);
+                    if ui.selectable_label(self.item == item, text).clicked() {
+                        // The number stays: "2" in another currency.
+                        *price *= rate(item) / self.rate;
+                        (self.item, self.rate) = (item, rate(item));
+                    }
+                }
+            })
+            .response
+            .on_hover_text(self.item);
+    }
 }
 
 /// The league, and where its prices come from.
