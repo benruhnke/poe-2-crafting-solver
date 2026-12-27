@@ -373,11 +373,19 @@ impl CraftScreen {
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).color(style::BAD));
         }
+        // The panel around both has a margin already.
+        let margin = |left, right| egui::Margin {
+            left,
+            right,
+            ..Default::default()
+        };
         egui::Panel::right("history")
+            .frame(egui::Frame::NONE.inner_margin(margin(8, 0)))
             .resizable(true)
             .default_size(250.0)
             .show(ui, |ui| self.history(ui));
-        egui::CentralPanel::default().show(ui, |ui| {
+        let frame = egui::Frame::NONE.inner_margin(margin(0, 8));
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
@@ -415,7 +423,7 @@ impl CraftScreen {
             ItemRarity::Rare => Color32::from_rgb(240, 226, 110),
         };
         let base = crate::base_name(&self.bench.class, &self.bench.solution.header.problem);
-        ui.horizontal(|ui| {
+        style::row(ui, |ui| {
             ui.label(
                 RichText::new(
                     if item.rarity == ItemRarity::Normal
@@ -505,7 +513,7 @@ impl CraftScreen {
                     match &pick {
                         Some(from) if from.contains(&i) => {
                             let first = from[0] == i;
-                            if ui.button(text).clicked() {
+                            if ui.add(style::small_button(text)).clicked() {
                                 clicked = Some(i);
                             }
                             if first
@@ -694,7 +702,12 @@ impl CraftScreen {
             self.ends(ui, "until", &r.ends, false);
         } else if !restart && !lock {
             ui.add_space(4.0);
-            egui::Grid::new("odds")
+            let wide = ui.available_width() > 560.0;
+            // What the other columns leave.
+            let width = ui.available_width() - if wide { 420.0 } else { 220.0 };
+            let finish = finish.filter(|_| wide);
+            let texts: Vec<&str> = self.view.outcomes.iter().map(|o| o.text.as_str()).collect();
+            style::table(ui, "odds", texts)
                 .num_columns(5)
                 .striped(true)
                 .spacing([14.0, 5.0])
@@ -710,11 +723,16 @@ impl CraftScreen {
                         muted(ui, tr!("craft.finish_column"))
                             .on_hover_text(tr!("craft.finish_tip"));
                     }
-                    muted(ui, "");
+                    if wide {
+                        ui.label("");
+                    }
                     ui.end_row();
                     for o in self.view.outcomes.iter().take(9) {
                         ui.label(percent(o.chance));
-                        ui.label(&o.text);
+                        ui.scope(|ui| {
+                            ui.set_max_width(width.max(110.0));
+                            ui.add(egui::Label::new(&o.text).wrap());
+                        });
                         icons::price(ui, "", o.cost, self.divine, |t| t);
                         if finish.is_some() {
                             ui.label(o.finish.map_or(String::new(), percent));
@@ -728,7 +746,9 @@ impl CraftScreen {
                         } else {
                             ""
                         };
-                        muted(ui, text);
+                        if wide {
+                            muted(ui, text);
+                        }
                         ui.end_row();
                     }
                 });
@@ -763,7 +783,7 @@ impl CraftScreen {
             .max_height(360.0)
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                egui::Grid::new("foreseen")
+                style::table(ui, "foreseen", self.session.history.len())
                     .num_columns(5)
                     .striped(true)
                     .spacing([14.0, 4.0])
@@ -807,7 +827,7 @@ impl CraftScreen {
             });
         ui.add_space(4.0);
         if let Some(clear) = self.bench.clear_action() {
-            ui.horizontal(|ui| {
+            style::row(ui, |ui| {
                 ui.label(tr!("craft.lock_none_of_them"));
                 if ui
                     .button(tr!("craft.lock_divine"))
@@ -936,7 +956,7 @@ impl CraftScreen {
                 // The rest is unwanted: which one hardly matters, so one click per side is enough.
                 // Too low tiers of wanted mods are not among them, because they block those mods.
                 let others = |ui: &mut Ui, chosen: &mut Option<ItemMod>| {
-                    ui.horizontal_wrapped(|ui| {
+                    style::row_wrapped(ui, |ui| {
                         for side in [Side::Prefix, Side::Suffix] {
                             let list: Vec<_> =
                                 rest.iter().filter(|o| b.side(o.0.kind) == side).collect();
@@ -1046,7 +1066,7 @@ impl CraftScreen {
         }
         let mut undo = false;
         let mut reset = false;
-        ui.horizontal(|ui| {
+        style::row(ui, |ui| {
             undo = ui
                 .add_enabled(!h.is_empty(), egui::Button::new(tr!("craft.undo")))
                 .clicked();
@@ -1114,7 +1134,7 @@ impl CraftScreen {
         for note in &self.notes {
             ui.add(egui::Label::new(RichText::new(note).color(style::LOW)).wrap());
         }
-        ui.horizontal(|ui| {
+        style::row(ui, |ui| {
             let all = [ItemRarity::Normal, ItemRarity::Magic, ItemRarity::Rare];
             let first = self.bench.start_rarity() as usize;
             for &r in &all[first..] {
@@ -1124,34 +1144,37 @@ impl CraftScreen {
         let mut remove = None;
         // What the buttons and checkboxes leave.
         let width = (ui.available_width() - 370.0).max(160.0);
-        egui::Grid::new("edit")
-            .num_columns(5)
-            .spacing([14.0, 4.0])
-            .show(ui, |ui| {
-                for i in 0..item.mods.len() {
-                    let m = &mut item.mods[i];
-                    if ui.small_button("×").clicked() {
-                        remove = Some(i);
+        // Without rows it would still leave a gap.
+        if !item.mods.is_empty() {
+            style::table(ui, "edit", format!("{:?}", item.mods))
+                .num_columns(5)
+                .spacing([14.0, 4.0])
+                .show(ui, |ui| {
+                    for i in 0..item.mods.len() {
+                        let m = &mut item.mods[i];
+                        if ui.add(style::small_button("×")).clicked() {
+                            remove = Some(i);
+                        }
+                        ui.scope(|ui| {
+                            ui.set_max_width(width);
+                            ui.add(egui::Label::new(mod_label(&self.bench, m)).wrap());
+                        });
+                        let regular = matches!(m.kind, Kind::Regular { .. } | Kind::Other(_));
+                        if regular {
+                            ui.checkbox(&mut m.fractured, tr!("common.fractured"));
+                            ui.checkbox(&mut m.desecrated, tr!("common.desecrated"));
+                            ui.checkbox(&mut m.crafted, tr!("common.crafted"))
+                                .on_hover_text(tr!("craft.crafted_tip"));
+                        }
+                        ui.end_row();
                     }
-                    ui.scope(|ui| {
-                        ui.set_max_width(width);
-                        ui.add(egui::Label::new(mod_label(&self.bench, m)).wrap());
-                    });
-                    let regular = matches!(m.kind, Kind::Regular { .. } | Kind::Other(_));
-                    if regular {
-                        ui.checkbox(&mut m.fractured, tr!("common.fractured"));
-                        ui.checkbox(&mut m.desecrated, tr!("common.desecrated"));
-                        ui.checkbox(&mut m.crafted, tr!("common.crafted"))
-                            .on_hover_text(tr!("craft.crafted_tip"));
-                    }
-                    ui.end_row();
-                }
-            });
+                });
+        }
         if let Some(i) = remove {
             item.mods.remove(i);
         }
         let problem = self.item_problem(&item);
-        ui.horizontal(|ui| {
+        style::row(ui, |ui| {
             ui.label(tr!("craft.bought_for"));
             ui.add(
                 egui::DragValue::new(&mut self.paid)
@@ -1214,7 +1237,7 @@ impl CraftScreen {
         ui.label(tr!("craft.add_mod"));
         let b = &self.bench;
         for side in [Side::Prefix, Side::Suffix] {
-            ui.horizontal_wrapped(|ui| {
+            style::row_wrapped(ui, |ui| {
                 if ui
                     .button(tr!("craft.add_unwanted", side = side_name(side)))
                     .on_hover_text(tr!("craft.blocking_tip"))
@@ -1467,7 +1490,14 @@ fn mod_rows<'a>(
             None => rows.push(vec![o]),
         }
     }
-    egui::Grid::new(id)
+    // Width of the name, tiers in one line, and whether there is room for the cost.
+    let (name, tiers, costs) = match ui.available_width() {
+        700.0.. => (215.0, 8, true),
+        530.0.. => (150.0, 4, true),
+        _ => (110.0, 3, false),
+    };
+    let content = rows.iter().map(|r| b.mod_text(r[0].0.kind));
+    style::table(ui, id, content.collect::<Vec<_>>())
         .num_columns(5)
         .striped(true)
         .spacing([14.0, 4.0])
@@ -1477,7 +1507,7 @@ fn mod_rows<'a>(
                 muted(ui, side_name(b.side(first.0.kind)));
                 if let Kind::Regular { group, .. } = first.0.kind {
                     ui.scope(|ui| {
-                        ui.set_width(235.0);
+                        ui.set_width(name);
                         ui.add(
                             egui::Label::new(mod_color(
                                 b,
@@ -1487,37 +1517,42 @@ fn mod_rows<'a>(
                             .wrap(),
                         );
                     });
-                    ui.scope(|ui| {
-                        ui.spacing_mut().button_padding.x = 5.0;
-                        ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
-                        ui.vertical(|ui| {
-                            for line in row.chunks(8) {
-                                ui.horizontal(|ui| {
-                                    for o in line {
-                                        let tier = b.tier_text(o.0.kind);
-                                        if ui
-                                            .button(mod_color(
-                                                b,
-                                                o.0.kind,
-                                                if tier.is_empty() {
-                                                    tr!("craft.this_one").into()
-                                                } else {
-                                                    tier
-                                                },
-                                            ))
-                                            .on_hover_text(b.mod_text(o.0.kind))
-                                            .clicked()
-                                        {
-                                            *chosen = Some(o.0);
-                                        }
-                                    }
-                                });
+                    let mut line = |ui: &mut Ui, line: &[&AddOption]| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().button_padding = egui::vec2(5.0, 1.0);
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            for o in line {
+                                let tier = b.tier_text(o.0.kind);
+                                if ui
+                                    .button(mod_color(
+                                        b,
+                                        o.0.kind,
+                                        if tier.is_empty() {
+                                            tr!("craft.this_one").into()
+                                        } else {
+                                            tier
+                                        },
+                                    ))
+                                    .on_hover_text(b.mod_text(o.0.kind))
+                                    .clicked()
+                                {
+                                    *chosen = Some(o.0);
+                                }
                             }
                         });
-                    });
+                    };
+                    // One line directly in the table is centred in its row.
+                    if row.len() <= tiers {
+                        line(ui, row);
+                    } else {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            row.chunks(tiers).for_each(|x| line(ui, x));
+                        });
+                    }
                 } else {
                     ui.scope(|ui| {
-                        ui.set_width(235.0);
+                        ui.set_width(name);
                         ui.add(
                             egui::Label::new(mod_color(b, first.0.kind, b.mod_text(first.0.kind)))
                                 .wrap(),
@@ -1534,7 +1569,7 @@ fn mod_rows<'a>(
                     String::new()
                 });
                 let cost = row.iter().filter_map(|o| o.2).fold(f64::INFINITY, f64::min);
-                if cost.is_finite() {
+                if cost.is_finite() && costs {
                     icons::price(ui, tr!("craft.to_finish"), cost, divine, |t| t);
                 } else {
                     ui.label("");

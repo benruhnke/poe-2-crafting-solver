@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 const MAGIC: &[u8; 8] = b"POECRFT1";
 const EXTENSION: &str = "solution";
+/// A problem without a solution yet.
+const TARGET: &str = "target";
 
 /// Numbers for the overview page. All counts are averages per finished item.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -497,6 +499,46 @@ impl Cache {
         let path = self.path(&s.header.problem, data)?;
         s.save(&path)?;
         Ok(path)
+    }
+
+    fn target_path(&self, problem: &Problem) -> Result<PathBuf, String> {
+        let text = serde_json::to_string(&problem.normalized()).map_err(|e| e.to_string())?;
+        let name = format!("{}.{TARGET}", problem.file_stem(&text));
+        Ok(self.dir.join(name))
+    }
+
+    /// Keep a problem before it is solved, so that it isn't lost if that doesn't work out.
+    pub fn save_target(&self, problem: &Problem) -> Result<PathBuf, String> {
+        let path = self.target_path(problem)?;
+        let err = |e: std::io::Error| format!("{}: {e}", path.display());
+        std::fs::create_dir_all(&self.dir).map_err(err)?;
+        let text = serde_json::to_string_pretty(problem).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(err)?;
+        Ok(path)
+    }
+
+    /// After it was solved.
+    pub fn remove_target(&self, problem: &Problem) {
+        if let Ok(path) = self.target_path(problem) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// The problems saved by `save_target`, newest first.
+    pub fn targets(&self) -> Vec<(PathBuf, Problem)> {
+        let files = std::fs::read_dir(&self.dir).into_iter().flatten().flatten();
+        let mut out: Vec<_> = files
+            .filter_map(|f| {
+                let path = f.path();
+                if path.extension()? != TARGET {
+                    return None;
+                }
+                let problem = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
+                Some((f.metadata().ok()?.modified().ok()?, (path, problem)))
+            })
+            .collect();
+        out.sort_by_key(|x| std::cmp::Reverse(x.0));
+        out.into_iter().map(|x| x.1).collect()
     }
 
     /// All solutions, newest first.

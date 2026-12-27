@@ -736,6 +736,27 @@ fn following_the_advice_costs_what_the_solver_says() {
 }
 
 #[test]
+fn a_target_is_kept_until_it_is_solved() {
+    let dir = std::env::temp_dir().join(format!("poe_calc_target_test_{}", std::process::id()));
+    let cache = Cache { dir: dir.clone() };
+    assert!(cache.targets().is_empty());
+    let (a, b) = (&problems()[0], &problems()[1]);
+    let path = cache.save_target(a).unwrap();
+    // The same target again is no second one.
+    assert_eq!(cache.save_target(a).unwrap(), path);
+    cache.save_target(b).unwrap();
+    assert_eq!(cache.targets().len(), 2);
+    // A target is no solution.
+    assert!(cache.find(a, data()).is_none());
+    cache.remove_target(b);
+    let left = cache.targets();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].0, path);
+    assert_eq!(left[0].1.normalized(), a.normalized());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_solution_survives_the_cache() {
     let p = &problems()[0];
     let dir = std::env::temp_dir().join(format!("poe_calc_cache_test_{}", std::process::id()));

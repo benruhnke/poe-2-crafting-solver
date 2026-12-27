@@ -56,7 +56,7 @@ pub fn ui(
         trade::link(data.class(&problem.class)?, &problem, wanted, league)
     };
     let search = |ui: &mut Ui, wanted: trade::Wanted| {
-        trade_button(ui, league, search(&wanted));
+        trade_button(ui, true, league, search(&wanted));
     };
     let (o, div) = (&h.overview, h.divine);
     let no_weights = data.class(&h.problem.class).is_ok_and(|class| {
@@ -108,7 +108,7 @@ pub fn ui(
             let shopping = |ui: &mut Ui| {
                 style::card(ui, |ui| {
                     style::title_info(ui, tr!("overview.shopping"), tr!("overview.shopping_tip"));
-                    egui::Grid::new("shopping")
+                    style::table(ui, "shopping", h.overview.expected.to_bits())
                         .num_columns(4)
                         .min_col_width(22.0)
                         .striped(true)
@@ -133,7 +133,7 @@ pub fn ui(
                     let tip = tr!("overview.discards_tip", count = number(o.total_discards));
                     style::title_info(ui, tr!("overview.discards"), &tip);
                     let w = ui.available_width() - 100.0;
-                    egui::Grid::new("discards")
+                    style::table(ui, "discards", h.overview.expected.to_bits())
                         .num_columns(2)
                         .striped(true)
                         .spacing([14.0, 5.0])
@@ -174,7 +174,7 @@ pub fn ui(
                         .default_open(share >= 25.0)
                         .show(ui, |ui| {
                             let w = ui.available_width() - 320.0;
-                            egui::Grid::new(("stage", s.done))
+                            style::table(ui, ("stage", s.done), h.overview.expected.to_bits())
                                 .num_columns(5)
                                 .striped(true)
                                 .spacing([14.0, 5.0])
@@ -233,7 +233,7 @@ fn normal_base(ui: &mut Ui, h: &Header, data: &GameData, trade: Trade) {
     let Ok(class) = data.class(&h.problem.class) else {
         return;
     };
-    ui.horizontal(|ui| {
+    style::row(ui, |ui| {
         ui.label(tr!("overview.base"));
         if trade.bases.len() > 1 && !class.is_jewel() {
             base_picker(ui, class, Some(trade.bases), trade.typed, trade.base);
@@ -245,7 +245,7 @@ fn normal_base(ui: &mut Ui, h: &Header, data: &GameData, trade: Trade) {
             ..h.problem.clone()
         };
         let link = trade::base_link(class, &problem, trade.league);
-        trade_button(ui, trade.league, link);
+        trade_button(ui, false, trade.league, link);
     });
 }
 
@@ -295,7 +295,7 @@ fn example(ui: &mut Ui, h: &Header) {
     style::card(ui, |ui| {
         style::title_info(ui, tr!("overview.example"), tr!("overview.example_tip"));
         let w = ui.available_width() - 300.0;
-        egui::Grid::new("example")
+        style::table(ui, "example", h.overview.expected.to_bits())
             .num_columns(5)
             .striped(true)
             .spacing([14.0, 6.0])
@@ -358,8 +358,13 @@ fn magic_starts(
             tr!("overview.magic"),
             &tr!("overview.magic_tip", base = ordinary_base(h)),
         );
-        let w = ui.available_width() - 500.0;
-        egui::Grid::new("starts")
+        let cell = if ui.available_width() > 700.0 {
+            220.0
+        } else {
+            150.0
+        };
+        let w = ui.available_width() - 2.0 * (cell + 20.0);
+        style::table(ui, "starts", h.overview.expected.to_bits())
             .num_columns(3)
             .striped(true)
             .spacing([14.0, 5.0])
@@ -376,9 +381,10 @@ fn magic_starts(
                     wrapped(ui, &s.mods.join(tr!("overview.and")), w);
                     let prices = [Some(s.price), s.price_with_unwanted];
                     for (unwanted, price) in prices.into_iter().enumerate() {
-                        ui.horizontal(|ui| match price {
+                        offer_cell(ui, cell, |ui| match price {
                             Some(x) if x >= 0.1 => {
                                 icons::price(ui, tr!("overview.below"), x, h.divine, |t| t);
+                                below_price(ui);
                                 start_button(ui, &s.item, unwanted, start);
                                 let wanted = trade::Wanted {
                                     mods: &s.alternatives,
@@ -464,8 +470,8 @@ fn fractured_starts(
         let columns = first.offers.len();
         let gaps = 14.0 * columns as f32;
         let w = ui.available_width() - gaps;
-        let cell = 0.7 * w / columns as f32;
-        egui::Grid::new("fractured")
+        let cell = 0.76 * w / columns as f32;
+        style::table(ui, "fractured", h.overview.expected.to_bits())
             .num_columns(1 + columns)
             .striped(true)
             .spacing([14.0, 6.0])
@@ -484,26 +490,24 @@ fn fractured_starts(
                 }
                 ui.end_row();
                 for s in rows {
-                    wrapped(ui, &s.fractured, 0.28 * w);
+                    wrapped(ui, &s.fractured, 0.22 * w);
                     for (i, o) in s.offers.iter().enumerate() {
-                        ui.vertical(|ui| {
-                            ui.set_width(cell);
+                        offer_cell(ui, cell, |ui| {
                             if !worth(o.price) {
                                 muted(ui, tr!("overview.not_worth_it"));
                                 return;
                             }
                             let step = style::action_name(&h.actions[o.action]);
-                            ui.horizontal_wrapped(|ui| {
-                                icons::price(ui, tr!("overview.below"), o.price, h.divine, |t| t)
-                                    .on_hover_text(tr!("overview.first_step", step = step));
-                                start_button(ui, &s.item, o.unwanted, start);
-                                let wanted = trade::Wanted {
-                                    mods: std::slice::from_ref(&s.alternatives),
-                                    fractured: true,
-                                    max_mods: (i + 1 < columns).then_some(1 + o.unwanted),
-                                };
-                                search(ui, wanted);
-                            });
+                            icons::price(ui, tr!("overview.below"), o.price, h.divine, |t| t)
+                                .on_hover_text(tr!("overview.first_step", step = step));
+                            below_price(ui);
+                            start_button(ui, &s.item, o.unwanted, start);
+                            let wanted = trade::Wanted {
+                                mods: std::slice::from_ref(&s.alternatives),
+                                fractured: true,
+                                max_mods: (i + 1 < columns).then_some(1 + o.unwanted),
+                            };
+                            search(ui, wanted);
                         });
                     }
                     ui.end_row();
@@ -516,10 +520,35 @@ fn fractured_starts(
     });
 }
 
+/// A price with its buttons in a table; the buttons go below the price if there is no room.
+fn offer_cell(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    let add = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
+        add(ui);
+    };
+    if width >= 210.0 {
+        ui.horizontal(|ui| {
+            ui.set_min_width(width);
+            add(ui);
+        });
+    } else {
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.horizontal_wrapped(add);
+        });
+    }
+}
+
+fn below_price(ui: &mut Ui) {
+    if ui.layout().main_wrap() {
+        ui.end_row();
+    }
+}
+
 fn start_button(ui: &mut Ui, item: &Item, unwanted: usize, start: &mut Option<Start>) {
     let tip = tr!("overview.start_tip");
     if ui
-        .small_button(tr!("overview.start"))
+        .add(style::small_button(tr!("overview.start")))
         .on_hover_text(tip)
         .clicked()
     {
@@ -531,10 +560,14 @@ fn start_button(ui: &mut Ui, item: &Item, unwanted: usize, start: &mut Option<St
 }
 
 /// Opens a search in the browser.
-pub fn trade_button(ui: &mut Ui, league: &str, link: Result<String, String>) {
+pub fn trade_button(ui: &mut Ui, small: bool, league: &str, link: Result<String, String>) {
     let button = ui.add_enabled(
         link.is_ok(),
-        egui::Button::new(tr!("overview.trade")).small(),
+        if small {
+            style::small_button(tr!("overview.trade"))
+        } else {
+            egui::Button::new(tr!("overview.trade"))
+        },
     );
     match link {
         Ok(url) => {

@@ -156,7 +156,7 @@ impl TargetScreen {
 
     fn base(&mut self, ui: &mut Ui, data: &GameData, league: &str) {
         style::title(ui, tr!("target.base_item"));
-        ui.horizontal_wrapped(|ui| {
+        style::row_wrapped(ui, |ui| {
             if let Some(class) = class_picker(ui, data, &self.problem.class) {
                 self.problem.class = class;
                 if data
@@ -180,7 +180,7 @@ impl TargetScreen {
         let jewel = data
             .class(&self.problem.class)
             .is_ok_and(ItemClass::is_jewel);
-        ui.horizontal_wrapped(|ui| {
+        style::row_wrapped(ui, |ui| {
             if !jewel {
                 ui.label(tr!("target.item_level"));
                 ui.add(egui::DragValue::new(&mut self.problem.ilvl).range(65..=100));
@@ -219,7 +219,12 @@ impl TargetScreen {
             };
             style::info(ui, &tr!("target.base_price_tip", special = special));
             if let Some(class) = class {
-                trade_button(ui, league, trade::base_link(class, &self.problem, league));
+                trade_button(
+                    ui,
+                    false,
+                    league,
+                    trade::base_link(class, &self.problem, league),
+                );
             }
         });
         self.rising(ui, data);
@@ -295,7 +300,7 @@ impl TargetScreen {
             return;
         };
         ui.indent("rising", |ui| {
-            ui.horizontal_wrapped(|ui| {
+            style::row_wrapped(ui, |ui| {
                 ui.label(tr!("target.rising_market"));
                 ui.add(egui::DragValue::new(&mut r.market).range(2..=100_000));
                 ui.add_space(12.0);
@@ -388,7 +393,7 @@ impl TargetScreen {
                 ui.separator();
                 let most = most_per_line.get(li).copied().unwrap_or(1);
                 if line.mods.len() > 1 || most > 1 {
-                    ui.horizontal(|ui| {
+                    style::row(ui, |ui| {
                         ui.label(tr!("target.at_least"));
                         let most = most.max(line.mods.len()).min(room).max(1);
                         ui.add(
@@ -405,15 +410,14 @@ impl TargetScreen {
                 let mut drop = None;
                 for (wi, w) in line.mods.iter_mut().enumerate() {
                     ui.push_id(wi, |ui| {
-                        ui.horizontal(|ui| {
+                        style::row(ui, |ui| {
                             // Without a limit, a long name pushes the button out of the panel.
-                            let width = ui.available_width() - 44.0;
+                            let width = (ui.available_width() - style::CONTROL - 9.0).floor();
                             ui.scope(|ui| {
                                 ui.set_max_width(width);
                                 mod_picker(ui, class, side, ilvl, &used, w);
                             });
-                            if ui
-                                .small_button("×")
+                            if style::cross(ui)
                                 .on_hover_text(tr!("target.remove_mod"))
                                 .clicked()
                             {
@@ -431,7 +435,7 @@ impl TargetScreen {
                     }
                 }
                 if ui
-                    .horizontal(|ui| ui.small_button(tr!("target.or_another")))
+                    .horizontal(|ui| ui.add(style::small_button(tr!("target.or_another"))))
                     .inner
                     .on_hover_text(tr!("target.or_another_tip"))
                     .clicked()
@@ -444,8 +448,11 @@ impl TargetScreen {
         if let Some(li) = remove {
             self.problem.lines.remove(li);
         }
-        ui.separator();
-        if needed < room
+        let more = needed < room;
+        if more || self.problem.lines.iter().all(|l| !on_side(l)) {
+            ui.separator();
+        }
+        if more
             && ui
                 .horizontal(|ui| ui.button(tr!("target.add", side = side_name(side))))
                 .inner
@@ -572,8 +579,12 @@ impl TargetScreen {
     ) -> Option<Request> {
         let mut request = None;
         if let Some((_, p, seconds)) = running {
-            ui.horizontal(|ui| {
+            style::row(ui, |ui| {
                 ui.spinner();
+                // Before the texts, whose lengths change.
+                if ui.button(tr!("common.cancel")).clicked() {
+                    request = Some(Request::Cancel);
+                }
                 ui.label(
                     RichText::new(if p.phase.is_empty() {
                         tr!("progress.starting")
@@ -586,9 +597,6 @@ impl TargetScreen {
                     ui,
                     tr!("progress.seconds", seconds = format!("{:.0}", seconds)),
                 );
-                if ui.button(tr!("common.cancel")).clicked() {
-                    request = Some(Request::Cancel);
-                }
             });
             let queued = if p.queued > 0 {
                 tr!("progress.queued", count = number(p.queued as f64))
@@ -618,7 +626,7 @@ impl TargetScreen {
             }
             return request;
         }
-        ui.horizontal(|ui| {
+        style::row(ui, |ui| {
             if self.solved {
                 if style::main_button(ui, tr!("target.open_solution"), true).clicked() {
                     request = Some(Request::Open(self.problem.clone()));
@@ -639,7 +647,11 @@ impl TargetScreen {
 /// The name of a group and its choices next to each other, in several lines if there is no room.
 fn choices(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
-        ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = style::CONTROL;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        // Centred on the first line of the choices.
+        let left = egui::Layout::left_to_right(egui::Align::Center);
+        ui.allocate_ui_with_layout(egui::vec2(156.0, style::CONTROL), left, |ui| {
             ui.set_width(156.0);
             muted(ui, name);
         });
@@ -744,7 +756,7 @@ fn curve(ui: &mut Ui, prices: &[f64], known: usize, divine: f64) {
 fn prices(ui: &mut Ui, market: &Market) -> Option<Request> {
     let set = &market.set;
     let mut request = None;
-    ui.horizontal_wrapped(|ui| {
+    style::row_wrapped(ui, |ui| {
         style::title(ui, tr!("prices.title"));
         let hours = set.age().as_secs() / 3600;
         let age = match hours {
@@ -1102,7 +1114,7 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
             g.tiers[i].stat
         )
     };
-    ui.horizontal(|ui| {
+    style::row(ui, |ui| {
         let shown = current.map_or(tr!("target.choose_tier").to_string(), |(i, n)| text(i, n));
         let width = ui.available_width() - 75.0;
         ui.scope(|ui| {

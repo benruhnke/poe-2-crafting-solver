@@ -72,7 +72,7 @@ impl CraftScreen {
             );
             choice = chosen.map(Choice::Mod);
         } else {
-            ui.horizontal(|ui| {
+            style::row(ui, |ui| {
                 style::title(ui, tr!("repeat.how_many"));
                 icons::items(ui, &self.bench.recipes[action].items, icons::SMALL);
                 ui.add(egui::DragValue::new(&mut many.uses).range(1..=100_000));
@@ -89,7 +89,7 @@ impl CraftScreen {
             }
         }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        style::row(ui, |ui| {
             if ui
                 .button(tr!("repeat.something_else"))
                 .on_hover_text(tr!("repeat.something_else_tip"))
@@ -155,7 +155,8 @@ impl CraftScreen {
         let mut clicked = None;
         let wide = ui.available_width() > 600.0;
         let width = (ui.available_width() - if wide { 480.0 } else { 260.0 }).max(110.0);
-        egui::Grid::new(id)
+        let texts: Vec<&str> = ends.iter().map(|e| e.text.as_str()).collect();
+        style::table(ui, id, texts)
             .num_columns(if wide { 6 } else { 4 })
             .striped(true)
             .spacing([14.0, 5.0])

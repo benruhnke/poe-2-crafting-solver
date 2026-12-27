@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Edge length next to a line of text.
-pub const SMALL: f32 = 22.0;
+pub const SMALL: f32 = style::LINE;
 
 /// Every file is read when it is needed for the first time.
 struct Icons {
@@ -109,7 +109,7 @@ pub fn items(ui: &mut Ui, items: &[Consumed], size: f32) {
 /// Text for a button, checkbox or list entry, with the picture of an item in front.
 pub fn labelled(ui: &Ui, item: Option<&str>, text: impl IntoAtoms<'static>) -> Atoms<'static> {
     let mut atoms = text.into_atoms();
-    if let Some(image) = item.and_then(|i| image(ui.ctx(), i, 20.0)) {
+    if let Some(image) = item.and_then(|i| image(ui.ctx(), i, 18.0)) {
         atoms.push_left(image);
     }
     atoms
@@ -131,6 +131,16 @@ pub fn price(
         let whole = format!("{before}{}", style::money(ex, divine));
         return ui.label(look(RichText::new(whole)));
     };
+    // A group of widgets doesn't move to the next line by itself.
+    if ui.layout().main_wrap() {
+        let mode = Some(egui::TextWrapMode::Extend);
+        let label = egui::WidgetText::from(text.clone());
+        let label = label.into_galley(ui, mode, f32::INFINITY, egui::TextStyle::Body);
+        let width = label.size().x + 3.0 + height.max(18.0);
+        if width > ui.available_size_before_wrap().x {
+            ui.end_row();
+        }
+    }
     // The order stays the same in a layout that starts at the right.
     let from_right = ui.layout().prefer_right_to_left();
     ui.horizontal(|ui| {

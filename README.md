@@ -13,7 +13,7 @@ Everything the app needs is in this repository:
 - `data/prices/`: fixed price lists. The tests and the samples (`--bin crossbow`, `--bin boots_str`) use them, and the app until its first download.
 - `data/trade/stats.tsv`: which filter of the trade site belongs to which modifier. `data/load_trade_stats.py` makes it from the data of [Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2) (MIT licence, included in the folder). Run it again after a patch with new modifiers.
 - `i18n/en.toml`: the texts of the app. Edit it and restart the app to see the changes, without a new build. If something is wrong with the file, the app says so at the top.
-- `cache/` (not in git): solutions, craft progress, which solutions are collapsed in the list, the chosen league and the downloaded prices.
+- `cache/` (not in git): solutions, targets that aren't solved yet, craft progress, which solutions are collapsed in the list, the chosen league and the downloaded prices.
 
 ## Prices
 
