@@ -77,6 +77,22 @@ pub fn info(ui: &mut Ui, tip: &str) {
     r.on_hover_text(tip);
 }
 
+/// A sign with a warning as its tooltip.
+pub fn warning(ui: &mut Ui, tip: &str) {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(17.0, 16.0), egui::Sense::hover());
+    let p = ui.painter();
+    let corners = [(0.5, 0.05), (0.98, 0.93), (0.02, 0.93)]
+        .map(|(x, y)| rect.min + egui::vec2(x, y) * rect.size());
+    p.add(egui::Shape::closed_line(
+        corners.to_vec(),
+        Stroke::new(1.3, LOW),
+    ));
+    let font = egui::FontId::proportional(11.5);
+    let middle = rect.center() + egui::vec2(0.0, 2.0);
+    p.text(middle, egui::Align2::CENTER_CENTER, "!", font, LOW);
+    r.on_hover_text(tip);
+}
+
 /// One wanted mod in a list: its tier, or the item it comes from, and its name on a background that tells prefixes and suffixes apart.
 /// Without a `tier`, there is no space for one either.
 pub fn mod_row(ui: &mut Ui, side: Side, tier: Option<&str>, item: Option<&str>, name: &str) {

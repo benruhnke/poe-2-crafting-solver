@@ -1468,3 +1468,38 @@ fn essences_give_the_mod_they_name() {
 fn catalysts_give_more_than_one_percent() {
     assert_eq!([20, 40, 50].map(catalyst_count), [16, 32, 40]);
 }
+
+/// The bases that a player can choose from without solving again.
+#[test]
+fn equal_bases_share_the_solution() {
+    let d = data("");
+    let boots = boots(Methods::default());
+    let all = boots.equal_bases(&d).unwrap();
+    let class = d.class("boots_str").unwrap();
+    println!("{} of {} boots", all.len(), class.bases.len());
+    assert!(all.contains(&None) && all.len() > 2);
+    let key = boots.key(&d).unwrap();
+    for base in all {
+        assert_eq!(
+            Problem {
+                base,
+                ..boots.clone()
+            }
+            .key(&d)
+            .unwrap(),
+            key
+        );
+    }
+    // Other limits for its mods.
+    let ring = |base: &str| Problem {
+        class: "ring".into(),
+        base: Some(base.into()),
+        lines: vec![line(1, &[("IncreasedLife", 1)])],
+        ..quiver(Methods::default())
+    };
+    let ordinary = ring("Sapphire Ring").equal_bases(&d).unwrap();
+    assert!(ordinary.contains(&None) && ordinary.contains(&Some("Ruby Ring".into())));
+    assert!(!ordinary.contains(&Some("Penumbra Ring".into())));
+    let special = ring("Penumbra Ring").equal_bases(&d).unwrap();
+    assert!(special.contains(&Some("Penumbra Ring".into())) && !special.contains(&None));
+}
