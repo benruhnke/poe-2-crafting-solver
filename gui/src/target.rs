@@ -10,7 +10,7 @@ use poe_calc::model::Rarity;
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
     Detail, FLUXES, GameData, ItemClass, LOCK, Line, Methods, NORMAL_QUALITY, Problem,
-    SUFFIX_RUNE_ITEM, Wanted, group_label, is_mixed_family, sockets, takes_catalysts,
+    SUFFIX_RUNE_ITEM, Wanted, group_label, is_mixed_group, sockets, takes_catalysts,
 };
 use poe_calc::rising::{LOOK_UP, Rising};
 use poe_calc::solution::Cache;
@@ -304,7 +304,7 @@ impl TargetScreen {
     }
 
     fn lines(&mut self, ui: &mut Ui, class: &ItemClass, side: Side) {
-        let group_of = |w: &Wanted| class.pool.groups.iter().find(|g| g.name == w.family);
+        let group_of = |w: &Wanted| class.pool.groups.iter().find(|g| g.name == w.group);
         let on_side = |l: &Line| {
             l.mods
                 .first()
@@ -315,7 +315,7 @@ impl TargetScreen {
             .problem
             .lines
             .iter()
-            .flat_map(|l| l.mods.iter().map(|w| w.family.clone()))
+            .flat_map(|l| l.mods.iter().map(|w| w.group.clone()))
             .collect();
         let most = self.problem.max_affixes(class);
         let normal = most.unwrap_or(class.normal_affixes())[side as usize];
@@ -875,11 +875,11 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).small().strong().color(style::GOLD));
 }
 
-/// The best tier of a family that this item level allows.
+/// The best tier of a group that this item level allows.
 fn best_tier(class: &ItemClass, gi: usize, g: &Group, ilvl: u32) -> Wanted {
     let tier = class.tiers(gi, ilvl).first().map_or(0, |t| t.0);
     Wanted {
-        family: g.name.clone(),
+        group: g.name.clone(),
         min_level: g.tiers[tier].level,
     }
 }
@@ -892,7 +892,7 @@ fn source_text(class: &ItemClass, s: Source) -> String {
             format!("Desecrated ({})", ["Amanamu", "Ulaman", "Kurgal"][lich])
         }
         Source::Essence if class.is_jewel() => "Liquid emotion".into(),
-        Source::Essence => "Essence".into(),
+        Source::Essence => "Essence or alloy".into(),
         Source::Bloodforged => "Bloodforged".into(),
         Source::Rune(r) => class.pool_runes[r].clone(),
         Source::Transformed => "Betrayal of Aldur".into(),
@@ -925,7 +925,7 @@ fn mod_picker(
             .map_or(family.to_string(), group_label)
     };
     egui::ComboBox::from_id_salt("mod")
-        .selected_text(label(&w.family))
+        .selected_text(label(&w.group))
         .width(ui.available_width())
         .height(460.0)
         .truncate()
@@ -947,7 +947,7 @@ fn mod_picker(
             });
             let mut section = None;
             for (gi, g) in groups {
-                if used.contains(&g.name) && g.name != w.family {
+                if used.contains(&g.name) && g.name != w.group {
                     continue;
                 }
                 if section != Some(g.source) {
@@ -956,14 +956,14 @@ fn mod_picker(
                 }
                 let r = {
                     let text = labelled(ui, icons::mod_item(class, gi), group_label(g));
-                    ui.selectable_label(g.name == w.family, text)
+                    ui.selectable_label(g.name == w.group, text)
                 };
                 let r = match (class.only_essence(gi), vial_names(class, gi)) {
                     (Some(e), _) => r.on_hover_text(&e.currency),
                     (_, vials) if !vials.is_empty() => r.on_hover_text(vials),
                     _ => r,
                 };
-                if r.clicked() && g.name != w.family {
+                if r.clicked() && g.name != w.group {
                     *w = best_tier(class, gi, g, ilvl);
                 }
             }
@@ -976,7 +976,7 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
         .groups
         .iter()
         .enumerate()
-        .find(|(_, g)| g.name == w.family)
+        .find(|(_, g)| g.name == w.group)
     else {
         return;
     };
@@ -1006,7 +1006,8 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
                 icons::icon(ui, item, icons::SMALL);
             }
             muted(ui, from).on_hover_text(&g.tiers[0].stat);
-            if class.is_jewel() {
+            // An essence gives its mod at any item level.
+            if g.source == Source::Essence {
                 return;
             }
             ui.label(
@@ -1067,9 +1068,9 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
             ui.label(RichText::new(format!("ilvl: {level}")).color(level_color(level)));
         }
     });
-    if is_mixed_family(g) {
+    if is_mixed_group(g) {
         ui.label(
-            RichText::new("This family contains different mods. Any of them counts.")
+            RichText::new("This group contains different mods. Any of them counts.")
                 .small()
                 .color(style::LOW),
         );

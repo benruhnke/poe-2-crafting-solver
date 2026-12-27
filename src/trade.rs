@@ -144,7 +144,7 @@ fn also_wanted(class: &ItemClass, problem: &Problem, own: &[Kind]) -> Vec<Kind> 
     let mut out = Vec::new();
     for line in &problem.lines {
         let kinds = line.mods.iter().filter_map(|w| {
-            let group = class.pool.group_index(&w.family).ok()?;
+            let group = class.pool.group_index(&w.group).ok()?;
             let tiers = &class.pool.groups[group].tiers;
             let tier = tiers.iter().position(|t| t.level >= w.min_level)?;
             Some(Kind::Regular { group, tier })
@@ -480,7 +480,7 @@ mod tests {
         let data = data();
         let class = data.class("ring").unwrap();
         let wanted = |family: &str| problem::Wanted {
-            family: family.into(),
+            group: family.into(),
             min_level: 1,
         };
         let line = |count, families: &[&str]| problem::Line {

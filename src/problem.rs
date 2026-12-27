@@ -32,7 +32,7 @@ pub const FORGEMARK_MAX_ILVL: u32 = 64;
 
 // ----- game data -----
 
-/// An essence that adds a fixed mod, or a liquid emotion for jewels.
+/// An essence or alloy that adds a fixed mod, or a liquid emotion for jewels.
 #[derive(Clone, Debug)]
 pub struct EssenceMod {
     pub currency: String,
@@ -177,7 +177,7 @@ fn with_x(stat: &str) -> String {
     out + rest
 }
 
-/// Readable name of a mod family, e.g. "Fire Resistance".
+/// Readable name of a mod group, e.g. "Fire Resistance".
 pub fn group_label(g: &Group) -> String {
     if g.source == Source::Transformed {
         return g.name[TRANSFORMED.len()..].to_string();
@@ -197,8 +197,8 @@ pub fn group_label(g: &Group) -> String {
     parts.join(", ").replace(" ,", ",")
 }
 
-/// Does the family contain different mods (e.g. ignite, chill and shock duration)?
-pub fn is_mixed_family(g: &Group) -> bool {
+/// Does the group contain different mods (e.g. ignite, chill and shock duration)?
+pub fn is_mixed_group(g: &Group) -> bool {
     g.tiers
         .iter()
         .any(|t| without_numbers(&t.stat) != without_numbers(&g.tiers[0].stat))
@@ -260,64 +260,7 @@ impl ItemClass {
                 )
             })
             .collect();
-        let mut essences: Vec<EssenceMod> = Vec::new();
-        for r in rows
-            .iter()
-            .filter(|r| r.section == "essence" || r.section == "perfect_essence")
-        {
-            // "Strength, Dexterity or Intelligence" gives a random one of three. Alloys belong to an
-            // earlier league. The Mark is a step on the way, not a mod to keep.
-            if r.stat.contains(" or ") || r.name.contains("Alloy") || r.family == "EssenceAbyss" {
-                continue;
-            }
-            // The mod is one tier of a normal family, or one that only the essence gives.
-            let known = pool.groups[..normal]
-                .iter()
-                .position(|g| g.name == r.family);
-            let same = |g: usize| {
-                pool.groups[g]
-                    .tiers
-                    .iter()
-                    .position(|t| t.level == r.level && numbers(&t.stat) == numbers(&r.stat))
-            };
-            let (group, tier) = match known.and_then(|g| Some((g, same(g)?))) {
-                Some(x) => x,
-                None => {
-                    let name = format!("{}: {}", r.name, r.stat);
-                    let side = r.side()?;
-                    let group = pool.group_index(&name).unwrap_or_else(|_| {
-                        pool.groups.push(Group {
-                            tiers: vec![Tier {
-                                level: r.level,
-                                weight: 0.0,
-                                name: String::new(),
-                                stat: r.stat.clone(),
-                                tags: r.tags.clone(),
-                            }],
-                            name,
-                            families: r.families(),
-                            source: Source::Essence,
-                            side,
-                            max_quality: quality_bonus(&r.stat),
-                            more_affixes: affix_bonus(&r.stat),
-                        });
-                        pool.groups.len() - 1
-                    });
-                    (group, 0)
-                }
-            };
-            if !essences
-                .iter()
-                .any(|e| e.currency == r.name && e.group == group)
-            {
-                essences.push(EssenceMod {
-                    currency: r.name.clone(),
-                    perfect: r.section == "perfect_essence",
-                    group,
-                    tier,
-                });
-            }
-        }
+        let mut essences = add_essences(&mut pool, normal, rows, false)?;
         // Mods that a rune like Thrud's Might adds to the pool.
         let mut pool_runes: Vec<String> = Vec::new();
         for r in rows.iter().filter(|r| r.section == "rune") {
@@ -380,10 +323,6 @@ impl ItemClass {
             }
         }
         let conversions = [0, 1, 2, 3].map(|e| changes.conversions(&pool, e));
-        let changed =
-            |g: &Group, e: usize| g.tiers.iter().any(|t| changes.after(&t.stat, e).is_some());
-        let changed_by = (pool.groups.iter()).map(|g| [0, 1, 2, 3].map(|e| changed(g, e)));
-        let changed_by = changed_by.collect();
         let mut bloodvials: Vec<Bloodvial> = Vec::new();
         for r in rows.iter().filter(|r| r.section == "bloodforged") {
             let name = format!("Bloodforged: {}", r.stat);
@@ -414,6 +353,12 @@ impl ItemClass {
                 }),
             }
         }
+        // Last, so that the groups before them keep their numbers in saved crafts.
+        essences.extend(add_essences(&mut pool, normal, rows, true)?);
+        let changed =
+            |g: &Group, e: usize| g.tiers.iter().any(|t| changes.after(&t.stat, e).is_some());
+        let changed_by = (pool.groups.iter()).map(|g| [0, 1, 2, 3].map(|e| changed(g, e)));
+        let changed_by = changed_by.collect();
         Ok(ItemClass {
             id,
             name,
@@ -461,7 +406,7 @@ impl ItemClass {
     }
 
     /// Tiers that can roll at this item level, best first, as (index, number: T1, T2, ...). T1 is
-    /// the best tier of the family, whether or not the item level allows it.
+    /// the best tier of the group, whether or not the item level allows it.
     pub fn tiers(&self, group: usize, ilvl: u32) -> Vec<(usize, usize)> {
         let t = &self.pool.groups[group].tiers;
         (0..t.len())
@@ -486,6 +431,85 @@ impl ItemClass {
     }
 }
 
+/// The mods of all essences and liquid emotions, or of all alloys. A mod that is not a tier of one of
+/// the `normal` groups becomes a group of its own.
+fn add_essences(
+    pool: &mut ModPool,
+    normal: usize,
+    rows: &[ModRow],
+    alloys: bool,
+) -> Result<Vec<EssenceMod>, String> {
+    let mut out: Vec<EssenceMod> = Vec::new();
+    for r in rows
+        .iter()
+        .filter(|r| r.section == "essence" || r.section == "perfect_essence")
+        .filter(|r| is_alloy(&r.name) == alloys)
+    {
+        // "Strength, Dexterity or Intelligence" gives a random one of three. The Mark is a step on
+        // the way, not a mod to keep.
+        if r.stat.contains(" or ") || r.family == "EssenceAbyss" {
+            continue;
+        }
+        // The same stat can have another modifier level than when it rolls.
+        let known = pool.groups[..normal]
+            .iter()
+            .position(|g| g.name == r.family);
+        let tier_like = |g: usize| {
+            let tiers = &pool.groups[g].tiers;
+            let same = |t: &Tier| numbers(&t.stat) == numbers(&r.stat);
+            tiers
+                .iter()
+                .position(|t| t.level == r.level && same(t))
+                .or_else(|| {
+                    let text = without_numbers(&r.stat);
+                    tiers
+                        .iter()
+                        .position(|t| same(t) && without_numbers(&t.stat) == text)
+                })
+        };
+        let (group, tier) = match known.and_then(|g| Some((g, tier_like(g)?))) {
+            Some(x) => x,
+            None => {
+                let name = format!("{}: {}", r.name, r.stat);
+                let side = r.side()?;
+                let group = pool.group_index(&name).unwrap_or_else(|_| {
+                    pool.groups.push(Group {
+                        tiers: vec![Tier {
+                            level: r.level,
+                            weight: 0.0,
+                            name: String::new(),
+                            stat: r.stat.clone(),
+                            tags: r.tags.clone(),
+                        }],
+                        name,
+                        families: r.families(),
+                        source: Source::Essence,
+                        side,
+                        max_quality: quality_bonus(&r.stat),
+                        more_affixes: affix_bonus(&r.stat),
+                    });
+                    pool.groups.len() - 1
+                });
+                (group, 0)
+            }
+        };
+        if !out.iter().any(|e| e.currency == r.name && e.group == group) {
+            out.push(EssenceMod {
+                currency: r.name.clone(),
+                perfect: r.section == "perfect_essence",
+                group,
+                tier,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Alloys work like Perfect Essences.
+pub fn is_alloy(currency: &str) -> bool {
+    currency.ends_with(" Alloy")
+}
+
 /// FNV-1a, stable across Rust versions.
 pub fn fingerprint(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
@@ -495,6 +519,12 @@ pub fn fingerprint(text: &str) -> u64 {
 
 /// Maximum quality of ordinary base items, in percent.
 pub const NORMAL_QUALITY: u32 = 20;
+
+/// Catalysts needed for this much quality on a Rare item. Each adds a random 1 to 5%, depending on the
+/// item level: about 16 for 20% at high item levels (Ben).
+pub fn catalyst_count(quality: u32) -> usize {
+    (quality * 4).div_ceil(5) as usize
+}
 
 /// Factor on the weights of the enhanced mods when an Omen of Catalysing Exaltation uses up this
 /// much quality (20% or more). 5 at 20% and 7.5 at 40% are confirmed; the line through them for
@@ -527,7 +557,7 @@ pub fn takes_catalysts(class: &str) -> bool {
     ["amulet", "ring", "grasping_mail"].contains(&class)
 }
 
-/// The four fluxes and the family of the resistance they give.
+/// The four fluxes and the group of the resistance they give.
 pub const FLUXES: [(&str, &str); 4] = [
     ("Blazing Flux", "FireResistance"),
     ("Chilling Flux", "ColdResistance"),
@@ -543,7 +573,7 @@ pub const ALDUR_RUNES: [&str; 4] = [
     "Ire of Aldur",
     "Betrayal of Aldur",
 ];
-/// Families of the normal mods that a rune of Aldur can make.
+/// Groups of the normal mods that a rune of Aldur can make.
 const ELEMENTAL: [&str; 6] = [
     "FireDamage",
     "ColdDamage",
@@ -639,8 +669,9 @@ impl<'a> Changes<'a> {
 /// A mod that counts for a target line, at a modifier level of at least `min_level`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Wanted {
-    /// Name of the group.
-    pub family: String,
+    /// Name of the group. Saved solutions call it "family".
+    #[serde(rename = "family")]
+    pub group: String,
     pub min_level: u32,
 }
 
@@ -727,11 +758,11 @@ impl Problem {
     pub fn normalized(&self) -> Problem {
         let mut p = self.clone();
         p.methods.catalysts &= takes_catalysts(&self.class);
-        let families = || self.lines.iter().flat_map(|l| &l.mods).map(|w| &w.family);
+        let families = || self.lines.iter().flat_map(|l| &l.mods).map(|w| &w.group);
         p.methods.fluxes &= families().any(|f| FLUXES.iter().any(|x| x.1 == f));
         p.methods.aldur &=
             families().any(|f| f.starts_with(TRANSFORMED) || ELEMENTAL.iter().any(|e| f == e));
-        let key = |w: &Wanted| (w.family.clone(), w.min_level);
+        let key = |w: &Wanted| (w.group.clone(), w.min_level);
         for l in &mut p.lines {
             l.mods.sort_by_key(key);
         }
@@ -775,6 +806,17 @@ impl Problem {
             } else {
                 ""
             };
+        // Solutions from before these rules were known.
+        let mut rules = String::new();
+        if used
+            .iter()
+            .any(|r| matches!(&r.action.op, Op::Exalt { filter, .. } if filter.catalyst.is_some()))
+        {
+            rules += "16 catalysts per 20%\n";
+        }
+        if self.methods.lock {
+            rules += "Chaos shows one new mod\n";
+        }
         // Older solutions only know what to do with a bought fractured item if they could make one.
         let fractured = if self.makes_fractured(class) {
             ""
@@ -819,7 +861,7 @@ impl Problem {
         problem.base = None;
         let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
         Ok(format!(
-            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{start}{limit}{fractured}{bloodmarks}{runes}{}",
+            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{start}{limit}{rules}{fractured}{bloodmarks}{runes}{}",
             class.fingerprint,
             prices.join("\n")
         ))
@@ -835,7 +877,7 @@ impl Problem {
         let wanted = |g: &usize| {
             let name = &class.pool.groups[*g].name;
             let mut mods = self.lines.iter().flat_map(|l| &l.mods);
-            mods.any(|w| w.family == *name)
+            mods.any(|w| w.group == *name)
         };
         let vials = class.bloodvials.iter();
         vials.filter(|v| v.groups.iter().any(wanted)).collect()
@@ -885,20 +927,18 @@ impl Problem {
                     l.mods.len()
                 ));
             }
-            let first = class.pool.group_index(&l.mods[0].family)?;
+            let first = class.pool.group_index(&l.mods[0].group)?;
             for w in &l.mods {
-                let g = &class.pool.groups[class.pool.group_index(&w.family)?];
+                let g = &class.pool.groups[class.pool.group_index(&w.group)?];
                 if g.side != class.pool.groups[first].side {
                     return Err("One line can't mix prefixes and suffixes.".into());
                 }
-                if seen.contains(&&w.family) {
+                if seen.contains(&&w.group) {
                     return Err(format!("{} is used twice.", group_label(g)));
                 }
-                if !g
-                    .tiers
-                    .iter()
-                    .any(|t| t.level >= w.min_level && t.level <= self.ilvl)
-                {
+                let priced = |e: &EssenceMod| data.prices.get(&e.currency).is_ok();
+                let from_essence = g.source == Source::Essence || self.gives(class, w).any(priced);
+                if self.needs_essence(class, w) && !from_essence {
                     return Err(format!(
                         "{} needs a higher item level at the wanted tier.",
                         group_label(g)
@@ -913,7 +953,7 @@ impl Problem {
                     }
                     Source::Essence => {
                         let e = &class
-                            .only_essence(class.pool.group_index(&w.family)?)
+                            .only_essence(class.pool.group_index(&w.group)?)
                             .ok_or("unknown essence")?
                             .currency;
                         if !self.methods.essences {
@@ -930,7 +970,7 @@ impl Problem {
                         })?;
                     }
                     Source::Bloodforged => {
-                        let group = class.pool.group_index(&w.family)?;
+                        let group = class.pool.group_index(&w.group)?;
                         let mut vials = class.bloodvials_for(group);
                         if !vials.any(|v| data.prices.get(&v.name).is_ok()) {
                             return Err(format!(
@@ -957,7 +997,7 @@ impl Problem {
                     }
                     _ => {}
                 }
-                seen.push(&w.family);
+                seen.push(&w.group);
             }
             needed[class.pool.groups[first].side as usize] += l.count;
         }
@@ -1024,7 +1064,7 @@ impl Problem {
     fn needed(&self, class: &ItemClass) -> Result<[usize; 2], String> {
         let mut needed = [0; 2];
         for l in self.lines.iter().filter(|l| !l.mods.is_empty()) {
-            let group = class.pool.group_index(&l.mods[0].family)?;
+            let group = class.pool.group_index(&l.mods[0].group)?;
             needed[class.pool.groups[group].side as usize] += l.count;
         }
         Ok(needed)
@@ -1092,7 +1132,11 @@ impl Problem {
         bloodforged: usize,
     ) -> Result<bool, String> {
         // All mods in a row, each taken or not.
-        fn go(lines: &[(usize, Vec<&Group>)], taken: &mut Vec<Group>, left: [usize; 3]) -> bool {
+        fn go(
+            lines: &[(usize, Vec<(&Group, bool)>)],
+            taken: &mut Vec<Group>,
+            left: [usize; 3],
+        ) -> bool {
             let Some((&(count, ref mods), rest)) = lines.split_first() else {
                 return true;
             };
@@ -1102,8 +1146,9 @@ impl Problem {
             if mods.len() < count {
                 return false;
             }
-            let (g, others) = (mods[0], mods[1..].to_vec());
+            let ((g, from_essence), others) = (mods[0], mods[1..].to_vec());
             let uses = match g.source {
+                Source::Normal if from_essence => [0, 1, 0],
                 Source::Desecration(_) => [1, 0, 0],
                 Source::Essence => [0, 1, 0],
                 Source::Bloodforged => [0, 0, 1],
@@ -1126,7 +1171,10 @@ impl Problem {
             }
             go(&next, taken, left)
         }
-        let group = |w: &Wanted| Ok(&class.pool.groups[class.pool.group_index(&w.family)?]);
+        let group = |w: &Wanted| {
+            let g = &class.pool.groups[class.pool.group_index(&w.group)?];
+            Ok((g, self.needs_essence(class, w)))
+        };
         let lines = self
             .with_equivalents(class)?
             .iter()
@@ -1176,7 +1224,7 @@ impl Problem {
             for l in &self.lines {
                 let mut left = 0;
                 for w in &l.mods {
-                    let group = class.pool.group_index(&w.family)?;
+                    let group = class.pool.group_index(&w.group)?;
                     let new = |c: &&Conversion| !self.wanted(&class.pool.groups[c.from].name);
                     let new = self.equivalents(class, group, e).filter(new).count();
                     let stays = class.pool.groups[group].source != Source::Transformed
@@ -1202,14 +1250,14 @@ impl Problem {
     /// the same kind.
     pub fn most_per_line(&self, class: &ItemClass) -> Vec<usize> {
         let lines = self.with_equivalents(class);
-        let real = |w: &&Wanted| !w.family.starts_with(TRANSFORMED);
+        let real = |w: &&Wanted| !w.group.starts_with(TRANSFORMED);
         let count = |l: &Line| l.mods.iter().filter(real).count();
         lines.unwrap_or_default().iter().map(count).collect()
     }
 
-    fn wanted(&self, family: &str) -> bool {
+    fn wanted(&self, group: &str) -> bool {
         let mut mods = self.lines.iter().flat_map(|l| &l.mods);
-        mods.any(|w| w.family == family)
+        mods.any(|w| w.group == group)
     }
 
     /// The runes like Thrud's Might whose mods are wanted, as indices into `ItemClass::pool_runes`.
@@ -1243,7 +1291,7 @@ impl Problem {
         let mut transformed = false;
         for l in &self.lines {
             transformed |= l.count > l.mods.len()
-                || (l.mods.iter()).any(|w| w.family.starts_with(TRANSFORMED));
+                || (l.mods.iter()).any(|w| w.group.starts_with(TRANSFORMED));
         }
         Ok(self.pool_runes(class).len()
             + usize::from(self.needs_suffix(class)?)
@@ -1261,7 +1309,7 @@ impl Problem {
         let mut used: Vec<usize> = Vec::new();
         for l in &mut lines {
             for w in l.mods.clone() {
-                let group = class.pool.group_index(&w.family)?;
+                let group = class.pool.group_index(&w.group)?;
                 let tiers = &class.pool.groups[group].tiers;
                 for c in self.equivalents(class, group, element) {
                     let good = |k: &usize| tiers[*k].level >= w.min_level;
@@ -1272,7 +1320,7 @@ impl Problem {
                     if !used.contains(&c.from) && !self.wanted(&x.name) {
                         used.push(c.from);
                         l.mods.push(Wanted {
-                            family: x.name.clone(),
+                            group: x.name.clone(),
                             min_level: x.tiers[tier].level,
                         });
                     }
@@ -1295,7 +1343,7 @@ impl Problem {
         }
         for (e, (flux, family)) in FLUXES.into_iter().enumerate() {
             let line = |f: &str| {
-                let has = |l: &Line| l.mods.iter().any(|w| w.family == f);
+                let has = |l: &Line| l.mods.iter().any(|w| w.group == f);
                 self.lines.iter().position(has)
             };
             let Some(own) = line(family) else { continue };
@@ -1326,18 +1374,18 @@ impl Problem {
             let [from, to] = [c.from, c.to].map(|g| &class.pool.groups[g]);
             let mut mods = self.lines.iter().flat_map(|l| &l.mods);
             let min = mods
-                .find(|w| w.family == to.name)
+                .find(|w| w.group == to.name)
                 .map_or(0, |w| w.min_level);
             let good = |t: &usize| to.tiers[c.tiers[*t]].level >= min;
             let level = (0..from.tiers.len())
                 .find(good)
                 .map(|t| from.tiers[t].level);
             let min_level = level.unwrap_or(u32::MAX);
-            match out.iter_mut().find(|w| w.family == from.name) {
+            match out.iter_mut().find(|w| w.group == from.name) {
                 Some(w) => w.min_level = w.min_level.min(min_level),
                 None if self.wanted(&from.name) => {}
                 None => out.push(Wanted {
-                    family: from.name.clone(),
+                    group: from.name.clone(),
                     min_level,
                 }),
             }
@@ -1361,10 +1409,39 @@ impl Problem {
         Ok(usize::from(essences.iter().any(|e| !e.perfect)) + families.len())
     }
 
+    /// The allowed essences that give a wanted mod at a good tier.
+    fn gives<'a>(
+        &'a self,
+        class: &'a ItemClass,
+        w: &'a Wanted,
+    ) -> impl Iterator<Item = &'a EssenceMod> {
+        // Normal essences are only for Magic items.
+        let magic = self.start_rarity(class).is_ok_and(|r| r != Rarity::Rare);
+        class.essences.iter().filter(move |e| {
+            let g = &class.pool.groups[e.group];
+            self.methods.essences
+                && g.name == w.group
+                && g.tiers[e.tier].level >= w.min_level
+                && (e.perfect || magic)
+        })
+    }
+
+    /// Is the mod too good to roll at this item level, or can it never roll? An essence gives its mod
+    /// at any item level.
+    fn needs_essence(&self, class: &ItemClass, w: &Wanted) -> bool {
+        class.pool.groups.iter().any(|g| {
+            g.name == w.group
+                && (g.source == Source::Essence || !g.has_tier(w.min_level, self.ilvl))
+        })
+    }
+
     /// Lowest item level on which every wanted mod can have its lowest accepted tier.
     pub fn min_ilvl(&self, class: &ItemClass) -> u32 {
         let lowest = |w: &Wanted| {
-            let g = class.pool.groups.iter().find(|g| g.name == w.family)?;
+            if self.gives(class, w).next().is_some() {
+                return None;
+            }
+            let g = class.pool.groups.iter().find(|g| g.name == w.group)?;
             g.tiers.iter().map(|t| t.level).find(|&l| l >= w.min_level)
         };
         self.lines
@@ -1382,7 +1459,7 @@ impl Problem {
             let wanted = |g: &Group| {
                 lines
                     .iter()
-                    .any(|l| l.mods.iter().any(|w| w.family == g.name))
+                    .any(|l| l.mods.iter().any(|w| w.group == g.name))
             };
             class
                 .pool
@@ -1450,7 +1527,7 @@ impl Problem {
         let mut needed = 0;
         for l in &self.lines {
             needed += match l.mods.first() {
-                Some(w) if class.pool.groups[class.pool.group_index(&w.family)?].side == g.side => {
+                Some(w) if class.pool.groups[class.pool.group_index(&w.group)?].side == g.side => {
                     l.count
                 }
                 _ => 0,
@@ -1460,14 +1537,13 @@ impl Problem {
             .lines
             .iter()
             .flat_map(|l| &l.mods)
-            .any(|w| w.family == g.name);
+            .any(|w| w.group == g.name);
         let useful = self.methods.essences
             && !self.catalysts(class).is_empty()
             && self.max_quality(class)? < QUALITY_CAP
             && !wanted
             && needed < self.max_affixes(class)?[g.side as usize]
             && self.can_exist(class, 1, 0, 1)?
-            && g.tiers[e.tier].level <= self.ilvl
             && data.prices.get(&e.currency).is_ok();
         Ok(useful.then_some(e))
     }
@@ -1483,7 +1559,7 @@ impl Problem {
         let mut qualities = vec![NORMAL_QUALITY, 40, base];
         let target_raises = self.lines.iter().flat_map(|l| &l.mods).any(|w| {
             let mut groups = class.pool.groups.iter();
-            groups.any(|g| g.name == w.family && g.max_quality > 0)
+            groups.any(|g| g.name == w.group && g.max_quality > 0)
         });
         if target_raises || self.breach(data, class)?.is_some() {
             qualities.push((base + 20).min(QUALITY_CAP));
@@ -1513,7 +1589,7 @@ impl Problem {
             let enhanced = |w: &Wanted| {
                 let groups = class.pool.groups.iter();
                 groups
-                    .filter(|g| g.name == w.family && g.source == Source::Normal)
+                    .filter(|g| g.name == w.group && g.source == Source::Normal)
                     .any(|g| g.tiers.iter().any(|t| t.tags.contains(&c.tag)))
             };
             self.methods.catalysts && self.lines.iter().flat_map(|l| &l.mods).any(enhanced)
@@ -1545,7 +1621,7 @@ impl Problem {
         for (k, l) in lines.iter().enumerate() {
             let first = targets.len();
             for (n, w) in l.mods.iter().enumerate() {
-                let group = pool.group_index(&w.family)?;
+                let group = pool.group_index(&w.group)?;
                 if pool.groups[group].source == Source::Transformed {
                     continue;
                 }
@@ -1790,7 +1866,7 @@ impl Problem {
                     });
                     let quality = catalyst.map_or(vec![], |c| {
                         // 1% each.
-                        vec![catalysts[c].0.clone(); catalysts[c].1.quality as usize]
+                        vec![catalysts[c].0.clone(); catalyst_count(catalysts[c].1.quality)]
                     });
                     let o = [
                         catalyst.map_or(vec![], |_| s("Omen of Catalysing Exaltation")),
@@ -1917,7 +1993,7 @@ impl Problem {
             let e = FLUXES.iter().position(|f| f.0 == flux).unwrap_or_default();
             let mut not_with = Vec::new();
             for w in self.lines.iter().flat_map(|l| &l.mods).chain(&helpers) {
-                let g = class.pool.group_index(&w.family)?;
+                let g = class.pool.group_index(&w.group)?;
                 if class.changed_by[g][e] && !conversions.iter().any(|c| c.from == g) {
                     not_with.push(g);
                 }
@@ -2001,7 +2077,7 @@ impl Problem {
             // has no slot to spare; more than 3 such hits at once are hopeless.
             let mut needed = [0usize; 2];
             for l in &self.lines {
-                needed[class.pool.groups[class.pool.group_index(&l.mods[0].family)?].side
+                needed[class.pool.groups[class.pool.group_index(&l.mods[0].group)?].side
                     as usize] += l.count;
             }
             let mut max = self.max_affixes(class)?;
@@ -2073,8 +2149,8 @@ impl Problem {
         let rare_only = self.start_rarity(class)? == Rarity::Rare;
         let lines = self.with_equivalents(class)?;
         for w in lines.iter().flat_map(|l| &l.mods) {
-            let group = class.pool.group_index(&w.family)?;
-            if two_needed && class.pool.groups[group].source == Source::Normal {
+            let group = class.pool.group_index(&w.group)?;
+            if two_needed && !self.needs_essence(class, w) {
                 continue;
             }
             for perfect in [false, true] {
@@ -2123,7 +2199,7 @@ impl Problem {
             .filter(|g| {
                 self.lines
                     .iter()
-                    .any(|l| l.mods.iter().any(|w| w.family == g.name))
+                    .any(|l| l.mods.iter().any(|w| w.group == g.name))
             })
             .collect();
         let shares = |l: usize| {
@@ -2454,7 +2530,20 @@ pub fn solve_with(
 /// A proper policy to start policy iteration from: exalt until full, then use what gives the
 /// missing special mods, then restart.
 fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy, String> {
-    let source = |i: usize| model.pool.groups[model.targets[i].group].source;
+    let source = |i: usize| {
+        let t = &model.targets[i];
+        match &model.pool.groups[t.group] {
+            // Only an essence gives a tier that needs a higher item level.
+            g if g.source == Source::Normal && !g.has_tier(t.min_level, model.ilvl) => {
+                Source::Essence
+            }
+            g => g.source,
+        }
+    };
+    let from_essence = |group: usize| match model.target_of_group(group) {
+        Some(i) => source(i) == Source::Essence,
+        None => model.pool.groups[group].source == Source::Essence,
+    };
     let choose = |s: &State| -> Vec<&'static str> {
         // Special targets that are still useful.
         let missing = |wanted: fn(Source) -> bool| {
@@ -2526,12 +2615,10 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
             side: None,
             count: 1,
         } if filter.min_level == 0 && filter.catalyst.is_none() => "exalt",
-        Op::Essence { group, .. } if model.pool.groups[group].source == Source::Essence => {
-            "essence"
-        }
+        Op::Essence { group, .. } if from_essence(group) => "essence",
         Op::PerfectEssence {
             group, side: None, ..
-        } if model.pool.groups[group].source == Source::Essence => "perfect essence",
+        } if from_essence(group) => "perfect essence",
         Op::CraftedRune => "rune",
         Op::PoolRune => "pool rune",
         Op::SuffixRune => "suffix rune",

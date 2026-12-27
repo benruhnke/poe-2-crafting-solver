@@ -14,14 +14,16 @@
 
 use crate::data::Side;
 use crate::model::{Action, Model, Op, State};
+use std::collections::HashMap;
 
 /// Actions with the same currency that differ only in the side omen.
 ///
 /// Different currencies and tiers show unrelated results. A side omen shows a new one only if it
 /// forces the change to the other side; otherwise it shows the same as the currency alone (Ben, from
-/// PoE 1, assumed for PoE 2).
+/// PoE 1, assumed for PoE 2). A Chaos Orb with an omen that changes which mod it removes still adds the
+/// same mod, if there is room on both sides.
 #[derive(Clone, Debug, Default)]
-pub struct Family {
+pub struct Variants {
     /// Without a side omen.
     pub plain: Option<usize>,
     /// With the omen for prefixes and for suffixes.
@@ -32,8 +34,8 @@ pub struct Family {
 #[derive(Clone, Debug)]
 pub struct Foresight {
     actions: Vec<Action>,
-    families: Vec<Family>,
-    /// Sets of families that are compared; the player picks one set per Lock.
+    variants: Vec<Variants>,
+    /// Sets of variants that are compared; the player picks one set per Lock.
     setups: Vec<Vec<usize>>,
     /// Cost of clearing the foresight without changing the modifiers.
     pub clear_cost: f64,
@@ -110,7 +112,7 @@ fn without_side(op: &Op) -> (Op, Option<Side>) {
 impl Foresight {
     pub fn new(actions: &[Action], clear_cost: f64) -> Foresight {
         let mut keys: Vec<String> = Vec::new();
-        let mut families: Vec<Family> = Vec::new();
+        let mut variants: Vec<Variants> = Vec::new();
         // Number of mods and catalyst, for Exalted Orbs.
         let mut kinds: Vec<Option<(u8, Option<usize>)>> = Vec::new();
         for (a, x) in actions.iter().enumerate().filter(|x| can_foresee(&x.1.op)) {
@@ -118,16 +120,16 @@ impl Foresight {
             let key = format!("{plain:?}");
             let i = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
                 keys.push(key);
-                families.push(Family::default());
+                variants.push(Variants::default());
                 kinds.push(match &x.op {
                     Op::Exalt { filter, count, .. } => Some((*count, filter.catalyst)),
                     _ => None,
                 });
-                families.len() - 1
+                variants.len() - 1
             });
             match side {
-                None => families[i].plain = Some(a),
-                Some(s) => families[i].sided[s as usize] = Some(a),
+                None => variants[i].plain = Some(a),
+                Some(s) => variants[i].sided[s as usize] = Some(a),
             }
         }
         // How an Exalt with Greater or Catalysing Exaltation is related to the same orb without is
@@ -137,7 +139,7 @@ impl Foresight {
         ways.sort_unstable();
         ways.dedup();
         let set = |way: Option<(u8, Option<usize>)>| -> Vec<usize> {
-            (0..families.len())
+            (0..variants.len())
                 .filter(|&i| kinds[i].is_none() || kinds[i] == way)
                 .collect()
         };
@@ -148,15 +150,15 @@ impl Foresight {
         };
         Foresight {
             actions: actions.to_vec(),
-            families,
+            variants,
             setups,
             clear_cost,
         }
     }
 
     pub fn actions(&self) -> impl Iterator<Item = usize> {
-        let of = |f: &Family| f.sided.into_iter().chain([f.plain]).flatten();
-        self.families.iter().flat_map(of)
+        let of = |f: &Variants| f.sided.into_iter().chain([f.plain]).flatten();
+        self.variants.iter().flat_map(of)
     }
 
     /// The best use of the foresight on an item, or `None` if it costs `goal` or more.
@@ -171,16 +173,16 @@ impl Foresight {
         limit: f64,
         goal: f64,
     ) -> Option<Use> {
-        let families: Vec<Vec<Seen>> = self
-            .families
+        let variants: Vec<Vec<Seen>> = self
+            .variants
             .iter()
-            .map(|f| self.family_minimum(f, model, s, &outcomes, &state, limit))
+            .map(|f| self.variants_minimum(f, model, s, &outcomes, &state, limit))
             .collect();
         let mut best: Option<Use> = None;
         for setup in &self.setups {
             let mut list = Vec::new();
             for (slot, &f) in setup.iter().enumerate() {
-                list.extend(families[f].iter().map(|x| Seen { slot, ..*x }));
+                list.extend(variants[f].iter().map(|x| Seen { slot, ..*x }));
             }
             let clear = cheapest(&mut list, setup.len(), limit);
             let cost = list.iter().map(|x| x.chance * x.cost).sum::<f64>() + clear * limit;
@@ -201,10 +203,10 @@ impl Foresight {
         best
     }
 
-    /// The cheapest acceptable result within a family, as the results of a single slot.
-    fn family_minimum<'a>(
+    /// The cheapest acceptable result within the variants of a currency, as the results of a single slot.
+    fn variants_minimum<'a>(
         &self,
-        f: &Family,
+        f: &Variants,
         model: &Model,
         s: &State,
         outcomes: &impl Fn(usize) -> Option<Vec<Outcome>>,
@@ -237,6 +239,24 @@ impl Foresight {
             show(&mut list, 0, p, &law);
             list.retain(|x| x.cost < limit);
             return list;
+        }
+        if let Some(cases) = chaos_cases(model, s, &self.actions[p].op, &law, state) {
+            let mut out = Vec::new();
+            for c in cases {
+                let mut list = Vec::new();
+                show(&mut list, 0, p, &c.shown);
+                if let Some((a, other)) = &laws[1 - c.side] {
+                    // The same mod may not fit while the other one is still there.
+                    let other = if c.other.is_empty() { other } else { &c.other };
+                    show(&mut list, 1, *a, other);
+                }
+                cheapest(&mut list, 2, limit);
+                out.extend(list.into_iter().map(|x| Seen {
+                    chance: c.chance * x.chance,
+                    ..x
+                }));
+            }
+            return out;
         }
         let (sides, mixed) = split(model, s, &self.actions[p].op, &law, state);
         let mut out = Vec::new();
@@ -271,6 +291,96 @@ impl Foresight {
             case(rest, list);
         }
         out
+    }
+}
+
+/// What a Chaos Orb shows: it removes a mod of `side` and adds a certain one.
+struct ChaosCase {
+    chance: f64,
+    side: usize,
+    /// Results without an omen, and with the omen for the other side. Their chances add up to 1.
+    shown: Vec<Outcome>,
+    other: Vec<Outcome>,
+}
+
+/// The cases of a Chaos Orb on an item with room on both sides, where the added mod is the same with
+/// and without an omen. `None` for everything else.
+fn chaos_cases<'a>(
+    model: &Model,
+    s: &State,
+    op: &Op,
+    law: &[Outcome],
+    state: &impl Fn(usize) -> &'a State,
+) -> Option<Vec<ChaosCase>> {
+    let Op::Chaos {
+        filter,
+        side: None,
+        whittle: false,
+    } = op
+    else {
+        return None;
+    };
+    let sides = [Side::Prefix, Side::Suffix];
+    if sides
+        .iter()
+        .any(|&x| model.count(s, x) >= model.slots(s, x))
+    {
+        return None;
+    }
+    let known: HashMap<&State, &Outcome> = law.iter().map(|x| (state(x.2), x)).collect();
+    // Per side of the removed mod: the added mod and what the item is then.
+    let mut added: [Vec<(Added, Vec<Outcome>)>; 2] = [Vec::new(), Vec::new()];
+    let removed = model.remove_dist(s, None, false);
+    let before = model.count(s, Side::Prefix);
+    for (n, p) in &removed {
+        let list = &mut added[usize::from(model.count(n, Side::Prefix) == before)];
+        for (x, q) in model.add_dist(n, *filter, None) {
+            let key = Added::new(n, &x);
+            let (after, _, id) = known.get(&model.project(x))?;
+            let result = (*after, p * q, *id);
+            match list.iter_mut().find(|l| l.0 == key) {
+                Some(l) => l.1.push(result),
+                None => list.push((key, vec![result])),
+            }
+        }
+    }
+    let scaled = |list: &[Outcome]| -> (f64, Vec<Outcome>) {
+        let total: f64 = list.iter().map(|x| x.1).sum();
+        let one = list.iter().map(|x| (x.0, x.1 / total, x.2));
+        (total, one.collect())
+    };
+    let mut out = Vec::new();
+    for side in 0..2 {
+        for (key, list) in &added[side] {
+            let (chance, shown) = scaled(list);
+            let same = added[1 - side].iter().find(|x| x.0 == *key);
+            out.push(ChaosCase {
+                chance,
+                side,
+                shown,
+                other: same.map_or(vec![], |x| scaled(&x.1).1),
+            });
+        }
+    }
+    Some(out)
+}
+
+/// The mod that was added, as far as the states tell.
+#[derive(PartialEq)]
+enum Added {
+    Target(usize, u8, u8),
+    Junk(usize, Option<usize>),
+}
+
+impl Added {
+    fn new(before: &State, after: &State) -> Added {
+        let target = (0..after.tgt.len()).find(|&i| after.tgt[i] != before.tgt[i]);
+        if let Some(i) = target {
+            return Added::Target(i, after.tgt[i], after.tgt_lvl[i]);
+        }
+        let differs = |x: &[u8], y: &[u8]| x.iter().zip(y).position(|(a, b)| a != b);
+        let class = differs(&before.junk, &after.junk).expect("a mod was added");
+        Added::Junk(class, differs(&before.hist, &after.hist))
     }
 }
 
@@ -441,9 +551,9 @@ mod tests {
             annul,
         ];
         let f = Foresight::new(&actions, 1.0);
-        assert_eq!(f.families.len(), 4);
-        assert_eq!(f.families[0].plain, Some(0));
-        assert_eq!(f.families[0].sided, [None, Some(1)]);
+        assert_eq!(f.variants.len(), 4);
+        assert_eq!(f.variants[0].plain, Some(0));
+        assert_eq!(f.variants[0].sided, [None, Some(1)]);
         // One way to use Exalted Orbs per Lock, always together with the Annulment.
         assert_eq!(f.setups, [vec![0, 3], vec![2, 3], vec![1, 3]]);
     }

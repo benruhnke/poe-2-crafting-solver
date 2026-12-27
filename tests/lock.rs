@@ -97,6 +97,8 @@ fn actions(lock: Option<f64>) -> Vec<Action> {
         a("Annul + Sinistral", annul(PRE), 15.0),
         a("Annul + Dextral", annul(SUF), 14.0),
         a("Chaos", chaos(0, None, false), 4.0),
+        a("Chaos + Sinistral", chaos(0, PRE, false), 7.0),
+        a("Chaos + Dextral", chaos(0, SUF, false), 6.0),
         a("Greater Chaos", chaos(35, None, false), 9.0),
         a("Fracture", Op::Fracture, 20.0),
         a("Bone", bone(0, None, false, None), 25.0),
@@ -122,14 +124,86 @@ fn simple_policy(m: &Model, mdp: &Mdp) -> Policy {
 /// Results of an action: (cost, chance, does it change prefixes, suffixes).
 type Shown = Vec<(f64, f64, [bool; 2])>;
 
+/// Cases of a Chaos Orb by the side of the removed mod: chance of a case, then the results in this case
+/// without an omen and with the omen for the other side.
+type Cases = Vec<(f64, Vec<(f64, f64)>, Vec<(f64, f64)>)>;
+
+/// With an omen the orb removes a mod of the other side. With room on both sides it still adds the same
+/// mod, if that one fits.
+fn chaos_together(m: &Model, s: &State, cost: impl Fn(&State) -> f64) -> Cases {
+    let sides = [Side::Prefix, Side::Suffix];
+    if s.rarity != Rarity::Rare {
+        return vec![];
+    }
+    let open = sides.iter().all(|&x| m.count(s, x) < m.slots(s, x));
+    // The new mod, by its place in the state.
+    let new = |n: &State, x: &State| {
+        let t: Vec<u8> = n.tgt.iter().zip(&x.tgt).map(|(a, b)| b - a).collect();
+        let j: Vec<u8> = n.junk.iter().zip(&x.junk).map(|(a, b)| b - a).collect();
+        (t, j)
+    };
+    // (side, chance of this removal on its side, chance of the side, new mod, chance, state)
+    let mut all = Vec::new();
+    for (k, &side) in sides.iter().enumerate() {
+        let gone = m.remove_dist(s, Some(side), false);
+        let share = m
+            .remove_dist(s, None, false)
+            .iter()
+            .filter(|(n, _)| m.count(n, side) < m.count(s, side))
+            .map(|x| x.1)
+            .sum::<f64>();
+        for (n, p) in &gone {
+            for (x, q) in m.add_dist(n, min(0), None) {
+                all.push((k, *p, share, new(n, &x), q, x));
+            }
+        }
+    }
+    let mut kinds: Vec<(usize, Option<(Vec<u8>, Vec<u8>)>)> = all
+        .iter()
+        .map(|x| (x.0, Some(x.3.clone()).filter(|_| open)))
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    let given =
+        |k: usize, kind: Option<&(Vec<u8>, Vec<u8>)>, price: f64| -> (f64, Vec<(f64, f64)>) {
+            let fits = all
+                .iter()
+                .filter(|x| x.0 == k && kind.is_none_or(|y| x.3 == *y));
+            let list: Vec<(f64, f64)> = fits
+                .map(|x| (price + cost(&m.project(x.5.clone())), x.1 * x.4))
+                .collect();
+            let sum: f64 = list.iter().map(|x| x.1).sum();
+            (sum, list.into_iter().map(|x| (x.0, x.1 / sum)).collect())
+        };
+    let share = |k: usize| all.iter().find(|x| x.0 == k).map_or(0.0, |x| x.2);
+    kinds
+        .iter()
+        .map(|(k, kind)| {
+            let (p, plain) = given(*k, kind.as_ref(), 4.0);
+            let price = [7.0, 6.0][1 - k];
+            let (same, mut other) = given(1 - k, kind.as_ref(), price);
+            if same == 0.0 {
+                other = given(1 - k, None, price).1;
+            }
+            (share(*k) * p, plain, other)
+        })
+        .collect()
+}
+
 /// E[min(limit, all results the Lock shows)], from P(all > x) between the possible values.
 /// `groups`: the same orb without an omen, with the omen for prefixes and for suffixes.
-fn expected_minimum(groups: &[[&Shown; 3]], limit: f64) -> f64 {
+fn expected_minimum(groups: &[[&Shown; 3]], chaos: &Cases, limit: f64) -> f64 {
     let mut values: Vec<f64> = groups
         .iter()
         .flatten()
         .flat_map(|x| x.iter())
         .map(|x| x.0)
+        .chain(
+            chaos
+                .iter()
+                .flat_map(|c| c.1.iter().chain(&c.2))
+                .map(|x| x.0),
+        )
         .collect();
     values.retain(|&x| x < limit);
     values.push(limit);
@@ -154,7 +228,16 @@ fn expected_minimum(groups: &[[&Shown; 3]], limit: f64) -> f64 {
             let high = plain.iter().filter(|o| o.0 > x);
             high.map(|o| o.1 * with_omens(o.2)).sum()
         };
-        groups.iter().map(group).product()
+        let high = |l: &[(f64, f64)]| l.iter().filter(|o| o.0 > x).map(|o| o.1).sum::<f64>();
+        let case = |c: &(f64, Vec<(f64, f64)>, Vec<(f64, f64)>)| {
+            c.0 * high(&c.1) * if c.2.is_empty() { 1.0 } else { high(&c.2) }
+        };
+        let chaos = if chaos.is_empty() {
+            1.0
+        } else {
+            chaos.iter().map(case).sum()
+        };
+        chaos * groups.iter().map(group).product::<f64>()
     };
     let steps = values.windows(2).map(|w| above(w[0]) * (w[1] - w[0]));
     values[0] + steps.sum::<f64>()
@@ -211,7 +294,6 @@ fn value_iteration(m: &Model, mdp: &Mdp, acts: &[Action]) -> Vec<f64> {
                     "Transmute",
                     "Augment",
                     "Regal",
-                    "Chaos",
                     "Greater Chaos",
                     "Fracture",
                     "Flux",
@@ -224,6 +306,8 @@ fn value_iteration(m: &Model, mdp: &Mdp, acts: &[Action]) -> Vec<f64> {
                     get("Annul + Sinistral"),
                     get("Annul + Dextral"),
                 ]);
+                let after = |x: &State| v[mdp.index[x]];
+                let chaos = chaos_together(m, &mdp.states[s], after);
                 // Exalts with or without Greater Exaltation.
                 let mut other = groups.clone();
                 groups.push([
@@ -232,7 +316,8 @@ fn value_iteration(m: &Model, mdp: &Mdp, acts: &[Action]) -> Vec<f64> {
                     get("Exalt + Dextral"),
                 ]);
                 other.push([get("Exalt + Greater"), &none, &none]);
-                let best = expected_minimum(&groups, limit).min(expected_minimum(&other, limit));
+                let best = expected_minimum(&groups, &chaos, limit)
+                    .min(expected_minimum(&other, &chaos, limit));
                 new = new.min(lock + best);
             }
             change = change.max((new - v[s]).abs() / new);

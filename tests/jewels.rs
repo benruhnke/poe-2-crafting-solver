@@ -15,7 +15,7 @@ fn data() -> GameData {
 
 fn jewel(class: &str, forgemarks: bool, lines: &[(usize, &[&str])]) -> Problem {
     let wanted = |f: &&str| Wanted {
-        family: f.to_string(),
+        group: f.to_string(),
         min_level: 1,
     };
     Problem {

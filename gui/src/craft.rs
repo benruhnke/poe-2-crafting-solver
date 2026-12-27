@@ -10,7 +10,7 @@ use poe_calc::craft::{
 use poe_calc::data::{Side, Source};
 use poe_calc::import::{is_item, read_item};
 use poe_calc::model::{ALDUR_RUNE, Op, POOL_RUNE, SUFFIX_RUNE};
-use poe_calc::problem::{GameData, Recipe, group_label};
+use poe_calc::problem::{EssenceMod, GameData, Recipe, group_label};
 use poe_calc::solution::Solution;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -1102,8 +1102,14 @@ impl CraftScreen {
             let ilvl = b.solution.header.problem.ilvl;
             kinds.extend(
                 b.class
-                    .tiers(group, ilvl)
+                    .tiers(group, u32::MAX)
                     .into_iter()
+                    .filter(|(t, _)| {
+                        // An essence gives its mod at any item level.
+                        let given = |e: &EssenceMod| e.group == group && e.tier == *t;
+                        b.class.pool.groups[group].tiers[*t].level <= ilvl
+                            || b.class.essences.iter().any(given)
+                    })
                     .map(|(tier, _)| Kind::Regular { group, tier }),
             );
         }
@@ -1260,7 +1266,7 @@ const OTHER: &str = "A wanted mod at a too low tier doesn't belong here: it bloc
 
 type AddOption = (ItemMod, Option<f64>, Option<f64>);
 
-/// Possible new mods, one row per family with a button for each tier. Wanted and too low tiers get
+/// Possible new mods, one row per group with a button for each tier. Wanted and too low tiers get
 /// their own rows. The order of the options is kept.
 fn mod_rows<'a>(
     ui: &mut Ui,

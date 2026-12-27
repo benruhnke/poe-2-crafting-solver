@@ -38,7 +38,7 @@ fn problem(class: &str, methods: Methods, lines: &[(usize, &[(&str, u32)])]) -> 
             mods: mods
                 .iter()
                 .map(|m| Wanted {
-                    family: m.0.into(),
+                    group: m.0.into(),
                     min_level: m.1,
                 })
                 .collect(),
@@ -987,6 +987,11 @@ fn shown(b: &Bench, it: &Item, rng: &mut Rng) -> Vec<(usize, Item)> {
         .filter(|&a| can_foresee(op(a)) && b.usable(it, a))
         .collect();
     let mut plain: HashMap<String, Item> = HashMap::new();
+    let open = [Side::Prefix, Side::Suffix]
+        .iter()
+        .all(|&s| b.count(it, s) < b.capacity(it.rarity, s, it.runes, &it.mods));
+    // The mod that `x` has more or less than `y`.
+    let differs = |x: &Item, y: &Item| x.mods.iter().find(|m| !y.mods.contains(m)).copied();
     let mut out = Vec::new();
     for &a in usable.iter().filter(|&&a| side(a).is_none()) {
         let x = random_result(b, it, a, rng);
@@ -1006,9 +1011,29 @@ fn shown(b: &Bench, it: &Item, rng: &mut Rng) -> Vec<(usize, Item)> {
             };
             changed.iter().all(|s| Some(*s) == side(a))
         });
-        let x = same
+        let mut x = same
             .cloned()
             .unwrap_or_else(|| random_result(b, it, a, rng));
+        // With room on both sides, a Chaos Orb adds the same mod whatever it removes.
+        if same.is_none()
+            && open
+            && matches!(op(a), Op::Chaos { .. })
+            && let Some(new) = plain.get(&key(a)).and_then(|p| differs(p, it))
+            && let Some(gone) = differs(it, &x)
+        {
+            let mut rest = it.clone();
+            rest.mods.retain(|m| *m != gone);
+            let group = b.group_data(new.kind).unwrap();
+            let blocked = rest.mods.iter().any(|m| {
+                b.group_data(m.kind)
+                    .is_some_and(|g| g.shares_family(&group.families))
+            });
+            if !blocked {
+                rest.foresight = false;
+                rest.mods.push(new);
+                x = rest;
+            }
+        }
         out.push((a, x));
     }
     out

@@ -19,7 +19,7 @@ const TARGETS: [(&str, u32); 3] = [
 
 fn target(methods: Methods) -> Problem {
     let wanted = |t: &(&str, u32)| Wanted {
-        family: t.0.into(),
+        group: t.0.into(),
         min_level: t.1,
     };
     let line = |t| Line {
