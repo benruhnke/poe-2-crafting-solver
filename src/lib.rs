@@ -19,6 +19,7 @@ pub mod moddata;
 pub mod model;
 pub mod prices;
 pub mod problem;
+pub mod repeat;
 pub mod rising;
 pub mod solution;
 pub mod solve;

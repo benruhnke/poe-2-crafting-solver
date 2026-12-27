@@ -267,16 +267,18 @@ impl Plans {
         }
     }
 
-    /// The best plan for the first base, and the costs with it.
-    pub fn first(&self, mdp: &Mdp) -> (Policy, Vec<f64>) {
+    /// The best plan for the first base, with the costs and the chances to finish it.
+    pub fn first(&self, mdp: &Mdp) -> (Policy, Vec<f64>, Vec<f64>) {
         let back = self.chain.back(1);
-        (0..mdp.states.len())
+        let (policy, (values, finish)) = (0..mdp.states.len())
             .map(|s| {
-                let costs =
-                    (self.best.iter()).map(|b| (b.policy[s], b.cycle.x[s] + b.cycle.y[s] * back));
-                costs.min_by(|a, b| a.1.total_cmp(&b.1)).expect("a plan")
+                let costs = (self.best.iter()).map(|b| (b, b.cycle.x[s] + b.cycle.y[s] * back));
+                let best = costs.min_by(|a, b| a.1.total_cmp(&b.1));
+                let (b, cost) = best.expect("a plan");
+                (b.policy[s], (cost, 1.0 - b.cycle.y[s]))
             })
-            .unzip()
+            .unzip();
+        (policy, values, finish)
     }
 }
 

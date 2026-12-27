@@ -2445,6 +2445,8 @@ pub struct Solved {
     pub policy: Policy,
     /// Expected remaining cost per state.
     pub values: Vec<f64>,
+    /// Chance to finish the item without a Restart, per state.
+    pub finish: Vec<f64>,
     /// Expected cost after each round of reveal picks.
     pub rounds: Vec<f64>,
     /// With a rising base price: what to do after how many bases. `policy` and `values` are those
@@ -2497,10 +2499,11 @@ pub fn solve_with(
     };
     let optimize = |mdp: &mut Mdp, model: &Model, init: Policy| {
         let best = optimize_from(mdp, model, init, Back::Same(0.0))?;
-        Ok::<_, String>((best.policy, best.values))
+        let finish = best.cycle.y.iter().map(|y| 1.0 - y).collect();
+        Ok::<_, String>((best.policy, best.values, finish))
     };
     let init = initial_policy(&model, &mdp, &actions)?;
-    let (mut policy, mut values) = optimize(&mut mdp, &model, init)?;
+    let (mut policy, mut values, mut finish) = optimize(&mut mdp, &model, init)?;
     let mut rounds = vec![values[mdp.start]];
     // Let reveals pick the option with the lowest remaining cost and solve again, until the cost
     // stops changing (policy iteration over the picks).
@@ -2521,7 +2524,7 @@ pub fn solve_with(
                     .collect(),
             );
             mdp.refresh(&model, &actions, |a| matches!(a.op, Op::Desecrate { .. }))?;
-            (policy, values) = optimize(&mut mdp, &model, policy)?;
+            (policy, values, finish) = optimize(&mut mdp, &model, policy)?;
             rounds.push(values[mdp.start]);
             let n = rounds.len();
             if (rounds[n - 2] - rounds[n - 1]).abs() < 1e-6 * rounds[n - 1] {
@@ -2545,7 +2548,7 @@ pub fn solve_with(
                     optimize_from(&mut mdp, &model, init, back)
                 },
             )?;
-            (policy, values) = found.first(&mdp);
+            (policy, values, finish) = found.first(&mdp);
             let last = rounds.last().copied().unwrap_or(f64::INFINITY);
             rounds.push(values[mdp.start]);
             plans = Some(found);
@@ -2571,6 +2574,7 @@ pub fn solve_with(
         mdp,
         policy,
         values,
+        finish,
         rounds,
         plans,
     })
