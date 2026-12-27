@@ -108,6 +108,8 @@ struct App {
     job: Option<Job>,
     open: Option<Open>,
     list: Vec<Entry>,
+    /// Targets that were given to the solver, but have no solution.
+    unsolved: Vec<(PathBuf, Problem)>,
     view: ListView,
     /// The solution to delete, if the player confirms it.
     deleting: Option<PathBuf>,
@@ -224,6 +226,7 @@ impl App {
             job: None,
             open: None,
             list: Vec::new(),
+            unsolved: Vec::new(),
             view,
             deleting: None,
             message: None,
@@ -231,8 +234,11 @@ impl App {
         };
         app.refresh_list();
         // Go on with the last item.
-        if let Some(last) = app.list.first() {
-            app.target.problem = last.header.problem.clone();
+        let time = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+        let solved = app.list.first().map(|e| (time(&e.path), &e.header.problem));
+        let unsolved = app.unsolved.first().map(|(path, p)| (time(path), p));
+        if let Some((_, last)) = solved.into_iter().chain(unsolved).max_by_key(|x| x.0) {
+            app.target.problem = last.clone();
         }
         app
     }
@@ -249,12 +255,14 @@ impl App {
     fn refresh_list(&mut self) {
         if let Ok(d) = &self.data {
             self.list = self.cache.list(d);
+            self.unsolved = self.cache.targets();
         }
         self.target.recheck();
     }
 
     fn start(&mut self, data: &Arc<GameData>, problem: Problem, ctx: &egui::Context) {
-        self.message = None;
+        self.message = self.cache.save_target(&problem).err();
+        self.refresh_list();
         let control = Arc::new(Control::default());
         control.max_bytes.store(
             (self.target.memory_gb * 1e9) as usize,
@@ -330,6 +338,9 @@ impl App {
             }
             Err(mpsc::TryRecvError::Disconnected) => Err(tr!("app.solver_stopped").into()),
         };
+        if result.is_ok() {
+            self.cache.remove_target(&job.problem);
+        }
         self.job = None;
         self.refresh_list();
         match result {
@@ -348,25 +359,31 @@ impl App {
         let mut view = self.view.clone();
         ui.horizontal(|ui| {
             style::title(ui, tr!("app.solved_items"));
-            if self.list.is_empty() {
+            if self.list.is_empty() && self.unsolved.is_empty() {
                 return;
             }
             let right = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(right, |ui| {
-                let stems = || self.list.iter().map(|e| stem(&e.path));
+                let paths = || self.list.iter().map(|e| &e.path);
+                let unsolved = || self.unsolved.iter().map(|u| &u.0);
+                let stems = || paths().chain(unsolved()).map(|p| stem(p));
                 if stems().all(|s| view.collapsed.contains(&s)) {
-                    if ui.small_button(tr!("app.expand_all")).clicked() {
+                    if ui.add(style::small_button(tr!("app.expand_all"))).clicked() {
                         view.collapsed.clear();
                     }
-                } else if ui.small_button(tr!("app.collapse_all")).clicked() {
+                } else if ui
+                    .add(style::small_button(tr!("app.collapse_all")))
+                    .clicked()
+                {
                     view.collapsed = stems().collect();
                 }
             });
         });
-        if self.list.is_empty() {
+        if self.list.is_empty() && self.unsolved.is_empty() {
             style::muted(ui, tr!("app.nothing_yet"));
         }
         let mut load = None;
+        let mut edit = None;
         let mut delete = None;
         let mut deleting = self.deleting.clone();
         // Keep the scroll bar off the buttons.
@@ -374,12 +391,14 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
-                for e in &self.list {
-                    let h = &e.header;
-                    let base = data.class(&h.problem.class);
-                    let base = base.map_or(h.problem.class.clone(), |c| base_name(c, &h.problem));
-                    let open = self.open.as_ref().is_some_and(|o| o.path == e.path);
-                    let m = &h.problem.methods;
+                let unsolved = self.unsolved.iter().map(|(path, p)| (path, p, None));
+                let solved = self.list.iter();
+                let solved = solved.map(|e| (&e.path, &e.header.problem, Some(e)));
+                for (path, problem, entry) in unsolved.chain(solved) {
+                    let base = data.class(&problem.class);
+                    let base = base.map_or(problem.class.clone(), |c| base_name(c, problem));
+                    let open = self.open.as_ref().is_some_and(|o| o.path == *path);
+                    let m = &problem.methods;
                     let methods: Vec<&str> = [
                         (m.forgemarks, tr!("app.with_forgemarks")),
                         (m.fracturing, tr!("app.with_fracturing")),
@@ -394,9 +413,17 @@ impl App {
                     .filter(|x| x.0)
                     .map(|x| x.1)
                     .collect();
-                    let status = match e.status {
-                        Status::Current => None,
-                        Status::OtherPrices
+                    let status = match entry.map(|e| (&e.header, e.status)) {
+                        None if self.job.as_ref().is_some_and(|j| j.problem == *problem) => {
+                            Some((tr!("app.being_solved"), style::GOLD, ""))
+                        }
+                        None => Some((
+                            tr!("app.not_solved_yet"),
+                            style::LOW,
+                            tr!("app.not_solved_yet_tip"),
+                        )),
+                        Some((_, Status::Current)) => None,
+                        Some((h, Status::OtherPrices))
                             if PriceSet::league_of(&h.price_label)
                                 .is_some_and(|l| l != self.market.set.league) =>
                         {
@@ -406,16 +433,20 @@ impl App {
                                 tr!("app.other_league_tip"),
                             ))
                         }
-                        Status::OtherPrices => Some((
+                        Some((_, Status::OtherPrices)) => Some((
                             tr!("app.older_prices"),
                             style::MUTED,
                             tr!("app.older_prices_tip"),
                         )),
-                        Status::Outdated => {
+                        Some((_, Status::Outdated)) => {
                             Some((tr!("app.outdated"), style::LOW, tr!("app.outdated_tip")))
                         }
                     };
-                    let name = stem(&e.path);
+                    let divine = entry.map_or_else(
+                        || data.prices.get("Divine Orb").unwrap_or(f64::MAX),
+                        |e| e.header.divine,
+                    );
+                    let name = stem(path);
                     let collapsed = view.collapsed.contains(&name);
                     let r = style::entry(ui, open, |ui| {
                         ui.horizontal(|ui| {
@@ -444,11 +475,13 @@ impl App {
                                     .on_hover_text(tr!("app.delete"))
                                     .clicked()
                                 {
-                                    deleting = Some(e.path.clone());
+                                    deleting = Some(path.clone());
                                 }
-                                icons::price(ui, "", h.overview.expected, h.divine, |t| {
-                                    t.strong().color(style::GOLD)
-                                });
+                                if let Some(h) = entry.map(|e| &e.header) {
+                                    icons::price(ui, "", h.overview.expected, h.divine, |t| {
+                                        t.strong().color(style::GOLD)
+                                    });
+                                }
                                 // What is left of the line.
                                 let left = egui::Layout::left_to_right(egui::Align::Center);
                                 ui.with_layout(left, |ui| {
@@ -457,8 +490,13 @@ impl App {
                                 });
                             });
                         });
-                        if deleting.as_ref() == Some(&e.path) {
-                            ui.add(egui::Label::new(tr!("app.delete_question")).wrap());
+                        if deleting.as_ref() == Some(path) {
+                            let question = if entry.is_some() {
+                                tr!("app.delete_question")
+                            } else {
+                                tr!("app.delete_target_question")
+                            };
+                            ui.add(egui::Label::new(question).wrap());
                             ui.horizontal(|ui| {
                                 let yes = RichText::new(tr!("app.delete_yes")).color(style::BAD);
                                 if ui.button(yes).clicked() {
@@ -469,7 +507,7 @@ impl App {
                                 }
                             });
                         }
-                        let wanted = wanted_mods(data, &h.problem);
+                        let wanted = wanted_mods(data, problem);
                         if collapsed {
                             let names = wanted.iter().flat_map(|l| &l.1);
                             let names: Vec<&str> = names.map(|m| m.name.as_str()).collect();
@@ -499,11 +537,11 @@ impl App {
                     });
                     let mut tip = tr!(
                         "app.entry_tip",
-                        level = h.problem.ilvl,
-                        price = style::money(h.problem.base_price, h.divine)
+                        level = problem.ilvl,
+                        price = style::money(problem.base_price, divine)
                     );
-                    if let Some(r) = &h.problem.rising {
-                        let later = style::money(r.later, h.divine);
+                    if let Some(r) = &problem.rising {
+                        let later = style::money(r.later, divine);
                         tip.insert_str(
                             tip.len() - 1,
                             &tr!("app.entry_tip_rising", later = later, number = r.place()),
@@ -512,17 +550,23 @@ impl App {
                     if !methods.is_empty() {
                         tip += &tr!("app.entry_tip_with", methods = methods.join(", "));
                     }
-                    tip += &tr!("common.prices_from", source = h.price_label);
+                    if let Some(e) = entry {
+                        tip += &tr!("common.prices_from", source = e.header.price_label);
+                    }
                     if let Some((_, _, why)) = status {
-                        tip += &format!("\n{why}");
+                        tip = format!("{}\n{why}", tip.trim_end());
                     }
                     let r = r.on_hover_text(tip);
                     if r.clicked() {
-                        load = Some(e.path.clone());
+                        if entry.is_some() {
+                            load = Some(path.clone());
+                        } else {
+                            edit = Some(problem.clone());
+                        }
                     }
                     r.context_menu(|ui| {
                         if ui.button(tr!("app.delete")).clicked() {
-                            deleting = Some(e.path.clone());
+                            deleting = Some(path.clone());
                             ui.close();
                         }
                     });
@@ -532,6 +576,10 @@ impl App {
         if view != self.view {
             self.view = view;
             self.message = self.view.save(&self.cache.dir).err();
+        }
+        if let Some(p) = edit {
+            self.target.problem = p;
+            self.tab = Tab::Target;
         }
         if let Some(p) = load {
             let tab = if self.tab == Tab::Target {

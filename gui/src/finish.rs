@@ -82,7 +82,7 @@ impl FinishCard {
                     }
                 }
                 Kind::Sanctify => {
-                    ui.horizontal(|ui| {
+                    style::row(ui, |ui| {
                         ui.label(tr!("gamble.at_least"));
                         ui.add(
                             egui::DragValue::new(&mut self.factor)
@@ -106,7 +106,7 @@ impl FinishCard {
                 }
             };
             let mut item = self.item.unwrap_or(h.overview.expected / h.divine);
-            ui.horizontal(|ui| {
+            style::row(ui, |ui| {
                 ui.label(tr!("gamble.other_item_cost"));
                 let field = egui::DragValue::new(&mut item)
                     .range(0.0..=1e6)

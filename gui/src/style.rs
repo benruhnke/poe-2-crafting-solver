@@ -17,6 +17,11 @@ const EDGE: Color32 = Color32::from_rgb(66, 61, 55);
 const PREFIX: Color32 = Color32::from_rgb(43, 52, 66);
 const SUFFIX: Color32 = Color32::from_rgb(70, 53, 40);
 
+/// Height of a line of text, of small buttons and of the pictures between them.
+pub const LINE: f32 = 22.0;
+/// Height of buttons, fields and lists to choose from.
+pub const CONTROL: f32 = 28.0;
+
 pub fn setup(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |s| {
@@ -28,6 +33,7 @@ pub fn setup(ctx: &egui::Context) {
         s.visuals.hyperlink_color = GOLD;
         s.spacing.item_spacing = egui::vec2(8.0, 7.0);
         s.spacing.button_padding = egui::vec2(10.0, 5.0);
+        s.spacing.interact_size.y = LINE;
         for (style, size) in [
             (egui::TextStyle::Body, 15.0),
             (egui::TextStyle::Button, 15.0),
@@ -52,6 +58,45 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
             add(ui)
         })
         .inner
+}
+
+/// Things next to each other, with buttons or fields among them. egui centres each thing on what is
+/// already there, so the line has to have its full height from the start.
+pub fn row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    controls(ui, |ui| ui.horizontal(add).inner)
+}
+
+pub fn row_wrapped<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    controls(ui, |ui| ui.horizontal_wrapped(add).inner)
+}
+
+fn controls<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let before = std::mem::replace(&mut ui.spacing_mut().interact_size.y, CONTROL);
+    let r = add(ui);
+    ui.spacing_mut().interact_size.y = before;
+    r
+}
+
+/// A grid whose rows are as high as their contents need: egui never makes a row lower again, so
+/// other contents or another width have to be another grid.
+pub fn table(
+    ui: &Ui,
+    name: impl std::hash::Hash + std::fmt::Debug,
+    content: impl std::hash::Hash + std::fmt::Debug,
+) -> egui::Grid {
+    egui::Grid::new((name, content, ui.available_width() as i32))
+}
+
+/// A button for a line of text or a table.
+pub fn small_button(text: impl Into<egui::WidgetText>) -> egui::Button<'static> {
+    egui::Button::new(text.into())
+        .small()
+        .min_size(egui::vec2(0.0, LINE))
+}
+
+/// The button that removes what is left of it.
+pub fn cross(ui: &mut Ui) -> egui::Response {
+    ui.add(egui::Button::new("×").min_size(egui::Vec2::splat(CONTROL)))
 }
 
 pub fn title(ui: &mut Ui, text: &str) {
