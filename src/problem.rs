@@ -772,6 +772,25 @@ impl Problem {
         p
     }
 
+    /// The bases for which the solution is the same, `None` for any ordinary one. A base that
+    /// crafts differently from what the solver assumes only counts if it is the chosen one.
+    pub fn equal_bases(&self, data: &GameData) -> Result<Vec<Option<String>>, String> {
+        let own = self.key(data)?;
+        let bases = &data.class(&self.class)?.bases;
+        let known = bases
+            .iter()
+            .filter(|b| b.unsupported.is_none() || self.base.as_ref() == Some(&b.name))
+            .map(|b| Some(b.name.clone()));
+        let same = |base: &Option<String>| {
+            let p = Problem {
+                base: base.clone(),
+                ..self.clone()
+            };
+            p.key(data).is_ok_and(|k| k == own)
+        };
+        Ok(std::iter::once(None).chain(known).filter(same).collect())
+    }
+
     /// Everything a solution depends on. Two problems with the same key have the same solution.
     pub fn key(&self, data: &GameData) -> Result<String, String> {
         let class = data.class(&self.class)?;

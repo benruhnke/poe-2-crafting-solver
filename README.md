@@ -13,7 +13,7 @@ Everything the app needs is in this repository:
 - `data/prices/`: fixed price lists. The tests and the samples (`--bin crossbow`, `--bin boots_str`) use them, and the app until its first download.
 - `data/trade/stats.tsv`: which filter of the trade site belongs to which modifier. `data/load_trade_stats.py` makes it from the data of [Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2) (MIT licence, included in the folder). Run it again after a patch with new modifiers.
 - `i18n/en.toml`: the texts of the app. Edit it and restart the app to see the changes, without a new build. If something is wrong with the file, the app says so at the top.
-- `cache/` (not in git): solutions, craft progress, the chosen league and the downloaded prices.
+- `cache/` (not in git): solutions, craft progress, which solutions are collapsed in the list, the chosen league and the downloaded prices.
 
 ## Prices
 
@@ -27,7 +27,7 @@ poe.ninja asks clients to name a contact. If you set the environment variable `P
 
 ## Trade site
 
-The "Trade" buttons next to the items worth buying open a search on the [trade site](https://www.pathofexile.com/trade2/search/poe2) in the chosen league: the wanted modifiers at the lowest good values, the rarity, the item level, the base if one was chosen, and at most as many modifiers as the column says. Further fractured modifiers are only accepted if they are wanted ones. The app only makes the link and never asks the site itself. The list of leagues of the official API can't be used, because it is only open to registered servers and not to desktop programs.
+The "Trade" buttons next to the items worth buying open a search on the [trade site](https://www.pathofexile.com/trade2/search/poe2) in the chosen league: the wanted modifiers at the lowest good values, the rarity, the item level, the base if one was chosen, and at most as many modifiers as the column says. Further fractured modifiers are only accepted if they are wanted ones. The "Trade" button next to the base searches for the base that a craft starts with, at the wanted item level; on the Overview, you can switch to any other base that has the same solution. The app only makes the link and never asks the site itself. The list of leagues of the official API can't be used, because it is only open to registered servers and not to desktop programs.
 
 ## Samples
 

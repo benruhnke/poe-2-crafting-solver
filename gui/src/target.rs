@@ -2,6 +2,7 @@
 
 use crate::Market;
 use crate::icons::{self, labelled};
+use crate::overview::trade_button;
 use crate::style::{self, money, muted, number};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::side_name;
@@ -16,6 +17,7 @@ use poe_calc::rising::{LOOK_UP, Rising};
 use poe_calc::solution::Cache;
 use poe_calc::solve::Progress;
 use poe_calc::tr;
+use poe_calc::trade;
 
 pub struct TargetScreen {
     pub problem: Problem,
@@ -122,7 +124,7 @@ impl TargetScreen {
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
-                style::card(ui, |ui| self.base(ui, data));
+                style::card(ui, |ui| self.base(ui, data, &market.set.league));
                 let Ok(class) = data.class(&self.problem.class) else {
                     return;
                 };
@@ -152,7 +154,7 @@ impl TargetScreen {
         request
     }
 
-    fn base(&mut self, ui: &mut Ui, data: &GameData) {
+    fn base(&mut self, ui: &mut Ui, data: &GameData, league: &str) {
         style::title(ui, tr!("target.base_item"));
         ui.horizontal_wrapped(|ui| {
             if let Some(class) = class_picker(ui, data, &self.problem.class) {
@@ -171,7 +173,8 @@ impl TargetScreen {
                 && !class.bases.is_empty()
                 && !class.is_jewel()
             {
-                base_picker(ui, class, &mut self.base_search, &mut self.problem.base);
+                let search = &mut self.base_search;
+                base_picker(ui, class, None, search, &mut self.problem.base);
             }
         });
         let jewel = data
@@ -215,6 +218,9 @@ impl TargetScreen {
                 Rarity::Rare => tr!("target.base_price_rare_tip"),
             };
             style::info(ui, &tr!("target.base_price_tip", special = special));
+            if let Some(class) = class {
+                trade_button(ui, league, trade::base_link(class, &self.problem, league));
+            }
         });
         self.rising(ui, data);
         let Ok(class) = data.class(&self.problem.class) else {
@@ -823,8 +829,16 @@ fn class_picker(ui: &mut Ui, data: &GameData, current: &str) -> Option<String> {
     chosen
 }
 
-/// The base items of a type, with a search field.
-fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut Option<String>) {
+/// The base items of a type, or `only` some of them, with a search field.
+pub fn base_picker(
+    ui: &mut Ui,
+    class: &ItemClass,
+    only: Option<&[Option<String>]>,
+    search: &mut String,
+    base: &mut Option<String>,
+) {
+    let offered =
+        |base: Option<&String>| only.is_none_or(|only| only.iter().any(|b| b.as_ref() == base));
     let any = tr!("target.any_base");
     let list = egui::ComboBox::from_id_salt("base")
         .selected_text(base.as_deref().unwrap_or(any))
@@ -835,11 +849,14 @@ fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut O
         .show_ui(ui, |ui| {
             search_field(ui, search, tr!("target.search_base"));
             let mut done = false;
-            if search.trim().is_empty() && ui.selectable_label(base.is_none(), any).clicked() {
+            if offered(None)
+                && search.trim().is_empty()
+                && ui.selectable_label(base.is_none(), any).clicked()
+            {
                 *base = None;
                 done = true;
             }
-            for b in &class.bases {
+            for b in class.bases.iter().filter(|b| offered(Some(&b.name))) {
                 if !matches(&format!("{} {}", b.name, b.implicits.join(" ")), search) {
                     continue;
                 }
@@ -996,7 +1013,12 @@ fn mod_picker(
                 }
                 if section != Some(g.source) {
                     section = Some(g.source);
-                    heading(ui, &source_text(class, g.source));
+                    ui.horizontal(|ui| {
+                        heading(ui, &source_text(class, g.source));
+                        if g.source == Source::Bloodforged {
+                            style::warning(ui, tr!("target.no_weights_tip"));
+                        }
+                    });
                 }
                 let r = {
                     let text = labelled(ui, icons::mod_item(class, gi), group_label(g));
@@ -1050,6 +1072,9 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
                 icons::icon(ui, item, icons::SMALL);
             }
             muted(ui, from).on_hover_text(&g.tiers[0].stat);
+            if g.source == Source::Bloodforged {
+                style::warning(ui, tr!("target.no_weights_tip"));
+            }
             // An essence gives its mod at any item level.
             if g.source == Source::Essence {
                 return;

@@ -4,6 +4,7 @@
 //! search as JSON, in the same form that the site itself sends.
 
 use crate::craft::Kind;
+use crate::model::Rarity;
 use crate::problem::{ItemClass, Problem};
 use crate::tr;
 use serde_json::{Value, json};
@@ -30,15 +31,35 @@ pub fn link(
     wanted: &Wanted,
     league: &str,
 ) -> Result<String, String> {
-    let query = search(class, problem, wanted)?;
-    Ok(format!(
-        "{SITE}/{}?q={}",
-        encode(league),
-        encode(&query.to_string())
-    ))
+    let rarity = if wanted.fractured {
+        Rarity::Rare
+    } else {
+        Rarity::Magic
+    };
+    Ok(address(league, &search(class, problem, wanted, rarity)?))
 }
 
-fn search(class: &ItemClass, problem: &Problem, wanted: &Wanted) -> Result<Value, String> {
+/// The same for the base that a craft normally starts with.
+pub fn base_link(class: &ItemClass, problem: &Problem, league: &str) -> Result<String, String> {
+    let any = Wanted {
+        mods: &[],
+        fractured: false,
+        max_mods: None,
+    };
+    let query = search(class, problem, &any, problem.start_rarity(class)?)?;
+    Ok(address(league, &query))
+}
+
+fn address(league: &str, query: &Value) -> String {
+    format!("{SITE}/{}?q={}", encode(league), encode(&query.to_string()))
+}
+
+fn search(
+    class: &ItemClass,
+    problem: &Problem,
+    wanted: &Wanted,
+    rarity: Rarity,
+) -> Result<Value, String> {
     let kind = ItemKind::of(&class.id)?;
     let filters_of = |k: &Kind| -> Result<Vec<Filter>, String> {
         let Kind::Regular { group, tier } = *k else {
@@ -87,11 +108,16 @@ fn search(class: &ItemClass, problem: &Problem, wanted: &Wanted) -> Result<Value
     }
     groups.insert(0, json!({"type": "and", "filters": all}));
 
-    let rarity = if wanted.fractured { "rare" } else { "magic" };
-    let mut types = json!({
-        "rarity": {"option": rarity},
-        "ilvl": {"min": problem.ilvl},
-    });
+    let rarity = match rarity {
+        Rarity::Normal => "normal",
+        Rarity::Magic => "magic",
+        Rarity::Rare => "rare",
+    };
+    let mut types = json!({"rarity": {"option": rarity}});
+    // Every item level is enough for a jewel.
+    if !class.is_jewel() {
+        types["ilvl"] = json!({"min": problem.ilvl});
+    }
     let mut query = json!({
         "status": {"option": "securable"},
         "stats": groups,
@@ -499,7 +525,7 @@ mod tests {
                 fractured: true,
                 max_mods: None,
             };
-            let q = search(class, &p, &w).unwrap();
+            let q = search(class, &p, &w, Rarity::Rare).unwrap();
             let group = &q["query"]["stats"][1];
             let filters = group["filters"].as_array().unwrap();
             let id = |f: &Value| f["id"].as_str().unwrap().to_string();
@@ -542,6 +568,45 @@ mod tests {
     }
 
     #[test]
+    fn normal_bases() {
+        let data = data();
+        let query = |class: &str, base: Option<&str>| -> Value {
+            let p = Problem {
+                class: class.into(),
+                base: base.map(str::to_string),
+                ..ring(Vec::new())
+            };
+            let url = base_link(data.class(class).unwrap(), &p, "Standard").unwrap();
+            println!("{url}");
+            let (_, query) = url.split_once("?q=").unwrap();
+            let mut bytes = Vec::new();
+            let mut parts = query.split('%');
+            bytes.extend(parts.next().unwrap().bytes());
+            for p in parts {
+                bytes.push(u8::from_str_radix(&p[..2], 16).unwrap());
+                bytes.extend(p[2..].bytes());
+            }
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let types = |q: &Value| q["query"]["filters"]["type_filters"]["filters"].clone();
+        let q = query("ring", Some("Sapphire Ring"));
+        assert_eq!(q["query"]["type"], "Sapphire Ring");
+        assert_eq!(types(&q)["rarity"]["option"], "normal");
+        assert_eq!(types(&q)["ilvl"]["min"], 82);
+        assert_eq!(q["query"]["stats"][0]["filters"], json!([]));
+        assert_eq!(
+            types(&query("ring", None))["category"]["option"],
+            "accessory.ring"
+        );
+        let q = query("ring", Some("Penumbra Ring"));
+        assert_eq!(types(&q)["rarity"]["option"], "rare");
+        // The item level of a jewel doesn't matter.
+        let q = query("ruby", None);
+        assert_eq!(types(&q)["rarity"]["option"], "magic");
+        assert_eq!(types(&q)["ilvl"], Value::Null);
+    }
+
+    #[test]
     fn a_link_holds_the_whole_search() {
         let data = data();
         let class = data.class("ring").unwrap();
@@ -559,7 +624,7 @@ mod tests {
             fractured: true,
             max_mods: Some(4),
         };
-        let q = search(class, &problem, &wanted).unwrap();
+        let q = search(class, &problem, &wanted, Rarity::Rare).unwrap();
         assert_eq!(q["query"]["type"], "Sapphire Ring");
         let stats = &q["query"]["stats"];
         assert_eq!(stats[0]["filters"][0]["id"], "fractured.stat_3299347043");
