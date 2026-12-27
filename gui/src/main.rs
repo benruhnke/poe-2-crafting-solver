@@ -23,6 +23,8 @@ use poe_calc::solution::{Cache, Entry, Solution, Status};
 use poe_calc::solve::{CANCELLED, Control};
 use poe_calc::text::FILE as TEXTS;
 use poe_calc::tr;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
@@ -88,6 +90,9 @@ struct Open {
     solution: Arc<Solution>,
     /// The base to look for on the trade site. Equal ones share a solution.
     base: Option<String>,
+    /// All of these.
+    bases: Vec<Option<String>>,
+    base_search: String,
     /// Error text if the model can't be rebuilt.
     craft: Result<CraftScreen, String>,
     finish: finish::FinishCard,
@@ -103,9 +108,43 @@ struct App {
     job: Option<Job>,
     open: Option<Open>,
     list: Vec<Entry>,
+    view: ListView,
+    /// The solution to delete, if the player confirms it.
+    deleting: Option<PathBuf>,
     message: Option<String>,
     /// What is wrong with the changed texts.
     bad_texts: String,
+}
+
+/// What the player has set in the list of solutions, by their file names without the extension.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct ListView {
+    collapsed: BTreeSet<String>,
+    /// Other bases than the ones that were solved.
+    bases: BTreeMap<String, Option<String>>,
+}
+
+impl ListView {
+    const FILE: &str = "list.json";
+
+    fn load(dir: &Path) -> ListView {
+        let text = std::fs::read_to_string(dir.join(Self::FILE)).ok();
+        text.and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, dir: &Path) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join(Self::FILE), text).map_err(|e| format!("{}: {e}", dir.display()))
+    }
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into()
 }
 
 /// A wanted mod of a solved item.
@@ -174,6 +213,7 @@ impl App {
         if data.is_ok() && market.stale {
             market.refresh(ctx);
         }
+        let view = ListView::load(&cache_dir);
         let cache = Arc::new(Cache { dir: cache_dir });
         let mut app = App {
             data,
@@ -184,6 +224,8 @@ impl App {
             job: None,
             open: None,
             list: Vec::new(),
+            view,
+            deleting: None,
             message: None,
             bad_texts: String::new(),
         };
@@ -250,12 +292,23 @@ impl App {
         match Solution::load(&path) {
             Ok(s) => {
                 let solution = Arc::new(s);
-                self.target.problem = solution.header.problem.clone();
+                let mut problem = solution.header.problem.clone();
+                // Without data for the comparison, only its own one.
+                let own = || vec![problem.base.clone()];
+                let bases = problem.equal_bases(data).unwrap_or_else(|_| own());
+                if let Some(chosen) = self.view.bases.get(&stem(&path))
+                    && bases.contains(chosen)
+                {
+                    problem.base = chosen.clone();
+                }
+                self.target.problem = problem.clone();
                 let craft =
                     CraftScreen::new(data, solution.clone(), path.with_extension("craft.json"));
                 self.open = Some(Open {
                     path,
-                    base: solution.header.problem.base.clone(),
+                    base: problem.base,
+                    bases,
+                    base_search: String::new(),
                     solution,
                     craft,
                     finish: Default::default(),
@@ -281,7 +334,10 @@ impl App {
         self.refresh_list();
         match result {
             // Don't pull the user out of a craft.
-            Ok(path) if self.tab == Tab::Target => self.load(data, path, Tab::Overview),
+            Ok(path) if self.tab == Tab::Target => {
+                self.view.bases.remove(&stem(&path));
+                self.load(data, path, Tab::Overview);
+            }
             Ok(_) => self.message = Some(tr!("app.solution_ready").into()),
             Err(e) if e == CANCELLED => {}
             Err(e) => self.message = Some(tr!("app.not_solved", reason = e)),
@@ -289,12 +345,32 @@ impl App {
     }
 
     fn solved_list(&mut self, ui: &mut Ui, data: &GameData) {
-        style::title(ui, tr!("app.solved_items"));
+        let mut view = self.view.clone();
+        ui.horizontal(|ui| {
+            style::title(ui, tr!("app.solved_items"));
+            if self.list.is_empty() {
+                return;
+            }
+            let right = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(right, |ui| {
+                let stems = || self.list.iter().map(|e| stem(&e.path));
+                if stems().all(|s| view.collapsed.contains(&s)) {
+                    if ui.small_button(tr!("app.expand_all")).clicked() {
+                        view.collapsed.clear();
+                    }
+                } else if ui.small_button(tr!("app.collapse_all")).clicked() {
+                    view.collapsed = stems().collect();
+                }
+            });
+        });
         if self.list.is_empty() {
             style::muted(ui, tr!("app.nothing_yet"));
         }
         let mut load = None;
         let mut delete = None;
+        let mut deleting = self.deleting.clone();
+        // Keep the scroll bar off the buttons.
+        ui.spacing_mut().scroll.floating_allocated_width = 9.0;
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -339,17 +415,68 @@ impl App {
                             Some((tr!("app.outdated"), style::LOW, tr!("app.outdated_tip")))
                         }
                     };
+                    let name = stem(&e.path);
+                    let collapsed = view.collapsed.contains(&name);
                     let r = style::entry(ui, open, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(base).strong());
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let size = egui::vec2(10.0, 16.0);
+                            let (_, fold) = ui.allocate_exact_size(size, egui::Sense::click());
+                            let openness = if collapsed { 0.0 } else { 1.0 };
+                            egui::collapsing_header::paint_default_icon(ui, openness, &fold);
+                            let tip = if collapsed {
+                                tr!("app.expand_tip")
+                            } else {
+                                tr!("app.collapse_tip")
+                            };
+                            if fold.on_hover_text(tip).clicked() {
+                                if collapsed {
+                                    view.collapsed.remove(&name);
+                                } else {
+                                    view.collapsed.insert(name.clone());
+                                }
+                            }
                             let right = egui::Layout::right_to_left(egui::Align::Center);
                             ui.with_layout(right, |ui| {
+                                let cross = egui::Button::new(style::quiet(RichText::new("×")));
+                                if ui
+                                    .add(cross.small().frame(false))
+                                    .on_hover_text(tr!("app.delete"))
+                                    .clicked()
+                                {
+                                    deleting = Some(e.path.clone());
+                                }
                                 icons::price(ui, "", h.overview.expected, h.divine, |t| {
                                     t.strong().color(style::GOLD)
                                 });
+                                // What is left of the line.
+                                let left = egui::Layout::left_to_right(egui::Align::Center);
+                                ui.with_layout(left, |ui| {
+                                    let name = RichText::new(base).strong();
+                                    ui.add(egui::Label::new(name).truncate());
+                                });
                             });
                         });
+                        if deleting.as_ref() == Some(&e.path) {
+                            ui.add(egui::Label::new(tr!("app.delete_question")).wrap());
+                            ui.horizontal(|ui| {
+                                let yes = RichText::new(tr!("app.delete_yes")).color(style::BAD);
+                                if ui.button(yes).clicked() {
+                                    delete = deleting.take();
+                                }
+                                if ui.button(tr!("common.cancel")).clicked() {
+                                    deleting = None;
+                                }
+                            });
+                        }
                         let wanted = wanted_mods(data, &h.problem);
+                        if collapsed {
+                            let names = wanted.iter().flat_map(|l| &l.1);
+                            let names: Vec<&str> = names.map(|m| m.name.as_str()).collect();
+                            let names = RichText::new(names.join(", ")).size(12.5);
+                            ui.add(egui::Label::new(style::quiet(names)).truncate());
+                            return;
+                        }
                         // Most jewels have nothing to show in front of the mods.
                         let mut all = wanted.iter().flat_map(|l| &l.1);
                         let front = all.any(|m| !m.tier.is_empty() || m.item.is_some());
@@ -395,12 +522,17 @@ impl App {
                     }
                     r.context_menu(|ui| {
                         if ui.button(tr!("app.delete")).clicked() {
-                            delete = Some(e.path.clone());
+                            deleting = Some(e.path.clone());
                             ui.close();
                         }
                     });
                 }
             });
+        self.deleting = deleting;
+        if view != self.view {
+            self.view = view;
+            self.message = self.view.save(&self.cache.dir).err();
+        }
         if let Some(p) = load {
             let tab = if self.tab == Tab::Target {
                 Tab::Overview
@@ -412,6 +544,11 @@ impl App {
         if let Some(p) = delete {
             let gone = std::fs::remove_file(&p);
             let _ = std::fs::remove_file(p.with_extension("craft.json"));
+            if gone.is_ok() {
+                self.view.collapsed.remove(&stem(&p));
+                self.view.bases.remove(&stem(&p));
+                let _ = self.view.save(&self.cache.dir);
+            }
             self.message = gone.err().map(|e| e.to_string());
             if self.open.as_ref().is_some_and(|o| o.path == p) {
                 self.open = None;
@@ -479,7 +616,7 @@ impl eframe::App for App {
         });
         egui::Panel::left("solved")
             .resizable(true)
-            .default_size(240.0)
+            .default_size(260.0)
             .show(ui, |ui| self.solved_list(ui, &data));
         egui::CentralPanel::default().show(ui, |ui| match (self.tab, &mut self.open) {
             (Tab::Overview, Some(o)) => {
@@ -487,6 +624,7 @@ impl eframe::App for App {
                 let recipes = craft.map_or(&[][..], |c| c.recipes());
                 let starts = craft.map_or(&[][..], |c| &c.starts);
                 let fractured = craft.map_or(&[][..], |c| &c.fractured);
+                let before = o.base.clone();
                 let start = overview::ui(
                     ui,
                     &o.solution.header,
@@ -495,11 +633,25 @@ impl eframe::App for App {
                     fractured,
                     &mut o.finish,
                     &data,
-                    &Trade {
+                    Trade {
                         league: &self.market.set.league,
-                        base: o.base.as_ref(),
+                        base: &mut o.base,
+                        bases: &o.bases,
+                        typed: &mut o.base_search,
                     },
                 );
+                if o.base != before {
+                    // The Target page shows the same item, unless it was changed there.
+                    let shown = Problem {
+                        base: before,
+                        ..o.solution.header.problem.clone()
+                    };
+                    if self.target.problem == shown {
+                        self.target.problem.base = o.base.clone();
+                    }
+                    self.view.bases.insert(stem(&o.path), o.base.clone());
+                    self.message = self.view.save(&self.cache.dir).err();
+                }
                 if let (Some(s), Ok(c)) = (start, &mut o.craft) {
                     c.start_with(s.item, s.unwanted);
                     self.tab = Tab::Craft;
@@ -531,6 +683,8 @@ impl eframe::App for App {
                             // Keep the chosen base: equal ones share a solution.
                             if let Some(o) = &mut self.open {
                                 o.base = p.base.clone();
+                                self.view.bases.insert(stem(&o.path), p.base.clone());
+                                self.message = self.view.save(&self.cache.dir).err();
                             }
                             self.target.problem = p;
                         }

@@ -4,8 +4,10 @@ use crate::craft::{number_int, worth_buying};
 use crate::finish::FinishCard;
 use crate::icons;
 use crate::style::{self, money, muted, number, percent};
+use crate::target::base_picker;
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::{FracturedStart, Item, MagicStart};
+use poe_calc::data::{Group, Source};
 use poe_calc::model::Rarity;
 use poe_calc::problem::{GameData, LOCK, Problem, Recipe, start_rarity};
 use poe_calc::solution::Header;
@@ -22,7 +24,12 @@ pub struct Start {
 /// What a search on the trade site needs besides the solution.
 pub struct Trade<'a> {
     pub league: &'a str,
-    pub base: Option<&'a String>,
+    /// The chosen base; the player can change it to another one of `bases`.
+    pub base: &'a mut Option<String>,
+    /// The bases that share the solution.
+    pub bases: &'a [Option<String>],
+    /// What is typed into the search field for the bases.
+    pub typed: &'a mut String,
 }
 
 /// Returns an item if the player wants to start a craft with it.
@@ -35,20 +42,31 @@ pub fn ui(
     fractured: &[FracturedStart],
     finish: &mut FinishCard,
     data: &GameData,
-    trade: &Trade,
+    trade: Trade,
 ) -> Option<Start> {
     let mut start = None;
+    // A change counts from the next frame on.
+    let base = trade.base.clone();
+    let league = trade.league;
     let search = |wanted: &trade::Wanted| {
         let problem = Problem {
-            base: trade.base.cloned(),
+            base: base.clone(),
             ..h.problem.clone()
         };
-        trade::link(data.class(&problem.class)?, &problem, wanted, trade.league)
+        trade::link(data.class(&problem.class)?, &problem, wanted, league)
     };
     let search = |ui: &mut Ui, wanted: trade::Wanted| {
-        trade_button(ui, trade.league, search(&wanted));
+        trade_button(ui, league, search(&wanted));
     };
     let (o, div) = (&h.overview, h.divine);
+    let no_weights = data.class(&h.problem.class).is_ok_and(|class| {
+        let wanted = |g: &Group| {
+            let mut mods = h.problem.lines.iter().flat_map(|l| &l.mods);
+            mods.any(|w| w.group == g.name)
+        };
+        let mut groups = class.pool.groups.iter();
+        groups.any(|g| g.source == Source::Bloodforged && wanted(g))
+    });
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -67,15 +85,21 @@ pub fn ui(
                     ),
                     (tr!("overview.unlucky"), o.p90, tr!("overview.unlucky_note")),
                 ];
-                for (ui, (name, cost, note)) in cols.iter_mut().zip(cards) {
+                for (i, (ui, (name, cost, note))) in cols.iter_mut().zip(cards).enumerate() {
                     style::card(ui, |ui| {
-                        muted(ui, name).on_hover_text(note);
+                        ui.horizontal(|ui| {
+                            muted(ui, name).on_hover_text(note);
+                            if no_weights && i == 0 {
+                                style::warning(ui, tr!("target.no_weights_tip"));
+                            }
+                        });
                         icons::price(ui, "", cost, div, |t| t.size(25.0).strong())
                             .on_hover_text(note);
                     });
                 }
             });
             bases(ui, h);
+            normal_base(ui, h, data, trade);
             if SHOW_EXAMPLE {
                 example(ui, h);
             }
@@ -201,6 +225,28 @@ pub fn ui(
             ));
         });
     start
+}
+
+/// The base that a craft normally starts with: another choice with the same solution, and a search
+/// for it.
+fn normal_base(ui: &mut Ui, h: &Header, data: &GameData, trade: Trade) {
+    let Ok(class) = data.class(&h.problem.class) else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(tr!("overview.base"));
+        if trade.bases.len() > 1 && !class.is_jewel() {
+            base_picker(ui, class, Some(trade.bases), trade.typed, trade.base);
+        } else {
+            ui.label(trade.base.as_ref().unwrap_or(&class.name));
+        }
+        let problem = Problem {
+            base: trade.base.clone(),
+            ..h.problem.clone()
+        };
+        let link = trade::base_link(class, &problem, trade.league);
+        trade_button(ui, trade.league, link);
+    });
 }
 
 /// How many bases to expect.
@@ -485,7 +531,7 @@ fn start_button(ui: &mut Ui, item: &Item, unwanted: usize, start: &mut Option<St
 }
 
 /// Opens a search in the browser.
-fn trade_button(ui: &mut Ui, league: &str, link: Result<String, String>) {
+pub fn trade_button(ui: &mut Ui, league: &str, link: Result<String, String>) {
     let button = ui.add_enabled(
         link.is_ok(),
         egui::Button::new(tr!("overview.trade")).small(),
