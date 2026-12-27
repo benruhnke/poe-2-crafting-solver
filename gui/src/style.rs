@@ -219,6 +219,8 @@ pub fn percent(p: f64) -> String {
     let p = 100.0 * p;
     if p >= 99.95 {
         "100%".into()
+    } else if p < 1e-7 {
+        "0%".into()
     } else if p >= 10.0 {
         format!("{p:.0}%")
     } else if p >= 1.0 {

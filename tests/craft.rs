@@ -1304,3 +1304,197 @@ fn blocking_mods_block_the_wanted_one() {
     println!("{low} low tiers, {others} other mods");
     assert!(low > 20 && others > 0);
 }
+
+/// The chance to finish an item agrees with simulated crafts that end when it is given up.
+#[test]
+fn chance_to_finish() {
+    let small = [
+        problem(
+            "sapphire",
+            ALL,
+            &[
+                (1, &[("EnergyShieldPercent", 1)]),
+                (1, &[("CriticalStrikeMultiplier", 1)]),
+            ],
+        ),
+        problem(
+            "amulet",
+            ALL,
+            &[(1, &[("IncreasedLife", 60)]), (1, &[("BaseSpirit", 1)])],
+        ),
+    ];
+    for p in small {
+        let b = bench(&p);
+        let mut rng = Rng(77);
+        // From a new base, and from what the first two steps make of it.
+        let mut it = Item::base();
+        for _ in 0..3 {
+            let chance = b.chance(&it).unwrap();
+            let finished = |rng: &mut Rng| {
+                let mut x = it.clone();
+                loop {
+                    match b.advise(&x).action {
+                        None => return true,
+                        Some(a) if b.is_restart(a) => return false,
+                        Some(a) => x = random_result(&b, &x, a, rng),
+                    }
+                }
+            };
+            let n = 20_000;
+            let share = (0..n).filter(|_| finished(&mut rng)).count() as f64 / f64::from(n);
+            println!("{}: {chance:.4}, simulated {share:.4}", p.class);
+            let error = (chance * (1.0 - chance) / f64::from(n)).sqrt();
+            assert!((share - chance).abs() < 4.0 * error + 0.02 * chance);
+            let action = b.advise(&it).action.unwrap();
+            // The outcomes add up to it.
+            let outcomes = b.outcomes(&it, action);
+            let sum: f64 = outcomes.iter().map(|o| o.chance * o.finish.unwrap()).sum();
+            assert!(
+                (sum - chance).abs() < 1e-3 * chance.max(1e-3),
+                "{sum} {chance}"
+            );
+            it = random_result(&b, &it, action, &mut rng);
+        }
+        let need = b.solution.header.need().average;
+        let fresh = b.chance(&Item::base()).unwrap();
+        assert!((need * fresh - 1.0).abs() < 0.05, "{need} bases, {fresh}");
+    }
+}
+
+/// Many Chaos Orbs in one step: the results agree with rolling them one by one.
+#[test]
+fn repeated_chaos() {
+    let methods = Methods {
+        fracturing: true,
+        desecration: true,
+        ..Methods::default()
+    };
+    let all = [
+        problem(
+            "amulet",
+            methods,
+            &[
+                (1, &[("IncreasedLife", 54)]),
+                (1, &[("BaseSpirit", 54)]),
+                (
+                    1,
+                    &[
+                        ("FireResistance", 60),
+                        ("ColdResistance", 60),
+                        ("LightningResistance", 60),
+                    ],
+                ),
+            ],
+        ),
+        problem(
+            "crossbow",
+            ALL,
+            &[
+                (1, &[("LocalPhysicalDamagePercent", 60)]),
+                (1, &[("PhysicalDamage", 54)]),
+                (1, &[("IncreasedAttackSpeed", 22)]),
+            ],
+        ),
+    ];
+    for p in all {
+        let b = bench(&p);
+        let mut rng = Rng(5);
+        let (mut it, mut seen, mut single) = (Item::base(), 0, 0);
+        let mut tried: Vec<State> = Vec::new();
+        for _ in 0..400_000 {
+            let Some(a) = b.advise(&it).action else {
+                it = Item::base();
+                continue;
+            };
+            let state = b.state(&it);
+            if matches!(b.recipes[a].action.op, Op::Chaos { .. })
+                && !tried.contains(&state)
+                && seen < 6
+            {
+                tried.push(state);
+                match b.repeat(&it, a) {
+                    Some(r) => {
+                        seen += 1;
+                        check_repeat(&b, &it, &r, &mut rng);
+                    }
+                    None => single += 1,
+                }
+            }
+            it = random_result(&b, &it, a, &mut rng);
+        }
+        println!("{}: {seen} repeated, {single} single", p.class);
+        assert!(seen > 0);
+    }
+}
+
+fn check_repeat(b: &Bench, it: &Item, r: &poe_calc::repeat::Repeat, rng: &mut Rng) {
+    let price = b.recipes[r.action].action.cost;
+    let cost = r.average * price + r.ends.iter().map(|e| e.chance * e.cost).sum::<f64>();
+    let advice = b.advise(it).cost;
+    println!(
+        "{:?}\n  {:.1} uses, {cost:.1} Ex, {advice:.1} Ex",
+        it.mods
+            .iter()
+            .map(|m| b.mod_text(m.kind))
+            .collect::<Vec<_>>(),
+        r.average
+    );
+    assert!((cost / advice - 1.0).abs() < 3e-3);
+    for list in [&r.ends, &r.going] {
+        assert!((list.iter().map(|e| e.chance).sum::<f64>() - 1.0).abs() < 1e-4);
+        for e in list.iter().take(8) {
+            println!(
+                "  {:.4} {} {:?} then {:?}, {:.0} Ex, {:?}, {} mods",
+                e.chance,
+                e.text,
+                e.affixes,
+                e.next.map(|a| &b.recipes[a].action.name),
+                e.cost,
+                e.finish,
+                e.new.iter().map(|n| n.1.len()).sum::<usize>()
+            );
+        }
+        for e in list {
+            let item = e
+                .item
+                .as_ref()
+                .unwrap_or_else(|| panic!("no item: {}", e.text));
+            assert_eq!(
+                [b.count(item, Side::Prefix), b.count(item, Side::Suffix)],
+                e.affixes
+            );
+            assert_eq!(item.mods.len(), it.mods.len());
+            let next = b.advise(item);
+            assert!(
+                (next.cost - e.cost).abs() < 0.05 * e.cost + 0.02 * advice,
+                "{} {}",
+                next.cost,
+                e.cost
+            );
+        }
+    }
+    // One by one.
+    let n = 3000;
+    let mut uses = 0.0;
+    let mut after: HashMap<Option<usize>, [f64; 2]> = HashMap::new(); // by the next action
+    for e in &r.ends {
+        after.entry(e.next).or_default()[0] += e.chance;
+    }
+    for _ in 0..n {
+        let mut x = it.clone();
+        let next = loop {
+            x = random_result(b, &x, r.action, rng);
+            uses += 1.0;
+            let next = b.advise(&x).action;
+            if next != Some(r.action) {
+                break next;
+            }
+        };
+        after.entry(next).or_default()[1] += 1.0 / f64::from(n);
+    }
+    println!("  simulated: {:.1} uses, {after:?}", uses / f64::from(n));
+    for [chance, share] in after.values() {
+        assert!((chance - share).abs() < 0.05);
+    }
+    assert!((uses / f64::from(n) / r.average - 1.0).abs() < 0.1);
+}

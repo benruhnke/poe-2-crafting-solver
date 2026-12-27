@@ -11,13 +11,21 @@ use poe_calc::data::{Side, Source};
 use poe_calc::import::{is_item, read_item};
 use poe_calc::model::{ALDUR_RUNE, MARK_GRADES, Op, POOL_RUNE, SUFFIX_RUNE};
 use poe_calc::problem::{EssenceMod, GameData, Recipe, group_label};
+use poe_calc::repeat::Repeat;
 use poe_calc::solution::Solution;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod repeat;
+
+use repeat::Many;
+
 /// Name of the action to discard an item.
 const RESTART: &str = "Restart";
+
+const FINISH: &str =
+    "How often this item gets finished if you follow the advice. Otherwise it is discarded.";
 
 /// One recorded action, with the item before it.
 #[derive(Clone, Serialize, Deserialize)]
@@ -29,6 +37,9 @@ struct Record {
     /// An unused base was not needed, so it can still be bought later.
     #[serde(default)]
     kept_base: bool,
+    /// How many times the action was used, if it was more than once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    uses: Option<u32>,
 }
 
 /// What is saved between two runs of the app.
@@ -55,6 +66,10 @@ pub struct CraftScreen {
     editing: Option<Item>,
     /// The item in `editing` begins a new craft, instead of correcting the current item.
     starting: bool,
+    /// It is the result of this many uses of an action.
+    after: Option<(usize, u32)>,
+    /// Many uses of a currency being recorded.
+    many: Option<Many>,
     /// Price of the item in `editing`, if it was bought.
     paid: f64,
     /// The last item in `editing` with what it is worth.
@@ -74,6 +89,10 @@ pub struct CraftScreen {
 /// Everything that is computed from the item, once per change.
 struct View {
     advice: Advice,
+    /// Chance to finish the item with the advice, instead of giving it up.
+    finish: Option<f64>,
+    /// If the advice is to use a currency again and again.
+    repeat: Option<Repeat>,
     outcomes: Vec<Outcome>,
     /// Which mods to put Forgemarks on, if the advice is a Reforge.
     marks: Vec<String>,
@@ -117,6 +136,8 @@ impl View {
             } else {
                 vec![]
             },
+            finish: b.chance(item),
+            repeat: advice.action.and_then(|a| b.repeat(item, a)),
             advice,
             outcomes,
             marks,
@@ -172,6 +193,8 @@ impl CraftScreen {
             view,
             editing: None,
             starting: false,
+            after: None,
+            many: None,
             paid: 0.0,
             worth: None,
             notes: Vec::new(),
@@ -187,6 +210,8 @@ impl CraftScreen {
         self.bench.solution = Arc::new(self.bench.solution.after_bases(self.session.bases()));
         self.worth = None;
         self.view = View::new(&self.bench, &self.session.item);
+        self.many = None;
+        self.after = None;
         self.search.clear();
         self.paste_error = None;
         let text = serde_json::to_string(&self.session).expect("a session can be written as text");
@@ -207,6 +232,8 @@ impl CraftScreen {
         self.search.clear();
         self.editing = Some(item);
         self.starting = true;
+        self.after = None;
+        self.many = None;
         self.paid = 0.0;
         self.notes.clear();
         self.paste_error = None;
@@ -238,7 +265,39 @@ impl CraftScreen {
         money(ex, self.divine)
     }
 
-    /// Start recording an action, or go on after an answer.
+    /// Start recording an action.
+    fn start(&mut self, action: usize) {
+        let advised = self.view.repeat.as_ref().filter(|r| r.action == action);
+        let repeat = advised.cloned();
+        match repeat.or_else(|| self.bench.repeat(&self.session.item, action)) {
+            Some(r) => self.many = Some(Many::new(r)),
+            None => self.record(action, Answers::default()),
+        }
+    }
+
+    /// Record that an action was used several times, with the item after the last one.
+    fn used_many(&mut self, action: usize, uses: u32, item: Item) {
+        let r = &self.bench.recipes[action].action;
+        let before = std::mem::replace(&mut self.session.item, item);
+        self.session.history.push(Record {
+            action: r.name.clone(),
+            cost: r.cost * f64::from(uses),
+            before,
+            fresh_base: false,
+            kept_base: false,
+            uses: (uses > 1).then_some(uses),
+        });
+        self.changed();
+    }
+
+    /// Open the editor for the item after several uses of an action.
+    fn edit_after(&mut self, action: usize, uses: u32) {
+        self.start_with(self.session.item.clone(), 0);
+        self.starting = false;
+        self.after = Some((action, uses));
+    }
+
+    /// Record a single action, or go on after an answer.
     fn record(&mut self, action: usize, answers: Answers) {
         match self.bench.step(&self.session.item, action, &answers) {
             Step::Done(next) => {
@@ -255,6 +314,7 @@ impl CraftScreen {
                     before,
                     fresh_base: restart,
                     kept_base: false,
+                    uses: None,
                 });
                 self.changed();
             }
@@ -331,7 +391,9 @@ impl CraftScreen {
                         return;
                     }
                     style::card(ui, |ui| self.item(ui));
-                    if self.view.pending.is_some() {
+                    if self.many.is_some() {
+                        style::card(ui, |ui| self.many(ui));
+                    } else if self.view.pending.is_some() {
                         style::card(ui, |ui| self.question(ui));
                     } else {
                         if self.session.item.foresight && self.view.advice.action.is_some() {
@@ -390,6 +452,7 @@ impl CraftScreen {
                         });
                     }
                     self.starting = false;
+                    self.after = None;
                     self.paid = 0.0;
                     self.notes.clear();
                     self.paste_error = None;
@@ -524,7 +587,8 @@ impl CraftScreen {
             if r.items.iter().any(|i| icons::exists(ui, &i.item)) {
                 icons::items(ui, &r.items, 44.0);
             }
-            ui.label(RichText::new(name).size(22.0).strong().color(style::GOLD));
+            let name = RichText::new(name).size(22.0).strong().color(style::GOLD);
+            ui.add(egui::Label::new(name).wrap());
         });
         ui.horizontal_wrapped(|ui| {
             if r.items.is_empty() {
@@ -543,8 +607,8 @@ impl CraftScreen {
                     }
                 })
                 .collect();
-            let uses = format!("Uses {}: ", items.join(" + "));
-            icons::price(ui, &uses, r.price(), self.divine, |t| t);
+            ui.label(format!("Uses {}: ", items.join(" + ")));
+            icons::price(ui, "", r.price(), self.divine, |t| t);
         });
         if !self.view.marks.is_empty() {
             ui.label(format!("Mark: {}", self.view.marks.join("; ")));
@@ -554,6 +618,14 @@ impl CraftScreen {
             let fresh = bench.solution.from_new_base();
             ui.add_space(8.0);
             icons::price(ui, "Starting over: ", fresh, self.divine, style::quiet);
+            if let Some(chance) = self.view.finish.filter(|_| !restart) {
+                ui.add_space(8.0);
+                ui.label(format!("Chance to finish this item: {}", percent(chance)))
+                    .on_hover_text(FINISH);
+            } else if !bench.solution.header.finish {
+                ui.add_space(8.0);
+                muted(ui, "Solve it again to see the chance to finish this item");
+            }
             if !self.view.advice.exact {
                 ui.label(RichText::new("estimate").color(style::LOW)).on_hover_text("This item is outside the paths the solver looked at, so the advice only looks a step ahead.");
             }
@@ -573,7 +645,7 @@ impl CraftScreen {
         .clicked()
             || enter
         {
-            self.record(action, Answers::default());
+            self.start(action);
             return;
         }
         let lock = matches!(r.action.op, Op::Lock);
@@ -583,21 +655,36 @@ impl CraftScreen {
                 muted(ui, "Catalysts have to be on the item before the Lock.");
             }
         }
-        if !restart && !lock {
+        let finish = self.view.finish;
+        if let Some(r) = &self.view.repeat {
+            ui.add_space(4.0);
+            ui.label(format!(
+                "Repeat it until one of these happens, {} times on average:",
+                repeat::average(r)
+            ));
+            self.ends(ui, "until", &r.ends, false);
+        } else if !restart && !lock {
             ui.add_space(4.0);
             egui::Grid::new("odds")
-                .num_columns(4)
+                .num_columns(5)
                 .striped(true)
                 .spacing([14.0, 5.0])
                 .show(ui, |ui| {
-                    for t in ["Chance", "What can happen", "Cost to finish then", ""] {
+                    for t in ["Chance", "What can happen", "Cost to finish then"] {
                         muted(ui, t);
                     }
+                    if finish.is_some() {
+                        muted(ui, "Finish this item").on_hover_text(FINISH);
+                    }
+                    muted(ui, "");
                     ui.end_row();
                     for o in self.view.outcomes.iter().take(9) {
                         ui.label(percent(o.chance));
                         ui.label(&o.text);
                         icons::price(ui, "", o.cost, self.divine, |t| t);
+                        if finish.is_some() {
+                            ui.label(o.finish.map_or(String::new(), percent));
+                        }
                         let text = if o.discard > 0.999 {
                             "discard"
                         } else if o.discard > 0.5 {
@@ -749,7 +836,7 @@ impl CraftScreen {
             "Every action that can be used now, with the expected cost to finish after it",
         );
         if let Some(Some(a)) = open.body_returned {
-            self.record(a, Answers::default());
+            self.start(a);
         }
     }
 
@@ -889,7 +976,7 @@ impl CraftScreen {
             ui,
             format!(
                 "{} actions, {} items discarded",
-                number_int(h.len()),
+                number_int(h.iter().map(|r| r.uses.unwrap_or(1) as usize).sum()),
                 number_int(h.iter().filter(|r| r.fresh_base).count())
             ),
         );
@@ -928,6 +1015,9 @@ impl CraftScreen {
                         } else {
                             &r.action
                         });
+                        if let Some(n) = r.uses {
+                            ui.label(format!("x {}", number_int(n as usize)));
+                        }
                         let recipe = self
                             .bench
                             .recipes
@@ -1022,6 +1112,10 @@ impl CraftScreen {
         }
         ui.horizontal(|ui| {
             if style::main_button(ui, confirm, problem.is_none()).clicked() {
+                if let Some((action, uses)) = self.after {
+                    self.used_many(action, uses, item.clone());
+                    return;
+                }
                 let before = std::mem::replace(&mut self.session.item, item.clone());
                 // It replaces an unused base, which is already counted.
                 let kept_base = self.paid > 0.0 && before == Item::base();
@@ -1045,6 +1139,7 @@ impl CraftScreen {
                     before,
                     fresh_base,
                     kept_base,
+                    uses: None,
                 });
                 self.changed();
                 return;

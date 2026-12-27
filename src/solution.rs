@@ -111,6 +111,9 @@ pub struct Header {
     pub divine: f64,
     pub states: usize,
     pub solve_seconds: f64,
+    /// Does the file say how likely each item gets finished? Files from before 2026-12-27 don't.
+    #[serde(default)]
+    pub finish: bool,
     pub actions: Vec<String>,
     pub overview: Overview,
 }
@@ -132,6 +135,8 @@ struct Table {
     costs: Vec<f32>,
     /// Index into `Header::actions`; `DONE` for finished items.
     best: Vec<u16>,
+    /// Chance to finish the item instead of giving it up. Empty if unknown.
+    finish: Vec<f32>,
     /// One for each of `Header::plans`.
     plans: Vec<PlanTable>,
 }
@@ -221,6 +226,7 @@ impl Solution {
             keys: order.iter().flat_map(|&i| key(i).iter().copied()).collect(),
             costs: sorted(&solved.values),
             best: best(&solved.policy),
+            finish: sorted(&solved.finish),
             plans: plans
                 .map(|b| PlanTable {
                     x: sorted(&b.cycle.x),
@@ -239,6 +245,7 @@ impl Solution {
                 divine: data.prices.get("Divine Orb")?,
                 states: mdp.states.len(),
                 solve_seconds,
+                finish: true,
                 actions: mdp.action_names.clone(),
                 overview: Overview {
                     lock: lock_value(solved, data)?,
@@ -283,8 +290,8 @@ impl Solution {
         }
     }
 
-    /// Expected remaining cost and best action of a state (`None` = finished).
-    pub fn lookup(&self, model: &Model, s: &State) -> Option<(f64, Option<usize>)> {
+    /// Where a state is in the table.
+    fn position(&self, model: &Model, s: &State) -> Option<usize> {
         let t = &*self.table;
         let mut key = Vec::with_capacity(t.width);
         pack(model, s, &mut key);
@@ -297,22 +304,39 @@ impl Solution {
             match t.keys[mid * t.width..(mid + 1) * t.width].cmp(&key) {
                 std::cmp::Ordering::Less => lo = mid + 1,
                 std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => {
-                    let (cost, best) = match &self.chain {
-                        None => (f64::from(t.costs[mid]), t.best[mid]),
-                        Some((c, bases)) => {
-                            let back = c.back(*bases);
-                            let cost =
-                                |p: &PlanTable| f64::from(p.x[mid]) + f64::from(p.y[mid]) * back;
-                            let all = t.plans.iter().map(|p| (cost(p), p.best[mid]));
-                            all.min_by(|a, b| a.0.total_cmp(&b.0))?
-                        }
-                    };
-                    return Some((cost, (best != DONE).then_some(best as usize)));
-                }
+                std::cmp::Ordering::Equal => return Some(mid),
             }
         }
         None
+    }
+
+    /// With a rising base price: the best plan for the number of bases bought, and its cost.
+    fn plan(&self, at: usize) -> Option<(&PlanTable, f64)> {
+        let (c, bases) = self.chain.as_ref()?;
+        let back = c.back(*bases);
+        let cost = |p: &PlanTable| f64::from(p.x[at]) + f64::from(p.y[at]) * back;
+        let all = self.table.plans.iter().map(|p| (p, cost(p)));
+        all.min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Expected remaining cost and best action of a state (`None` = finished).
+    pub fn lookup(&self, model: &Model, s: &State) -> Option<(f64, Option<usize>)> {
+        let at = self.position(model, s)?;
+        let (cost, best) = match self.plan(at) {
+            Some((p, cost)) => (cost, p.best[at]),
+            None => (f64::from(self.table.costs[at]), self.table.best[at]),
+        };
+        Some((cost, (best != DONE).then_some(best as usize)))
+    }
+
+    /// Chance to finish an item in this state instead of giving it up. `None` if the state or its
+    /// chance is unknown.
+    pub fn finish(&self, model: &Model, s: &State) -> Option<f64> {
+        let at = self.position(model, s)?;
+        match self.plan(at) {
+            Some((p, _)) => Some(1.0 - f64::from(p.y[at])),
+            None => self.table.finish.get(at).map(|&f| f64::from(f)),
+        }
     }
 
     /// The model this solution belongs to, with the same choices at the Well of Souls. `data` needs
@@ -343,6 +367,7 @@ impl Solution {
         z.write_all(&t.keys).map_err(err)?;
         z.write_all(&floats(&t.costs)).map_err(err)?;
         z.write_all(&actions(&t.best)).map_err(err)?;
+        z.write_all(&floats(&t.finish)).map_err(err)?;
         for p in &t.plans {
             z.write_all(&floats(&p.x)).map_err(err)?;
             z.write_all(&floats(&p.y)).map_err(err)?;
@@ -371,9 +396,12 @@ impl Solution {
             .read_to_end(&mut body)
             .map_err(|_| broken())?;
         let (n, plans) = (header.states, header.plans.len());
+        let finish = if header.finish { 4 } else { 0 };
         if width > 1024
             || plans > 1024
-            || body.len() != n.checked_mul(width + 6 + 10 * plans).ok_or_else(broken)?
+            || body.len()
+                != n.checked_mul(width + 6 + finish + 10 * plans)
+                    .ok_or_else(broken)?
         {
             return Err(broken());
         }
@@ -396,6 +424,7 @@ impl Solution {
             keys: take(width).to_vec(),
             costs: floats(take(4)),
             best: actions(take(2)),
+            finish: floats(take(finish)),
             plans: (0..plans)
                 .map(|_| PlanTable {
                     x: floats(take(4)),
@@ -454,10 +483,12 @@ impl Cache {
         )))
     }
 
-    /// The solution of exactly this problem, if it was solved with the same data and prices.
+    /// The solution of exactly this problem, if it was solved with the same data and prices and
+    /// isn't an old one with less in it. Solving again replaces that, and keeps the craft progress.
     pub fn find(&self, problem: &Problem, data: &GameData) -> Option<PathBuf> {
         let path = self.path(problem, data).ok()?;
-        (load_header(&path)?.key == problem.key(data).ok()?).then_some(path)
+        let header = load_header(&path)?;
+        (header.finish && header.key == problem.key(data).ok()?).then_some(path)
     }
 
     pub fn store(&self, s: &Solution, data: &GameData) -> Result<PathBuf, String> {

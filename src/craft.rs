@@ -188,6 +188,8 @@ pub struct Outcome {
     pub cost: f64,
     /// Share of these results that are best discarded.
     pub discard: f64,
+    /// Average chance to finish this item instead of giving it up, if the solution knows it.
+    pub finish: Option<f64>,
 }
 
 /// A result that is worth taking if an item with foresight shows it.
@@ -617,7 +619,7 @@ impl Bench {
         recipe(*same?)
     }
 
-    fn advice(&self, s: &State) -> Advice {
+    pub(crate) fn advice(&self, s: &State) -> Advice {
         if self.model.is_success(s) {
             return Advice {
                 cost: 0.0,
@@ -662,15 +664,21 @@ impl Bench {
         if let Some((cost, action)) = self.solution.lookup(m, s) {
             return Some((cost, action, true));
         }
+        let n = self.exclusive_instead(s)?;
+        self.solution
+            .lookup(m, &n)
+            .map(|(cost, action)| (cost, action, false))
+    }
+
+    fn exclusive_instead(&self, s: &State) -> Option<State> {
+        let m = &self.model;
         let Abyss::Class(c) = m.abyss(s) else {
             return None;
         };
         let mut n = s.clone();
         n.junk[c] -= 1;
         n.abyss = m.encode_abyss(Abyss::Exclusive(m.classes[c].side));
-        self.solution
-            .lookup(m, &m.project(n))
-            .map(|(cost, action)| (cost, action, false))
+        Some(m.project(n))
     }
 
     /// Every Magic item with only wanted mods, as many as it has room for, and the price below which buying it
@@ -862,6 +870,31 @@ impl Bench {
         matches!(self.recipes[action].action.op, Op::Restart)
     }
 
+    /// Chance to finish this item instead of giving it up, with the best plan. `None` if the
+    /// solution doesn't say, which is so for old files.
+    pub fn chance(&self, it: &Item) -> Option<f64> {
+        self.finish_chance(&self.state(it))
+    }
+
+    pub(crate) fn finish_chance(&self, s: &State) -> Option<f64> {
+        let known = |s: &State| {
+            if self.model.is_success(s) {
+                return Some(1.0);
+            }
+            let finish = |s: &State| self.solution.finish(&self.model, s);
+            finish(s).or_else(|| finish(&self.exclusive_instead(s)?))
+        };
+        known(s).or_else(|| {
+            // As in `advice`: one step ahead.
+            let action = self.advice(s).action?;
+            if self.is_restart(action) {
+                return Some(0.0);
+            }
+            let next = self.model.apply(s, &self.recipes[action].action.op)?;
+            next.iter().map(|(n, p)| Some(p * known(n)?)).sum()
+        })
+    }
+
     fn known_cost(&self, s: &State) -> Option<f64> {
         if self.model.is_success(s) {
             Some(0.0)
@@ -872,7 +905,7 @@ impl Bench {
 
     /// Expected cost to finish if this action is used now and the best plan is followed afterwards.
     /// `None` if the action can't be used, or leads to unknown states.
-    fn cost_with(&self, s: &State, action: usize) -> Option<f64> {
+    pub(crate) fn cost_with(&self, s: &State, action: usize) -> Option<f64> {
         let a = &self.recipes[action].action;
         if matches!(a.op, Op::Lock) {
             return self.lock_cost(s);
@@ -924,6 +957,7 @@ impl Bench {
             if self.is_restart(action) {
                 next.cost = self.solution.from_new_base() - self.solution.next_base();
             }
+            let finish = self.finish_chance(&n);
             let discard = if next.action.is_some_and(|a| self.is_restart(a)) {
                 p
             } else {
@@ -934,24 +968,32 @@ impl Bench {
                     o.cost += p * next.cost;
                     o.chance += p;
                     o.discard += discard;
+                    o.finish = o.finish.zip(finish).map(|(a, b)| a + p * b);
                 }
                 None => out.push(Outcome {
                     text,
                     chance: p,
                     cost: p * next.cost,
                     discard,
+                    finish: finish.map(|f| p * f),
                 }),
             }
         }
         for o in &mut out {
             o.cost /= o.chance;
             o.discard /= o.chance;
+            o.finish = o.finish.map(|f| f / o.chance);
         }
         out.sort_by(|a, b| b.chance.total_cmp(&a.chance));
         out
     }
 
     fn difference(&self, a: &State, b: &State) -> String {
+        self.difference_of(a, b, true)
+    }
+
+    /// With or without wanted mods at too low tiers.
+    pub(crate) fn difference_of(&self, a: &State, b: &State, low_tiers: bool) -> String {
         let m = &self.model;
         if m.is_success(b) {
             return "Finished!".into();
@@ -965,7 +1007,7 @@ impl Bench {
         // Interchangeable targets may swap places, so compare labels and tiers as a list.
         let list = |s: &State| -> Vec<String> {
             (0..m.targets.len())
-                .filter(|&i| s.tgt[i] != 0)
+                .filter(|&i| s.tgt[i] == GOOD || low_tiers && s.tgt[i] == BAD)
                 .map(|i| {
                     format!(
                         "{}{}",
