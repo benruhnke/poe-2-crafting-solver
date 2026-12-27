@@ -18,7 +18,7 @@ fn problem(rising: Option<Rising>) -> Problem {
     let line = |family: &str| Line {
         count: 1,
         mods: vec![Wanted {
-            family: family.into(),
+            group: family.into(),
             min_level: 1,
         }],
     };

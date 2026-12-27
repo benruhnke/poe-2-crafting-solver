@@ -485,9 +485,10 @@ fn find_mod(
             Source::Desecration(_) if desecrated => 5,
             Source::Essence if crafted => 4,
             Source::Normal => 3,
-            Source::Essence => 2,
+            Source::Rune(_) => 2,
             Source::Desecration(_) => 1,
-            Source::Bloodforged | Source::Rune(_) => 0,
+            // The game always marks the mods of essences.
+            Source::Bloodforged | Source::Essence => 0,
         };
         if side.is_some_and(|s| s != g.side) {
             continue;

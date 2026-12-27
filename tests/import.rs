@@ -264,7 +264,7 @@ fn differences_from_the_plan() {
         lines: vec![Line {
             count: 1,
             mods: vec![Wanted {
-                family: "IncreasedAttackSpeed".into(),
+                group: "IncreasedAttackSpeed".into(),
                 min_level,
             }],
         }],

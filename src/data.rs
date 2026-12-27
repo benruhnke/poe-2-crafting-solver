@@ -46,12 +46,13 @@ pub enum Source {
     Transformed,
 }
 
-/// A modifier group (family): at most one tier of it can be on an item. A mod outside the normal
+/// A modifier group: the tiers of one mod. A mod outside the normal
 /// pool is a group of its own with a single tier of weight 0, so that nothing draws it by chance.
 #[derive(Clone, Debug)]
 pub struct Group {
     pub name: String,
-    /// An item never holds two groups that share a family. Normal groups have one: their name.
+    /// Mods that share a family can't be on the same item. The groups of the normal pool have one
+    /// family: their name.
     pub families: Vec<String>,
     pub source: Source,
     pub side: Side,
@@ -67,6 +68,11 @@ impl Group {
     /// Essence of the Breach and Potent Liquid Contempt add a mod that is always fractured.
     pub fn always_fractured(&self) -> bool {
         self.max_quality > 0 || self.more_affixes != [0, 0]
+    }
+
+    /// Is there a tier with a level from `min` to `max`?
+    pub fn has_tier(&self, min: u32, max: u32) -> bool {
+        self.tiers.iter().any(|t| (min..=max).contains(&t.level))
     }
 
     pub fn shares_family(&self, families: &[String]) -> bool {
@@ -87,7 +93,7 @@ pub struct ModRow {
     pub section: String,
     /// prefix, suffix or implicit.
     pub side: String,
-    /// Several families are joined with '+'.
+    /// As on PoE2DB: several families are joined with '+'. In the normal pool also the group.
     pub family: String,
     pub level: u32,
     pub weight: f64,

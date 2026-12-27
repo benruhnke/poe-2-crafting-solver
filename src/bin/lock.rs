@@ -13,7 +13,7 @@ use std::time::Instant;
 
 fn target(class: &str, lines: &[(usize, &[(&str, u32)])], methods: Methods) -> Problem {
     let wanted = |m: &(&str, u32)| Wanted {
-        family: m.0.into(),
+        group: m.0.into(),
         min_level: m.1,
     };
     Problem {

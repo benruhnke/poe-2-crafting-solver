@@ -5,6 +5,7 @@
 //! per `MAX_AGE`.
 
 use crate::data::Prices;
+use crate::problem::is_alloy;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -12,10 +13,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const API: &str = "https://poe.ninja/poe2/api/economy";
 /// The categories with everything the solver can use.
-const TYPES: [&str; 9] = [
+const TYPES: [&str; 10] = [
     "Currency",
     "Ritual",
     "Essences",
+    "Verisium",
     "Abyss",
     "Forgemarks",
     "Runes",
@@ -113,11 +115,13 @@ impl PriceSet {
         Ok(set)
     }
 
-    /// Essences without a price are only left out by the solver, but it can't do without the rest.
+    /// Essences and alloys without a price are only left out by the solver, but it can't do without the rest.
     fn fill_gaps(&mut self, last: &PriceSet) -> Result<(), String> {
         let built_in = PriceSet::built_in().prices;
         let needed = built_in.iter().filter(|(n, _)| {
-            !n.starts_with("Base:") && (!n.contains("Essence of") || *n == "Essence of the Abyss")
+            !n.starts_with("Base:")
+                && !is_alloy(n)
+                && (!n.contains("Essence of") || *n == "Essence of the Abyss")
         });
         let mut total = 0;
         for (name, price) in needed {

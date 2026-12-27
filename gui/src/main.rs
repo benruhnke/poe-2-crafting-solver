@@ -117,7 +117,7 @@ fn wanted_mods(data: &GameData, p: &Problem) -> Vec<(usize, Vec<WantedMod>)> {
         return Vec::new();
     };
     let wanted = |w: &Wanted| {
-        let gi = class.pool.groups.iter().position(|g| g.name == w.family)?;
+        let gi = class.pool.groups.iter().position(|g| g.name == w.group)?;
         let g = &class.pool.groups[gi];
         let tier = if g.source == Source::Normal && !class.is_jewel() {
             let first = g.tiers.iter().position(|t| t.level >= w.min_level)?;

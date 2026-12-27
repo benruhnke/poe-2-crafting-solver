@@ -671,7 +671,7 @@ impl Bench {
         let mut wanted: Vec<Startable> = Vec::new();
         let lines = self.solution.header.problem.lines.iter();
         for (line, w) in lines.flat_map(|l| l.mods.iter().map(move |w| (l, w))) {
-            let Ok(group) = self.class.pool.group_index(&w.family) else {
+            let Ok(group) = self.class.pool.group_index(&w.group) else {
                 continue;
             };
             let g = &self.class.pool.groups[group];
@@ -1524,7 +1524,7 @@ impl Bench {
         }
     }
 
-    /// "T1" for the best tier of a family. Empty if the mod has no tiers.
+    /// "T1" for the best tier of a group. Empty if the mod has no tiers.
     pub fn tier_text(&self, k: Kind) -> String {
         match k {
             _ if self.class.is_jewel() => String::new(),

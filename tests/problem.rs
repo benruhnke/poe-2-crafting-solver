@@ -1,7 +1,7 @@
 //! The general setup (`problem.rs`) has to repeat the costs of the hand-written samples.
 //! The larger ones take up to a few minutes each: `cargo test --release -- --ignored`.
 
-use poe_calc::data::{ModPool, Prices};
+use poe_calc::data::{ModPool, Prices, Source};
 use poe_calc::moddata::BaseItem;
 use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::Op;
@@ -30,7 +30,7 @@ fn line(count: usize, mods: &[(&str, u32)]) -> Line {
         mods: mods
             .iter()
             .map(|m| Wanted {
-                family: m.0.into(),
+                group: m.0.into(),
                 min_level: m.1,
             })
             .collect(),
@@ -382,12 +382,10 @@ fn essences_are_matched_to_tiers() {
         "crossbow",
         "Perfect Essence of Battle = +3 to Level of all Attack Skills",
     );
-    // Random attribute, alloys.
+    // Random attribute.
     for class in ["crossbow", "boots_str", "quiver"] {
         assert!(
-            !names(class)
-                .iter()
-                .any(|n| n.contains("Infinite") || n.contains("Alloy")),
+            !names(class).iter().any(|n| n.contains("Infinite")),
             "{class}"
         );
     }
@@ -758,7 +756,7 @@ fn labels_are_readable() {
                 "{f:10} {:50} {}{}",
                 g.name,
                 group_label(g),
-                if is_mixed_family(g) { "  (mixed)" } else { "" }
+                if is_mixed_group(g) { "  (mixed)" } else { "" }
             );
         }
     }
@@ -791,7 +789,7 @@ fn catalysts_for_amulets() {
     let r = recipes.iter().find(|r| r.action.name == name).unwrap();
     let p = |x| d.prices.get(x).unwrap();
     let cost = p("Greater Exalted Orb")
-        + 20.0 * p("Flesh Catalyst")
+        + 16.0 * p("Flesh Catalyst")
         + p("Omen of Catalysing Exaltation")
         + p("Omen of Sinistral Exaltation");
     assert!((r.action.cost - cost).abs() < 1e-9);
@@ -803,7 +801,8 @@ fn catalysts_for_amulets() {
     assert!(!b.contains("catalysts"));
 }
 
-/// The numbers in `research/amulet_sample.md`: T1 life, T1 % life and T1 Spirit.
+/// The numbers in `research/amulet_sample.md`: T1 life, T1 % life and T1 Spirit. With 20 catalysts per
+/// 20% quality it was 73.4 Div instead of 71.9.
 #[test]
 fn amulet_sample() {
     let d = data("");
@@ -836,7 +835,7 @@ fn amulet_sample() {
         (s.cost() / 306.0 * 10.0).round() / 10.0
     };
     assert_eq!(cost(false, Detail::Fast), 114.1);
-    assert_eq!(cost(true, Detail::Fast), 73.4);
+    assert_eq!(cost(true, Detail::Fast), 71.9);
     // Mods for two attributes, whose families this setting tracks. Solving it takes minutes.
     let mut p = problem(true, Detail::Fine);
     p.lines.truncate(1);
@@ -937,10 +936,16 @@ fn maximum_quality() {
         let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
         s.cost().round()
     };
-    assert_eq!(cost("Plain", false), 9533.0);
-    assert_eq!(cost("Plain", true), 8413.0);
-    assert_eq!(cost("High", false), 8333.0);
-    assert_eq!(cost("High", true), 7741.0);
+    let all = [
+        ("Plain", false),
+        ("Plain", true),
+        ("High", false),
+        ("High", true),
+    ];
+    assert_eq!(
+        all.map(|x| cost(x.0, x.1)),
+        [9341.0, 8148.0, 8054.0, 7423.0]
+    );
 }
 
 /// Bloodforged mods as targets: cost of the plain case, wrong targets, and what they do to the key.
@@ -1312,4 +1317,115 @@ fn a_fourth_suffix() {
     // Rings have no sockets.
     let err = target("ring", NONE, four).check(&d).unwrap_err();
     assert!(err.contains("suffixes"), "{err}");
+}
+
+fn solved(p: &Problem) -> Solved {
+    solve(&data(""), p, Arc::new(Control::default())).unwrap()
+}
+
+fn uses(s: &Solved, currency: &str) -> bool {
+    s.recipes
+        .iter()
+        .any(|r| r.items.iter().any(|i| i.item == currency))
+}
+
+/// An essence can be used at any item level and always gives the mod it names (tested by Ben).
+#[test]
+fn essences_work_at_any_item_level() {
+    let recouped = |level| line(1, &[("DamageTakenGainedAsLife", level)]);
+    let mut p = Problem {
+        class: "amulet".into(),
+        ilvl: 65,
+        lines: vec![line(1, &[("IncreasedLife", 60)]), recouped(68)],
+        ..crossbow(T3, NONE)
+    };
+    // The mod can't roll below item level 68, but the Essence of Hysteria gives it.
+    assert_eq!(p.min_ilvl(data("").class("amulet").unwrap()), 60);
+    let s = solved(&p);
+    assert!(s.cost().is_finite() && uses(&s, "Essence of Hysteria"));
+    p.methods.desecration = true;
+    solved(&p);
+    // Nothing gives the best tier.
+    p.lines[1] = recouped(79);
+    assert!(p.check(&data("")).unwrap_err().contains("item level"));
+    p.lines[1] = recouped(68);
+    p.methods.essences = false;
+    assert!(p.check(&data("")).unwrap_err().contains("item level"));
+    // It takes the place of the only crafted mod, like one that only an essence gives.
+    p.methods.essences = true;
+    p.lines.push(line(
+        1,
+        &[("Essence of the Breach: +20% to Maximum Quality", 0)],
+    ));
+    assert!(
+        p.check(&data(""))
+            .unwrap_err()
+            .contains("one mod from an essence")
+    );
+    // The same for a mod that nothing else gives, on every base.
+    p.class = "two_hand_mace".into();
+    let family = "Perfect Essence of Flames: Gain (25—33)% of Damage as Extra Fire Damage";
+    p.lines = vec![line(1, &[(family, 72)])];
+    assert!(uses(&solved(&p), "Perfect Essence of Flames"));
+}
+
+#[test]
+fn alloys_work_like_perfect_essences() {
+    let d = data("");
+    let mut alloys = 0;
+    for class in &d.classes {
+        for e in class.essences.iter().filter(|e| is_alloy(&e.currency)) {
+            assert!(e.perfect && d.prices.get(&e.currency).is_ok());
+            alloys += 1;
+        }
+    }
+    assert!(alloys > 200, "{alloys}");
+    let family = "The Runebinder's Alloy: +2 to Ballista Totem Limit";
+    let p = Problem {
+        lines: vec![line(1, &[("PhysicalDamage", 54)]), line(1, &[(family, 65)])],
+        ..crossbow(T3, NONE)
+    };
+    let s = solved(&p);
+    assert!(uses(&s, "The Runebinder's Alloy"));
+    assert!(uses(&s, "Omen of Dextral Crystallisation"));
+}
+
+/// Every essence is linked to a mod with its own text and side.
+#[test]
+fn essences_give_the_mod_they_name() {
+    let db = ModData::open(&repo_db()).unwrap();
+    // PoE2DB names all three defences on bases that only have armour.
+    let plain = |s: &str| {
+        s.replace(", Evasion and Energy Shield", "")
+            .replace('\n', ", ")
+    };
+    let (d, mut n) = (data(""), 0);
+    for class in &d.classes {
+        let rows = db.rows(&class.id).unwrap();
+        for e in &class.essences {
+            let g = &class.pool.groups[e.group];
+            let t = &g.tiers[e.tier];
+            let named = rows.iter().any(|r| {
+                r.name == e.currency
+                    && plain(&r.stat) == plain(&t.stat)
+                    && r.side().unwrap() == g.side
+            });
+            assert!(named, "{}: {} gives {}", class.id, e.currency, t.stat);
+            // A mod that also rolls is not listed a second time.
+            let twice = |x: &poe_calc::data::Group| {
+                x.source == Source::Normal
+                    && x.side == g.side
+                    && x.families == g.families
+                    && x.tiers.iter().any(|y| y.stat == t.stat)
+            };
+            assert!(g.source == Source::Normal || !class.pool.groups.iter().any(twice));
+            n += 1;
+        }
+    }
+    println!("{n} essences");
+}
+
+#[test]
+fn catalysts_give_more_than_one_percent() {
+    assert_eq!([20, 40, 50].map(catalyst_count), [16, 32, 40]);
 }

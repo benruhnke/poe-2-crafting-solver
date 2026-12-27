@@ -535,7 +535,8 @@ impl Model {
             let sig: Vec<(u32, u64, Vec<bool>)> = g
                 .tiers
                 .iter()
-                .filter(|t| t.level <= ilvl)
+                // An essence gives its mod at any item level.
+                .filter(|t| t.level <= ilvl || essence_groups.contains(&gi))
                 .map(|t| (t.level, t.weight.to_bits(), enhanced(t)))
                 .collect();
             let used = can_exist(gi) || essence_groups.contains(&gi);
@@ -870,10 +871,9 @@ impl Model {
         for e in exclusives {
             // Two desecration-only mods never meet: an item has at most one.
             let exists = |g: usize| match self.pool.groups[g].source {
-                Source::Normal => self.pool.groups[g]
-                    .tiers
-                    .iter()
-                    .any(|t| t.level <= self.ilvl),
+                Source::Normal => {
+                    self.pool.groups[g].has_tier(0, self.ilvl) || self.target_of_group(g).is_some()
+                }
                 Source::Essence => self.target_of_group(g).is_some(),
                 Source::Bloodforged => {
                     self.target_of_group(g).is_some() || self.class_of_group(g).is_some()
