@@ -808,6 +808,10 @@ impl Problem {
             };
         // Solutions from before these rules were known.
         let mut rules = String::new();
+        let two_mods = |r: &Recipe| matches!(r.action.op, Op::Exalt { count: 2, .. });
+        if used.iter().any(two_mods) {
+            rules += "Greater Exaltation uses one orb\n";
+        }
         if used
             .iter()
             .any(|r| matches!(&r.action.op, Op::Exalt { filter, .. } if filter.catalyst.is_some()))
@@ -1890,7 +1894,7 @@ impl Problem {
                                 side,
                                 count: count as u8,
                             },
-                            [vec![ex.clone(); count], quality.clone()].concat(),
+                            [vec![ex.clone()], quality.clone()].concat(),
                             [greater, o.clone()].concat(),
                         )?;
                     }

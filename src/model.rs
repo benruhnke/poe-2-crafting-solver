@@ -266,7 +266,7 @@ pub enum Op {
     /// Lesser/Greater essence: Magic -> Rare, adds the given group at the given tier level. Refused if
     /// the group is on the item. A non-target group must be passed to `Model::with_essences`.
     Essence { group: usize, level: u32 },
-    /// Rare: add `count` mods (count 2 = Omen of Greater Exaltation), optionally side-restricted.
+    /// Rare: add `count` mods (count 2 = one orb with the Omen of Greater Exaltation), optionally side-restricted.
     Exalt {
         filter: LevelFilter,
         side: Option<Side>,

@@ -490,7 +490,7 @@ fn build_actions(model: &Model, prices: &Prices, sc: &Scenario) -> Result<Vec<Ac
                     side,
                     count: 2,
                 },
-                2.0 * ex + p("Omen of Greater Exaltation")? + c,
+                ex + p("Omen of Greater Exaltation")? + c,
             );
             let (n, c) = omen(side, "Erasure")?;
             add(

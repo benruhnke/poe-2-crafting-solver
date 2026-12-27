@@ -1,4 +1,5 @@
 //! The general setup (`problem.rs`) has to repeat the costs of the hand-written samples.
+//! Since their first version, Greater Exaltation got cheaper (one orb) and Forgemarks can wait on the item.
 //! The larger ones take up to a few minutes each: `cargo test --release -- --ignored`.
 
 use poe_calc::data::{ModPool, Prices, Source};
@@ -156,14 +157,14 @@ fn repeats_the_small_samples() {
         XBOW_PRICES,
         crossbow(T3, NONE),
         xbow_tuning(false),
-        24450.0,
+        24117.7,
     );
     check(
         "boots H",
         BOOTS_PRICES,
         boots(NONE),
         boots_tuning(),
-        22865.9,
+        21535.1,
     );
 }
 
@@ -180,14 +181,14 @@ fn repeats_crossbow_desecration() {
         XBOW_PRICES,
         crossbow(T3, m),
         xbow_tuning(false),
-        19484.0,
+        19462.7,
     );
     check(
         "crossbow I",
         XBOW_PRICES,
         crossbow(T2, m),
         xbow_tuning(false),
-        81909.0,
+        81908.5,
     );
 }
 
@@ -205,14 +206,14 @@ fn repeats_crossbow_forgemarks() {
         XBOW_PRICES,
         crossbow(T3, m),
         xbow_tuning(true),
-        17568.4, // crossbow.rs itself, always reforging at once: 17585.0
+        17454.6,
     );
     check(
         "crossbow Q",
         XBOW_PRICES,
         crossbow(T2, m),
         xbow_tuning(true),
-        82069.0,
+        82068.3,
     );
 }
 
@@ -227,7 +228,7 @@ fn repeats_boots() {
             ..NONE
         }),
         boots_tuning(),
-        9912.5,
+        9857.3,
     );
 }
 
@@ -243,8 +244,21 @@ fn repeats_boots_forgemarks() {
             ..NONE
         }),
         boots_tuning(),
-        7975.5, // always reforging at once: 8073.1, boots_str.rs itself: 8074.3
+        7939.0,
     );
+}
+
+/// The Omen of Greater Exaltation makes a single Exalted Orb add two mods.
+#[test]
+fn greater_exaltation_uses_one_orb() {
+    let recipes = crossbow(T3, NONE).recipes(&data("")).unwrap();
+    let two = |r: &&Recipe| matches!(r.action.op, Op::Exalt { count: 2, .. });
+    let greater: Vec<&Recipe> = recipes.iter().filter(two).collect();
+    assert_eq!(greater.len(), 9); // three orbs, and no side, prefixes or suffixes
+    for r in greater {
+        let orbs = r.items.iter().filter(|i| i.item.ends_with("Exalted Orb"));
+        assert_eq!(orbs.map(|i| i.count).sum::<u32>(), 1, "{}", r.action.name);
+    }
 }
 
 /// A Forgemark on an unwanted desecrated mod makes room for another bone. That is much cheaper than
@@ -855,7 +869,7 @@ fn amulet_sample() {
         (s.cost() / 306.0 * 10.0).round() / 10.0
     };
     assert_eq!(cost(false, Detail::Fast), 114.1);
-    assert_eq!(cost(true, Detail::Fast), 71.9);
+    assert_eq!(cost(true, Detail::Fast), 71.8);
     // Mods for two attributes, whose families this setting tracks. Solving it takes minutes.
     let mut p = problem(true, Detail::Fine);
     p.lines.truncate(1);
@@ -964,7 +978,7 @@ fn maximum_quality() {
     ];
     assert_eq!(
         all.map(|x| cost(x.0, x.1)),
-        [9341.0, 8148.0, 8054.0, 7423.0]
+        [9314.0, 8135.0, 8004.0, 7411.0]
     );
 }
 
