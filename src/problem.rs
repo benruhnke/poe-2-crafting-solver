@@ -741,6 +741,9 @@ pub struct Problem {
     pub detail: Detail,
 }
 
+/// Part of the key of solutions that only count similar mods. Older ones tell them apart.
+pub const SIMILAR_RULE: &str = "similar mods are counted\n";
+
 /// Modelling choices that follow from the problem. Tests change them to repeat older results.
 #[derive(Clone, Debug)]
 pub struct Tuning {
@@ -750,6 +753,9 @@ pub struct Tuning {
     pub all_families: bool,
     /// Pick reveal options by expected cost instead of the fixed rule.
     pub refine_picks: bool,
+    /// Only count similar mods of a line, although their weights differ, until there are at most this
+    /// many combinations of wanted mods.
+    pub max_kinds: Option<usize>,
     /// Use only these essences.
     pub only_essences: Option<Vec<&'static str>>,
 }
@@ -846,6 +852,13 @@ impl Problem {
         }
         if self.methods.lock {
             rules += "Chaos shows one new mod\n";
+        }
+        if !self
+            .target_setup(data, &self.tuning(class))?
+            .similar
+            .is_empty()
+        {
+            rules += SIMILAR_RULE;
         }
         // Older solutions only know what to do with a bought fractured item if they could make one.
         let fractured = if self.makes_fractured(class) {
@@ -1483,6 +1496,10 @@ impl Problem {
             lump_prefix: self.detail == Detail::Fast && unwanted(Side::Prefix) > 2,
             lump_suffix: unwanted(Side::Suffix) > 2,
             all_families: self.detail == Detail::Fine,
+            max_kinds: Some(match self.detail {
+                Detail::Fast => 400,
+                Detail::Fine => 3000,
+            }),
             refine_picks: true,
             only_essences: None,
         }
@@ -1608,7 +1625,8 @@ impl Problem {
         out
     }
 
-    pub fn build_model(&self, data: &GameData, tuning: &Tuning) -> Result<Model, String> {
+    /// The wanted mods for the model, and which of them it doesn't tell apart.
+    fn target_setup(&self, data: &GameData, tuning: &Tuning) -> Result<TargetSetup, String> {
         let class = data.class(&self.class)?;
         let essences = if self.methods.essences {
             self.essences(data, tuning)?
@@ -1691,7 +1709,146 @@ impl Problem {
                 });
             }
         }
+        // Those that share a family with a special mod have to be told apart.
+        let special = |g: &Group| g.source != Source::Normal;
+        let clash = |i: &usize| {
+            let g = &pool.groups[targets[*i].group];
+            let unwanted = |e: usize| !targets.iter().any(|t| t.group == class.exclusive_groups[e]);
+            let mut exclusives = class.exclusives.iter().enumerate();
+            special(g)
+                || exclusives.any(|(k, e)| unwanted(k) && g.shares_family(&e.families))
+                || targets.iter().any(|t| {
+                    let other = &pool.groups[t.group];
+                    special(other) && g.shares_family(&other.families)
+                })
+        };
+        twins.retain(|set| !set.iter().any(clash));
+        let mut setup = TargetSetup {
+            pool,
+            targets,
+            requirements,
+            twins,
+            similar: Vec::new(),
+            before_aldur,
+            essences,
+            fluxes,
+        };
+        if let Some(most) = tuning.max_kinds {
+            self.merge_similar(data, class, tuning, &mut setup, most)?;
+        }
+        Ok(setup)
+    }
+
+    /// Find the mods of a line that are similar enough to only be counted: merge sets of them until an
+    /// item can have at most `most` combinations of wanted mods.
+    fn merge_similar(
+        &self,
+        data: &GameData,
+        class: &ItemClass,
+        tuning: &Tuning,
+        setup: &mut TargetSetup,
+        most: usize,
+    ) -> Result<(), String> {
+        let (pool, targets, requirements) = (&setup.pool, &setup.targets, &setup.requirements);
+        let group = |i: usize| &pool.groups[targets[i].group];
+        // Mods that need a name in the model: those with a source or a family of their own.
+        let named = |i: usize| {
+            let own = targets[i].group;
+            let flux =
+                |f: &(&str, Vec<Conversion>)| f.1.iter().any(|c| c.from == own || c.to == own);
+            let related = |o: &TargetMod| {
+                o.group != own && group(i).shares_family(&pool.groups[o.group].families)
+            };
+            let blocks = |e: &Exclusive| group(i).shares_family(&e.families);
+            group(i).source != Source::Normal
+                || setup.fluxes.iter().any(flux)
+                || targets.iter().any(related)
+                || tuning.all_families && class.exclusives.iter().any(blocks)
+        };
+        let line = |i: usize| requirements.iter().find(|r| r.members.contains(&i));
+        let catalysts = self.catalysts(class);
+        let enhanced = |i: usize| -> Vec<bool> {
+            let any = |c: &&CatalystInfo| group(i).tiers.iter().any(|t| t.tags.contains(&c.tag));
+            catalysts.iter().map(any).collect()
+        };
+        let alike = |a: usize, b: usize| {
+            let [x, y] = [a, b].map(|i| targets[i].group);
+            // If all mods of a line are needed, it always matters which are missing.
+            line(a).is_some_and(|r| r.members.contains(&b) && r.members.len() > r.count)
+                && same_essences(&setup.essences, &data.prices, x, y)
+                && enhanced(a) == enhanced(b)
+                && setup.before_aldur.contains(&a) == setup.before_aldur.contains(&b)
+        };
+        // Weight of the good tiers.
+        let weight = |i: usize| -> f64 {
+            let good = |t: &&Tier| (targets[i].min_level..=self.ilvl).contains(&t.level);
+            let tiers = group(i).tiers.iter().filter(good);
+            tiers.map(|t| t.weight).sum()
+        };
+        // How much it matters which mods of a line are on the item: not much if one is enough, or
+        // if many others can still complete the line.
+        let importance = |i: usize| {
+            line(i).map_or(0.0, |r| {
+                (r.count as f64 - 0.5) / (r.members.len() - r.count + 1) as f64
+            })
+        };
+        let mut max = self.max_affixes(class)?;
+        max[1] += usize::from(self.suffix_rune(class)?);
+        let kinds = |sets: &[Vec<usize>]| {
+            let sets = sets.iter().map(|x| (group(x[0]).side as usize, x.len()));
+            target_kinds(sets, max)
+        };
+        let single = |i: &usize| !setup.twins.iter().any(|t| t.contains(i));
+        let mut sets = setup.twins.clone();
+        sets.extend((0..targets.len()).filter(single).map(|i| vec![i]));
+        // Merge two sets at a time, those with the lowest loss for what it saves.
+        while kinds(&sets) > most {
+            let before = kinds(&sets) as f64;
+            let merge = |a: usize, b: usize| -> Option<(f64, Vec<Vec<usize>>)> {
+                let mut new = sets.clone();
+                let other = new.remove(b);
+                new[a].extend(other);
+                new[a].sort_unstable();
+                let weights = || new[a].iter().map(|&i| weight(i));
+                let low = weights().fold(f64::INFINITY, f64::min);
+                let high = weights().fold(0.0, f64::max);
+                if new[a].iter().any(|&i| named(i)) || !alike(sets[a][0], sets[b][0]) || low <= 0.0
+                {
+                    return None;
+                }
+                let saved = (before / kinds(&new) as f64).ln();
+                let loss = (high / low).ln() * importance(new[a][0]);
+                (saved > 0.0).then(|| (loss / saved, new))
+            };
+            let pairs = (0..sets.len()).flat_map(|b| (0..b).map(move |a| (a, b)));
+            let best = pairs.filter_map(|(a, b)| merge(a, b));
+            let Some(best) = best.min_by(|x, y| x.0.total_cmp(&y.0)) else {
+                break;
+            };
+            sets = best.1;
+        }
+        sets.retain(|x| x.len() > 1 && !setup.twins.contains(x));
+        setup
+            .twins
+            .retain(|t| !sets.iter().any(|x| x.contains(&t[0])));
+        setup.similar = sets;
+        Ok(())
+    }
+
+    pub fn build_model(&self, data: &GameData, tuning: &Tuning) -> Result<Model, String> {
+        let class = data.class(&self.class)?;
+        let TargetSetup {
+            pool,
+            targets,
+            requirements,
+            twins,
+            similar,
+            before_aldur,
+            essences,
+            fluxes,
+        } = self.target_setup(data, tuning)?;
         // Desecration-only mods that share a family with a target always count as blocking it.
+        // For targets that are only counted, this is left out.
         // Those that are targets themselves are not among the unwanted ones.
         let unwanted = class
             .exclusives
@@ -1702,9 +1859,9 @@ impl Problem {
         if !tuning.all_families {
             for e in &mut exclusives {
                 e.families.retain(|f| {
-                    targets
-                        .iter()
-                        .any(|t| pool.groups[t.group].families.contains(f))
+                    let mut named =
+                        (0..targets.len()).filter(|i| !similar.iter().any(|x| x.contains(i)));
+                    named.any(|i| pool.groups[targets[i].group].families.contains(f))
                 });
             }
         }
@@ -1734,16 +1891,6 @@ impl Problem {
             max_affixes: self.max_affixes(class)?,
             jewel: class.is_jewel(),
         };
-        let special = |t: &TargetMod| pool.groups[t.group].source != Source::Normal;
-        let clash = |t: &TargetMod| {
-            let g = &pool.groups[t.group];
-            special(t)
-                || exclusives.iter().any(|e| g.shares_family(&e.families))
-                || targets
-                    .iter()
-                    .any(|o| special(o) && g.shares_family(&pool.groups[o.group].families))
-        };
-        twins.retain(|set| !set.iter().any(|&i| clash(&targets[i])));
         // Mods that nobody wants, but that are useful, or that an emotion can give instead.
         let mut unwanted: Vec<usize> = self.breach(data, class)?.iter().map(|e| e.group).collect();
         if self.methods.essences {
@@ -1776,6 +1923,9 @@ impl Problem {
         model = model.with_aldur_rune(before_aldur, lost);
         for set in twins {
             model = model.with_interchangeable(set)?;
+        }
+        for set in similar {
+            model = model.with_similar(set)?;
         }
         let reforges = self.methods.forgemarks || !self.bloodvials(class).is_empty();
         if reforges && model.junk_can_be_fatal() {
@@ -2312,6 +2462,34 @@ fn same_essences(essences: &[EssenceMod], prices: &Prices, a: usize, b: usize) -
             (Some(x), Some(y)) => (x - y).abs() <= 5.0,
             _ => false,
         })
+}
+
+/// See `Problem::target_setup`.
+struct TargetSetup {
+    pool: ModPool,
+    targets: Vec<TargetMod>,
+    requirements: Vec<Requirement>,
+    /// Sets of targets that are the same up to their name.
+    twins: Vec<Vec<usize>>,
+    /// Sets of targets that are only counted although their weights differ, see `Tuning::max_kinds`.
+    similar: Vec<Vec<usize>>,
+    before_aldur: Vec<usize>,
+    essences: Vec<EssenceMod>,
+    fluxes: Vec<(&'static str, Vec<Conversion>)>,
+}
+
+/// Combinations of wanted mods that an item can have, each at a good or at a too low tier. `sets`: the
+/// side and the size of each set of mods that are only counted. `max`: affix slots per side.
+fn target_kinds(sets: impl Iterator<Item = (usize, usize)>, max: [usize; 2]) -> usize {
+    // Per side: combinations by number of mods.
+    let mut kinds = max.map(|m| [vec![1], vec![0; m]].concat());
+    for (side, size) in sets {
+        let old = kinds[side].clone();
+        for (n, k) in kinds[side].iter_mut().enumerate() {
+            *k = (0..=n.min(size)).map(|x| (x + 1) * old[n - x]).sum();
+        }
+    }
+    kinds.iter().map(|k| k.iter().sum::<usize>()).product()
 }
 
 /// Level of the worst tier that still counts.

@@ -336,6 +336,32 @@ fn problems() -> Vec<Problem> {
     ]
 }
 
+/// Many alternatives, so that similar mods are only counted.
+fn many_alternatives() -> Problem {
+    let suffixes = [
+        ("CriticalStrikeMultiplier", 59),
+        ("IncreasedCastSpeed", 45),
+        ("ChaosResistance", 44),
+        ("AllResistances", 54),
+        ("Intelligence", 55),
+        ("LifeRegeneration", 58),
+    ];
+    let prefixes = [
+        ("BaseSpirit", 25),
+        ("IncreasedEnergyShield", 60),
+        ("SpellDamage", 46),
+        ("IncreasedMana", 60),
+        ("IncreasedLife", 54),
+    ];
+    let methods = Methods {
+        essences: true,
+        desecration: true,
+        fracturing: true,
+        ..Methods::default()
+    };
+    problem("amulet", methods, &[(3, &suffixes), (2, &prefixes)])
+}
+
 /// A bench whose model tells all mods apart, so that its odds can be compared exactly.
 fn exact_bench(p: &Problem) -> Bench {
     let normal = match p.class.as_str() {
@@ -364,6 +390,7 @@ fn exact_bench(p: &Problem) -> Bench {
         lump_prefix: false,
         lump_suffix: false,
         all_families: true,
+        max_kinds: None,
         refine_picks: false,
         only_essences: None,
     };
@@ -651,7 +678,7 @@ const RUNS: usize = 4000;
 #[test]
 fn following_the_advice_costs_what_the_solver_says() {
     std::thread::scope(|scope| {
-        for p in problems() {
+        for p in problems().into_iter().chain([many_alternatives()]) {
             scope.spawn(move || {
                 let b = bench(&p);
                 let t = std::time::Instant::now();
@@ -788,6 +815,39 @@ fn a_solution_survives_the_cache() {
         assert!(Solution::load(&path).is_err(), "{n} bytes");
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A solution from before similar mods were only counted still belongs to a model that tells them
+/// apart, and stays valid.
+#[test]
+fn older_solutions_tell_similar_mods_apart() {
+    let mut p = many_alternatives();
+    p.methods = Methods::default();
+    p.lines[0].count = 2;
+    p.lines[1].count = 1;
+    let class = data().class(&p.class).unwrap();
+    let key = p.key(data()).unwrap();
+    assert!(key.contains(SIMILAR_RULE));
+    let tuning = Tuning {
+        max_kinds: None,
+        ..p.tuning(class)
+    };
+    let s = solve_with(data(), &p, &tuning, Arc::new(Control::default())).unwrap();
+    let mut old = Solution::new(&s, data(), 0.0).unwrap();
+    Arc::get_mut(&mut old.header).unwrap().key = key.replace(SIMILAR_RULE, "");
+    let old = Arc::new(old);
+    let m = old.model(data()).unwrap();
+    for (state, cost) in s.mdp.states.iter().zip(&s.values) {
+        assert_eq!(m.project(state.clone()), *state);
+        let found = old.lookup(&m, state).unwrap().0;
+        assert!((found - cost).abs() <= 1e-6 * cost);
+    }
+    let dir = std::env::temp_dir().join(format!("poe_calc_similar_test_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    old.save(&dir.join("old.solution")).unwrap();
+    let list = Cache { dir: dir.clone() }.list(data());
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(list.len() == 1 && list[0].status == Status::Current);
 }
 
 /// A player can leave the plan in any way the game allows and still gets advice.

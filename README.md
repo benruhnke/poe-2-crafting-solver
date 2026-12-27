@@ -31,7 +31,7 @@ The "Trade" buttons next to the items worth buying open a search on the [trade s
 
 ## Samples
 
-`--bin crossbow`, `--bin boots_str` and `--bin amulet` solve the targets from the research notes. `--bin lock` shows up to which price Hinekora's Lock pays off, and solves with the prices given in Div: `cargo run --release --bin lock -- "six mods" 395 200`.
+`--bin crossbow`, `--bin boots_str` and `--bin amulet` solve the targets from the research notes. `--bin lock` shows up to which price Hinekora's Lock pays off, and solves with the prices given in Div: `cargo run --release --bin lock -- "six mods" 395 200`. `--bin scaling` shows how the model grows with "k of n" targets, and what it costs to only count similar mods: `cargo run --release --bin scaling -- ed 400,all 3/5 1/2`.
 
 ## Modifier database
 

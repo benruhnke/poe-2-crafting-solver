@@ -430,6 +430,8 @@ pub struct Model {
     /// Sets of targets that are interchangeable (same tiers, same requirement): states that differ
     /// only by swapping them are merged.
     interchangeable: Vec<Vec<usize>>,
+    /// Those of these sets whose members have different weights, see `with_similar`.
+    similar: Vec<Similar>,
     /// Groups that share a family with others, and those others, if a target from outside the
     /// normal pool is involved. They can't be on one item.
     conflicts: Vec<(usize, Vec<usize>)>,
@@ -465,6 +467,63 @@ pub struct Model {
 const FILTER_LEVELS: [u32; 6] = [0, 35, 40, 44, 50, 70];
 /// Number of level filters: each level, and the Mark's, with and without the exemption.
 const N_FILTERS: usize = 2 * (FILTER_LEVELS.len() + 1);
+
+/// The members of a `Similar` set that are not on an item, seen from one of them.
+struct Absent {
+    /// Is it the first of them? It stands for all.
+    first: bool,
+    number: usize,
+    /// Average (good, bad) weight.
+    weight: (f64, f64),
+}
+
+/// Targets that are only counted although their weights differ.
+struct Similar {
+    members: Vec<usize>,
+    /// Average (good, bad) weight of a member that is not on the item, by level filter and by the
+    /// number of members on it at a good and at a bad tier.
+    weights: Vec<Vec<Vec<(f64, f64)>>>,
+}
+
+/// Averages over the members of a `Similar` set that are not on an item with `good` + `bad` of
+/// them. Which ones it has is unknown; a combination is as likely as the product of the weights
+/// `on_item` of its mods. For draws one after the other this is not exact, because every draw also
+/// changes the total weight of the pool, but the set is a small part of the pool.
+///
+/// `on_item` and `new`: (good, bad) weight per member, without and with the level filter.
+fn average_absent(
+    on_item: &[(f64, f64)],
+    new: &[(f64, f64)],
+    good: usize,
+    bad: usize,
+) -> (f64, f64) {
+    // Sum of the products over all combinations without member `skip`.
+    let sum = |skip: usize| {
+        let mut e = vec![vec![0.0; bad + 1]; good + 1];
+        e[0][0] = 1.0;
+        for (_, w) in on_item.iter().enumerate().filter(|x| x.0 != skip) {
+            for g in (0..=good).rev() {
+                for b in (0..=bad).rev() {
+                    let with_good = if g > 0 { e[g - 1][b] * w.0 } else { 0.0 };
+                    let with_bad = if b > 0 { e[g][b - 1] * w.1 } else { 0.0 };
+                    e[g][b] += with_good + with_bad;
+                }
+            }
+        }
+        e[good][bad]
+    };
+    let absent: Vec<f64> = (0..on_item.len()).map(sum).collect();
+    let total: f64 = absent.iter().sum();
+    let average = |w: fn(&(f64, f64)) -> f64| {
+        if total > 0.0 {
+            let all = absent.iter().zip(new);
+            all.map(|(p, x)| p * w(x)).sum::<f64>() / total
+        } else {
+            new.iter().map(w).sum::<f64>() / new.len() as f64
+        }
+    };
+    (average(|x| x.0), average(|x| x.1))
+}
 
 /// Desecration-only mods of one side that share a family with the same regular groups (of either
 /// side), so that they exclude each other.
@@ -656,6 +715,7 @@ impl Model {
             options,
             requirements,
             interchangeable: Vec::new(),
+            similar: Vec::new(),
             conflicts,
             clashes: Vec::new(),
             crafted_limit: true,
@@ -890,6 +950,67 @@ impl Model {
         }
         self.interchangeable.push(set);
         Ok(self)
+    }
+
+    /// Approximate: only count these targets, although their weights differ. They must have the same
+    /// requirement, and nothing but a random draw may tell them apart.
+    pub fn with_similar(mut self, set: Vec<usize>) -> Result<Self, String> {
+        let kind = |i: usize| {
+            let group = self.targets[i].group;
+            let mut reqs = self.requirements.iter();
+            let special = self.is_special(i)
+                || self.is_flux_source(i)
+                || self.conflicts.iter().any(|c| c.0 == group)
+                || self.clashes.iter().any(|c| c.groups.contains(&group));
+            let aldur = (
+                self.before_aldur.contains(&i),
+                self.lost_to_aldur.contains(&i),
+            );
+            (special, reqs.position(|r| r.members.contains(&i)), aldur)
+        };
+        let first = kind(*set.first().ok_or("no targets")?);
+        if first.0 || first.1.is_none() || set.iter().any(|&i| kind(i) != first) {
+            return Err("targets are not similar".into());
+        }
+        if !self.options.level_cuts.is_empty() {
+            return Err("similar targets don't work together with level cuts".into());
+        }
+        let weights = |f: LevelFilter| -> Vec<(f64, f64)> {
+            let targets = set.iter().map(|&i| &self.targets[i]);
+            let split = targets.map(|t| self.split_weight(t.group, f, t.min_level));
+            split.collect()
+        };
+        let on_item = weights(LevelFilter::NONE);
+        let n = set.len();
+        let table = |k: usize| {
+            let new = weights(self.filter_at(k));
+            let average = &|g, b| average_absent(&on_item, &new, g, b);
+            let row = |g: usize| (0..n - g).map(move |b| average(g, b));
+            (0..n).map(|g| row(g).collect()).collect()
+        };
+        let filters = (1 + self.options.catalysts.len()) * N_FILTERS;
+        let weights = (0..filters).map(table).collect();
+        self.similar.push(Similar {
+            members: set.clone(),
+            weights,
+        });
+        self.interchangeable.push(set);
+        Ok(self)
+    }
+
+    /// For a member of a set that is only counted: the number of members that are not on the item,
+    /// and the average (good, bad) weight of one of them.
+    fn similar_weight(&self, s: &State, i: usize, f: LevelFilter) -> Option<Absent> {
+        let set = self.similar.iter().find(|x| x.members.contains(&i))?;
+        let count = |tier: u8| set.members.iter().filter(|&&m| s.tgt[m] == tier).count();
+        let (good, bad) = (count(GOOD), count(BAD));
+        let first = set.members.iter().find(|&&m| s.tgt[m] == ABSENT);
+        let k = self.filter_index(f).expect("a filter of a currency");
+        Some(Absent {
+            first: first == Some(&i),
+            number: set.members.len() - good - bad,
+            weight: set.weights[k][good][bad],
+        })
     }
 
     /// Enforce "two mods of one family never exist together" between desecration-only and regular
@@ -1848,7 +1969,10 @@ impl Model {
                     && self.target_side(i) == side
                     && !blocked.contains(&self.targets[i].group)
             })
-            .map(|i| self.split_weight(self.targets[i].group, f, 0).0)
+            .map(|i| match self.similar_weight(s, i, f) {
+                Some(x) => x.weight.0 + x.weight.1,
+                None => self.split_weight(self.targets[i].group, f, 0).0,
+            })
             .sum();
         let j: f64 = (0..self.classes.len())
             .filter(|&ci| self.classes[ci].side == side && !self.class_blocked(&blocked, ci))
@@ -1874,7 +1998,16 @@ impl Model {
             {
                 continue;
             }
-            for (good, b, w) in self.target_tiers(i, f) {
+            let tiers = match self.similar_weight(s, i, f) {
+                Some(x) if !x.first => continue,
+                Some(x) => {
+                    let n = x.number as f64;
+                    let both = [(true, 0, n * x.weight.0), (false, 0, n * x.weight.1)];
+                    both.into_iter().filter(|t| t.2 > 0.0).collect()
+                }
+                None => self.target_tiers(i, f),
+            };
+            for (good, b, w) in tiers {
                 let mut n = s.clone();
                 n.tgt[i] = if good { GOOD } else { BAD };
                 n.tgt_lvl[i] = b as u8;
@@ -2024,7 +2157,13 @@ impl Model {
             if s.tgt[i] != ABSENT || self.target_side(i) != side || blocked.contains(&t.group) {
                 continue;
             }
-            let (g, b) = self.split_weight(t.group, f, t.min_level);
+            let similar = self.similar_weight(s, i, f);
+            if similar.as_ref().is_some_and(|x| !x.first) {
+                continue;
+            }
+            let left = similar.as_ref().map_or(1, |x| x.number);
+            let (g, b) =
+                similar.map_or_else(|| self.split_weight(t.group, f, t.min_level), |x| x.weight);
             if g + b > 0.0 {
                 let mut o = Vec::new();
                 for (w, pick) in [(g, Pick::Good(i)), (b, Pick::Bad(i))] {
@@ -2035,7 +2174,7 @@ impl Model {
                 }
                 ents.push(Entity {
                     weight: g + b,
-                    left: 1,
+                    left,
                     outcomes: o,
                 });
             }
@@ -2232,6 +2371,11 @@ impl Model {
             Pick::Good(i) if self.is_special(i) => {
                 n.tgt[i] = GOOD;
                 n.tgt_lvl[i] = self.target_bucket(i, EXCLUSIVE_LEVEL) as u8;
+                n.abyss = self.encode_abyss(Abyss::Target(i));
+                vec![(n, 1.0)]
+            }
+            Pick::Good(i) | Pick::Bad(i) if self.similar_weight(s, i, f).is_some() => {
+                n.tgt[i] = if pick == Pick::Good(i) { GOOD } else { BAD };
                 n.abyss = self.encode_abyss(Abyss::Target(i));
                 vec![(n, 1.0)]
             }
@@ -3210,4 +3354,29 @@ fn merge(d: Dist) -> Dist {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::average_absent;
+
+    #[test]
+    fn averages_of_similar_mods() {
+        // Three mods with good weights 1, 2, 3. One is on the item: that is the first one with a
+        // chance of 1/6, then the others weigh 2.5 on average, and so on.
+        let w = [(1.0, 0.0), (2.0, 4.0), (3.0, 0.0)];
+        assert_eq!(average_absent(&w, &w, 0, 0), (2.0, 4.0 / 3.0));
+        let (good, bad) = average_absent(&w, &w, 1, 0);
+        assert!((good - (2.5 + 2.0 * 2.0 + 3.0 * 1.5) / 6.0).abs() < 1e-12);
+        assert!((bad - (2.0 + 0.0 + 3.0 * 2.0) / 6.0).abs() < 1e-12);
+        // Only the second one can be on it at a bad tier, so the others are left.
+        assert_eq!(average_absent(&w, &w, 0, 1), (2.0, 0.0));
+        // Two are on it: 1 and 2, 1 and 3, 2 and 3 with odds 2 : 3 : 6.
+        let (good, _) = average_absent(&w, &w, 2, 0);
+        assert!((good - (2.0 * 3.0 + 3.0 * 2.0 + 6.0) / 11.0).abs() < 1e-12);
+        // Equal weights: always the same.
+        let same = [(5.0, 7.0); 4];
+        let (good, bad) = average_absent(&same, &same, 2, 1);
+        assert!((good - 5.0).abs() < 1e-12 && (bad - 7.0).abs() < 1e-12);
+    }
 }
