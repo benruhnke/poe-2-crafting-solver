@@ -84,6 +84,7 @@ pub fn can_foresee(op: &Op) -> bool {
         | Op::PerfectEssence { .. }
         | Op::Flux { .. } => true,
         Op::Desecrate { .. }
+        | Op::Forgemark { .. }
         | Op::Reforge { .. }
         | Op::CraftedRune
         | Op::PoolRune

@@ -11,9 +11,9 @@ use crate::data::{
 use crate::lock::LockRule;
 use crate::moddata::{BaseItem, CatalystInfo, ClassInfo, ModData};
 use crate::model::{
-    Action, Catalyst, Conversion, EXCLUSIVE_LEVEL, JEWEL_AFFIXES, LevelFilter, Marks, Model,
-    ModelOptions, NORMAL_AFFIXES, Op, POOL_RUNE, QUALITY_CAP, Rarity, Requirement, SUFFIX_RUNE,
-    State, TargetMod,
+    Action, Catalyst, Conversion, EXCLUSIVE_LEVEL, JEWEL_AFFIXES, LevelFilter, MARK_GRADES,
+    Markable, Marks, Model, ModelOptions, NORMAL_AFFIXES, Op, POOL_RUNE, QUALITY_CAP, Rarity,
+    Requirement, SUFFIX_RUNE, State, TargetMod,
 };
 use crate::prices::PriceSet;
 use crate::rising::{Plans, Rising};
@@ -814,6 +814,12 @@ impl Problem {
         {
             rules += "16 catalysts per 20%\n";
         }
+        if used
+            .iter()
+            .any(|r| matches!(r.action.op, Op::Forgemark { .. }))
+        {
+            rules += "crafting with Forgemarks on the item\n";
+        }
         if self.methods.lock {
             rules += "Chaos shows one new mod\n";
         }
@@ -1290,8 +1296,8 @@ impl Problem {
     fn needed_runes(&self, class: &ItemClass) -> Result<usize, String> {
         let mut transformed = false;
         for l in &self.lines {
-            transformed |= l.count > l.mods.len()
-                || (l.mods.iter()).any(|w| w.group.starts_with(TRANSFORMED));
+            transformed |=
+                l.count > l.mods.len() || (l.mods.iter()).any(|w| w.group.starts_with(TRANSFORMED));
         }
         Ok(self.pool_runes(class).len()
             + usize::from(self.needs_suffix(class)?)
@@ -1373,9 +1379,7 @@ impl Problem {
         for c in fluxes.iter().flat_map(|f| &f.1) {
             let [from, to] = [c.from, c.to].map(|g| &class.pool.groups[g]);
             let mut mods = self.lines.iter().flat_map(|l| &l.mods);
-            let min = mods
-                .find(|w| w.group == to.name)
-                .map_or(0, |w| w.min_level);
+            let min = mods.find(|w| w.group == to.name).map_or(0, |w| w.min_level);
             let good = |t: &usize| to.tiers[c.tiers[*t]].level >= min;
             let level = (0..from.tiers.len())
                 .find(good)
@@ -2069,6 +2073,46 @@ impl Problem {
                 }
             }
         }
+        if self.methods.forgemarks {
+            // Forgemarks that wait for the reforge only help if the mod that gets one is in the way.
+            let mut marked: Vec<(String, Markable)> = Vec::new();
+            for w in self.lines.iter().flat_map(|l| &l.mods) {
+                let group = class.pool.group_index(&w.group)?;
+                let g = &class.pool.groups[group];
+                let too_low = |t: &Tier| t.level < w.min_level && t.weight > 0.0;
+                let on = Markable::LowTier(group);
+                if g.source == Source::Normal
+                    && g.tiers.iter().any(too_low)
+                    && !marked.iter().any(|x| x.1 == on)
+                {
+                    marked.push((format!("low tier {}", group_label(g)), on));
+                }
+            }
+            if self.methods.desecration {
+                marked.push(("the desecrated mod".into(), Markable::Desecrated));
+            }
+            if self.methods.essences {
+                marked.push(("the crafted mod".into(), Markable::Crafted));
+            }
+            // The lowest grade is cheap enough to use often. The others never made a difference of more
+            // than 0.1%, but up to twice as many states.
+            let grades = match self.detail {
+                Detail::Fast => 1,
+                Detail::Fine => MARK_GRADES.len(),
+            };
+            for (item, min_level) in self.forgemarks(class).into_iter().take(grades) {
+                for (what, on) in &marked {
+                    let (on, name) = (*on, format!("{item} on {what}"));
+                    r.add(name, Op::Forgemark { on, min_level }, s(item))?;
+                }
+            }
+            let op = Op::Reforge {
+                prefix: Marks::NONE,
+                suffix: Marks::NONE,
+                bloodmark: vec![],
+            };
+            r.add("Reforge (what is marked)".into(), op, vec![])?;
+        }
         // Bloodmarks are offered whenever a bloodforged mod is wanted, alone or with Forgemarks.
         let vials = self.bloodvials(class).into_iter();
         let vials: Vec<_> = vials.filter(|v| data.prices.get(&v.name).is_ok()).collect();
@@ -2077,8 +2121,9 @@ impl Problem {
             // has no slot to spare; more than 3 such hits at once are hopeless.
             let mut needed = [0usize; 2];
             for l in &self.lines {
-                needed[class.pool.groups[class.pool.group_index(&l.mods[0].group)?].side
-                    as usize] += l.count;
+                needed
+                    [class.pool.groups[class.pool.group_index(&l.mods[0].group)?].side as usize] +=
+                    l.count;
             }
             let mut max = self.max_affixes(class)?;
             max[1] += usize::from(self.suffix_rune(class)?);
@@ -2605,8 +2650,8 @@ fn initial_policy(model: &Model, mdp: &Mdp, actions: &[Action]) -> Result<Policy
         Op::Reforge {
             prefix: Marks::NONE,
             suffix: Marks::NONE,
-            ..
-        } => "bloodmark",
+            ref bloodmark,
+        } if !bloodmark.is_empty() => "bloodmark",
         Op::Transmute(f) if f.min_level == 0 => "transmute",
         Op::Alchemy => "alchemy",
         Op::Regal(f) if f.min_level == 0 => "regal",

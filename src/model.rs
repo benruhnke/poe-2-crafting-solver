@@ -114,8 +114,40 @@ pub struct State {
     /// classes..]: number of fractured mods of that kind (0/1 for targets). Empty if the item has
     /// at most one, which is in `frac`, whether it came from a Fracturing Orb or a reforge.
     pub locked: Counts,
+    /// Forgemarks that wait for the reforge, per side; use `State::marks`.
+    pub pending: [u8; 2],
     /// What the player socketed: `POOL_RUNE`, `SUFFIX_RUNE`, `ALDUR_RUNE`.
     pub runes: u8,
+}
+
+/// Minimum modifier levels of the three grades of Forgemarks: normal, Greater, Perfect.
+pub const MARK_GRADES: [u32; 3] = [0, 35, 50];
+/// Most Forgemarks of one grade that can wait on one side for the reforge.
+pub const MAX_PENDING: u8 = 3;
+
+impl State {
+    /// Number of Forgemarks of a grade that wait on a side for the reforge.
+    pub fn marks(&self, side: Side, grade: usize) -> u8 {
+        self.pending[side as usize] >> (2 * grade) & MAX_PENDING
+    }
+
+    pub fn marks_on(&self, side: Side) -> usize {
+        let marks = (0..MARK_GRADES.len()).map(|grade| self.marks(side, grade));
+        marks.sum::<u8>() as usize
+    }
+
+    pub fn has_marks(&self) -> bool {
+        self.pending != [0; 2]
+    }
+
+    /// Put a Forgemark on a side. False if there is no space for it in the encoding.
+    pub fn add_mark(&mut self, side: Side, grade: usize) -> bool {
+        let fits = self.marks(side, grade) < MAX_PENDING;
+        if fits {
+            self.pending[side as usize] += 1 << (2 * grade);
+        }
+        fits
+    }
 }
 
 /// `State::runes`: a rune that adds modifiers to the item's pool, like Thrud's Might.
@@ -195,6 +227,18 @@ impl Abyss {
     }
 }
 
+/// The mods that are worth a Forgemark before the reforge. Afterwards the item can get another mod
+/// of the same family, another desecrated mod or another crafted mod.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Markable {
+    /// A target at a too low tier: its group.
+    LowTier(usize),
+    /// The desecrated mod or the Abyssal Mark, if it is not a target.
+    Desecrated,
+    /// The crafted mod, if it is not a target.
+    Crafted,
+}
+
 #[derive(Clone, Debug)]
 pub struct JunkClass {
     pub side: Side,
@@ -269,8 +313,13 @@ pub enum Op {
         level: u32,
         side: Option<Side>,
     },
+    /// Magic or Rare without any fractured mod: put a Forgemark on one mod and don't reforge yet. The
+    /// Forgemark takes the slot of the mod, but it has no family and is neither desecrated nor
+    /// crafted. It can be removed like other mods. `min_level` is one of `MARK_GRADES`.
+    Forgemark { on: Markable, min_level: u32 },
     /// Magic or Rare without any fractured mod: put Forgemarks on `count` unwanted mods per side, then
-    /// reforge at once. Each marked mod becomes a random fractured mod of the same side.
+    /// reforge at once, with those that `Op::Forgemark` put there before. Each marked mod becomes a
+    /// random fractured mod of the same side.
     /// See `Model::unmark_dist` for which mods get marked. `bloodmark`: the groups a Bloodvial can give;
     /// if there are any, one more suffix gets a Bloodmark, which becomes one of them, all equally
     /// likely. They need `Model::with_essences` or a target of `Source::Bloodforged`.
@@ -1180,6 +1229,7 @@ impl Model {
             hist: smallvec![0; 2 * self.n_buckets()],
             crafted: 0,
             locked: Counts::new(),
+            pending: [0; 2],
             runes: 0,
         }
     }
@@ -1339,6 +1389,9 @@ impl Model {
             }
             _ => {}
         }
+        // Forgemarks count as level 1, like the Mark [GUESS].
+        let marks = self.without_a_mark(s, side).into_iter();
+        cands.extend(marks.map(|x| (self.bucket(MARK_LEVEL), vec![x])));
         let Some(low) = cands.iter().map(|c| c.0).min() else {
             return Vec::new();
         };
@@ -1349,6 +1402,22 @@ impl Model {
                 .flat_map(|c| c.1)
                 .collect(),
         )
+    }
+
+    /// The item without one of the Forgemarks that wait for the reforge, with the number of marks.
+    fn without_a_mark(&self, s: &State, side: Option<Side>) -> Dist {
+        let mut out = Vec::new();
+        for sd in [Side::Prefix, Side::Suffix] {
+            for grade in 0..MARK_GRADES.len() {
+                let k = s.marks(sd, grade);
+                if k > 0 && side.is_none_or(|x| x == sd) {
+                    let mut n = s.clone();
+                    n.pending[sd as usize] -= 1 << (2 * grade);
+                    out.push((n, k as f64));
+                }
+            }
+        }
+        out
     }
 
     // ----- encodings -----
@@ -1642,7 +1711,7 @@ impl Model {
         self.pool.groups[self.targets[i].group].side
     }
 
-    /// Number of mods on one side (including exclusive desecrated mods and the Mark).
+    /// Number of mods on one side (including exclusive desecrated mods, the Mark and Forgemarks).
     pub fn count(&self, s: &State, side: Side) -> usize {
         let t = (0..self.targets.len())
             .filter(|&i| s.tgt[i] != ABSENT && self.target_side(i) == side)
@@ -1658,7 +1727,7 @@ impl Model {
             Abyss::Exclusive(x) | Abyss::ExclusiveFamily(x, _) | Abyss::Mark(x) if x == side => 1,
             _ => 0,
         };
-        t + j + extra
+        t + j + extra + s.marks_on(side)
     }
 
     /// Can a Lock be used with a way to clear the foresight again? A Divine Orb needs a mod.
@@ -1887,6 +1956,9 @@ impl Model {
                 out.push((clear_abyss(s.clone()), 1.0))
             }
             _ => {}
+        }
+        if !desecrated_only {
+            out.extend(self.without_a_mark(s, side));
         }
         normalize(out)
     }
@@ -2261,6 +2333,56 @@ impl Model {
         if left > 0 { Vec::new() } else { d }
     }
 
+    /// Put a Forgemark on one mod without a reforge. Empty if the item has no such mod.
+    fn forgemark_dist(&self, s: &State, on: Markable, min_level: u32) -> Dist {
+        let grade = MARK_GRADES.iter().position(|&x| x == min_level);
+        let grade = grade.expect("a grade of Forgemarks");
+        if s.rarity == Rarity::Normal || self.has_fracture(s) {
+            return Vec::new();
+        }
+        let mut n = s.clone();
+        let (side, d) = match on {
+            Markable::LowTier(group) => {
+                let bad = self.target_of_group(group).filter(|&i| s.tgt[i] == BAD);
+                let Some(i) = bad else {
+                    return Vec::new();
+                };
+                if self.abyss(s) == Abyss::Target(i) {
+                    n.abyss = NO_ABYSS;
+                }
+                self.remove_target(&mut n, i);
+                (self.target_side(i), vec![(n, 1.0)])
+            }
+            Markable::Desecrated => {
+                n.abyss = NO_ABYSS;
+                let side = match self.abyss(s) {
+                    Abyss::None | Abyss::Target(_) => return Vec::new(),
+                    Abyss::Class(ci) => {
+                        self.remove_junk(&mut n, ci);
+                        self.classes[ci].side
+                    }
+                    Abyss::Exclusive(x) | Abyss::ExclusiveFamily(x, _) | Abyss::Mark(x) => x,
+                };
+                (side, vec![(n, 1.0)])
+            }
+            Markable::Crafted => {
+                let nt = self.targets.len();
+                if s.crafted == TWO_CRAFTED || s.crafted as usize <= nt {
+                    return Vec::new();
+                }
+                let ci = s.crafted as usize - 1 - nt;
+                self.remove_junk(&mut n, ci);
+                n.crafted = 0;
+                (self.classes[ci].side, self.take_junk_level(&n, ci))
+            }
+        };
+        let marked = d.into_iter().filter_map(|(mut x, p)| {
+            let fits = x.add_mark(side, grade);
+            fits.then_some((x, p))
+        });
+        marked.collect()
+    }
+
     /// ADD one random mod on `side` that is fractured right away (a revealed Forgemark).
     fn add_locked_dist(&self, s: &State, f: LevelFilter, side: Side) -> Dist {
         let mut d = self.add_dist(s, f, Some(side));
@@ -2496,7 +2618,8 @@ impl Model {
                 self.then(removed, |x| self.add_dist(x, *filter, None))
             }
             Op::Fracture => {
-                if s.rarity != Rarity::Rare || self.has_fracture(s) {
+                // Not with Forgemarks on the item [GUESS].
+                if s.rarity != Rarity::Rare || self.has_fracture(s) || s.has_marks() {
                     return None;
                 }
                 let ab = self.abyss(s);
@@ -2647,7 +2770,10 @@ impl Model {
                         || self.group_present(s, *g)
                         || blocked.contains(g)
                 };
+                // A fractured mod would make the Forgemarks on the item useless [GUESS].
+                let fractured = self.pool.groups[*group].always_fractured();
                 if s.rarity != Rarity::Rare
+                    || fractured && s.has_marks()
                     || refused(group)
                     || or.iter().any(refused)
                     || self.crafted_blocked(s)
@@ -2678,6 +2804,7 @@ impl Model {
                 n.crafted = TWO_CRAFTED;
                 vec![(n, 1.0)]
             }
+            Op::Forgemark { on, min_level } => self.forgemark_dist(s, *on, *min_level),
             Op::Reforge {
                 prefix,
                 suffix,
@@ -2686,7 +2813,7 @@ impl Model {
                 let blood = u8::from(!bloodmark.is_empty());
                 if s.rarity == Rarity::Normal
                     || self.has_fracture(s)
-                    || prefix.count + suffix.count + blood == 0
+                    || prefix.count + suffix.count + blood == 0 && !s.has_marks()
                 {
                     return None;
                 }
@@ -2710,13 +2837,19 @@ impl Model {
                 }
                 for (x, _) in &mut d {
                     x.locked = smallvec![0; self.targets.len() + self.classes.len()];
+                    x.pending = [0; 2]; // their slots are filled below
                 }
                 let mut p_dead = 0.0;
                 // `None` = the Bloodmark.
                 let blood = (0..blood).map(|_| None);
                 let marks = sides.into_iter().flat_map(|(sd, m)| {
-                    let f = LevelFilter::min(m.min_level, false);
-                    (0..m.count).map(move |_| Some((sd, f)))
+                    let grades = MARK_GRADES.into_iter().enumerate();
+                    let pending = grades.map(move |(grade, min)| (s.marks(sd, grade), min));
+                    let all = pending.chain([(m.count, m.min_level)]);
+                    all.flat_map(move |(count, min)| {
+                        let f = LevelFilter::min(min, false);
+                        (0..count).map(move |_| Some((sd, f)))
+                    })
                 });
                 for mark in blood.chain(marks) {
                     let mut next = Vec::new();
@@ -2923,6 +3056,14 @@ impl Model {
         parts
     }
 
+    /// Text for the Forgemarks that wait for the reforge, e.g. "2 Forgemark prefix".
+    fn mark_parts(s: &State) -> Vec<String> {
+        let sides = [Side::Prefix, Side::Suffix].map(|x| (x, s.marks_on(x)));
+        let some = sides.iter().filter(|x| x.1 > 0);
+        some.map(|&(side, k)| format!("{k} Forgemark {}", Self::side_name(side)))
+            .collect()
+    }
+
     /// Human-readable description of a projected state.
     pub fn describe(&self, s: &State) -> String {
         let mut parts = vec![format!("{:?}", s.rarity)];
@@ -2954,6 +3095,7 @@ impl Model {
         if js > 0 {
             parts.push(format!("{js} junk suffix"));
         }
+        parts.extend(Self::mark_parts(s));
         match s.crafted as usize {
             0 => {}
             _ if s.crafted == TWO_CRAFTED => parts.push("rune for a second crafted mod".into()),
@@ -3028,7 +3170,11 @@ impl Model {
             .iter()
             .map(|p| format!(", {p}"))
             .collect();
-        format!("{:?}, {}{}{}", s.rarity, good, frac, locked)
+        let marks = Self::mark_parts(s)
+            .iter()
+            .map(|p| format!(", {p}"))
+            .collect::<String>();
+        format!("{:?}, {}{}{}{}", s.rarity, good, frac, locked, marks)
     }
 }
 

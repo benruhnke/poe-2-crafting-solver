@@ -145,6 +145,9 @@ struct PlanTable {
 
 pub const DONE: u16 = u16::MAX;
 
+/// Marks bytes that hold the Forgemarks of one side. The codes of fractured mods are smaller.
+const MARKS: u8 = 1 << 7;
+
 /// Fixed-width form of a state. The levels of junk mods are left out: they only repeat the junk counts
 /// without level cuts, which the general setup never uses.
 fn pack(model: &Model, s: &State, out: &mut Vec<u8>) {
@@ -154,7 +157,14 @@ fn pack(model: &Model, s: &State, out: &mut Vec<u8>) {
     out.extend((s.tgt.iter().zip(&s.tgt_lvl)).map(|(t, level)| t | level << 2));
     out.extend_from_slice(&s.junk);
     let n = s.tgt.len() + s.junk.len();
+    let frac = out.len() - n - 3;
+    let locked = out.len();
     (0..n).for_each(|i| out.push(s.locked.get(i).copied().unwrap_or(0)));
+    if s.has_marks() {
+        // An item with Forgemarks has no fractured mod, so these two bytes are 0.
+        out[frac] = MARKS | s.pending[0];
+        out[locked] = MARKS | s.pending[1];
+    }
 }
 
 impl Header {
@@ -823,8 +833,14 @@ pub fn describe(m: &Model, s: &State) -> String {
             .map(|c| m.class_locked(s, c) as usize)
             .sum();
         let mark = usize::from(m.abyss(s) == crate::model::Abyss::Mark(side));
-        let other = m.count(s, side) - wanted - locked - mark - usize::from(quality.is_some());
-        for (n, kind) in [(other, "other"), (locked, "useless fractured")] {
+        let forgemarks = s.marks_on(side);
+        let taken = wanted + locked + mark + forgemarks + usize::from(quality.is_some());
+        let other = m.count(s, side) - taken;
+        for (n, kind) in [
+            (other, "other"),
+            (locked, "useless fractured"),
+            (forgemarks, "forgemarked"),
+        ] {
             if n > 0 {
                 parts.push(format!("{n} {kind} {}", if n == 1 { one } else { many }));
             }

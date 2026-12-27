@@ -4,7 +4,7 @@
 use poe_calc::data::{ModPool, Prices, Source};
 use poe_calc::moddata::BaseItem;
 use poe_calc::moddata::{ModData, repo_db};
-use poe_calc::model::Op;
+use poe_calc::model::{Markable, Op};
 use poe_calc::prices::PriceSet;
 use poe_calc::problem::*;
 use poe_calc::solve::Control;
@@ -205,7 +205,7 @@ fn repeats_crossbow_forgemarks() {
         XBOW_PRICES,
         crossbow(T3, m),
         xbow_tuning(true),
-        17585.0,
+        17568.4, // crossbow.rs itself, always reforging at once: 17585.0
     );
     check(
         "crossbow Q",
@@ -243,8 +243,28 @@ fn repeats_boots_forgemarks() {
             ..NONE
         }),
         boots_tuning(),
-        8073.1, // boots_str.rs itself: 8074.3
+        7975.5, // always reforging at once: 8073.1, boots_str.rs itself: 8074.3
     );
+}
+
+/// A Forgemark on an unwanted desecrated mod makes room for another bone. That is much cheaper than
+/// Omen of Light, and was 16607 Ex when every Forgemark had to be reforged at once.
+#[test]
+fn forgemarks_allow_another_bone() {
+    let methods = Methods {
+        desecration: true,
+        forgemarks: true,
+        ..NONE
+    };
+    let d = data("prices_poe_ninja_2026-12-23.tsv");
+    let s = solve(&d, &crossbow(T3, methods), Arc::new(Control::default())).unwrap();
+    assert!((s.cost() / 12220.3 - 1.0).abs() < 1e-3, "{}", s.cost());
+    let used = |s: &Solved, on: Markable| {
+        let states = (0..s.mdp.states.len()).filter(|&i| !s.mdp.terminal[i]);
+        let mut actions = states.map(|i| s.mdp.choices[i][s.policy[i]].action);
+        actions.any(|a| matches!(s.recipes[a].action.op, Op::Forgemark { on: x, .. } if x == on))
+    };
+    assert!(used(&s, Markable::Desecrated));
 }
 
 /// Quivers were never solved by hand; this only checks that a full-size one works.
