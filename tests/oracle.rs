@@ -363,6 +363,99 @@ fn reforging_with_one_target_per_side() {
     reforge_pool(&[("D", 55), ("V", 55)], &[], 37);
 }
 
+/// Crafting between forgemarking and reforging: single Forgemarks on every item, then every
+/// operation on a sample of the items that have one to three of them.
+fn waiting_forgemarks(m: &Model, whittle: bool, stride: usize) {
+    let o = Oracle::new(m);
+    let marking = forgemark_ops(m);
+    let items: Vec<Item> = o.all_items().into_iter().step_by(stride).collect();
+    compare_items(m, &items, &marking);
+    let marks = |x: &Item| {
+        let is_mark = |k| matches!(k, common::oracle::Kind::Forgemark(..));
+        x.mods.iter().filter(|m| is_mark(m.kind)).count()
+    };
+    // Walks of up to 8 steps, which mark whatever they can.
+    let ops = [all_ops(m, whittle), reforge_ops(m), marking.clone()].concat();
+    let quick = |op: &&Op| {
+        !matches!(
+            op,
+            Op::Reforge { .. } | Op::Restart | Op::Alchemy | Op::Fracture
+        )
+    };
+    let steps: Vec<&Op> = ops.iter().filter(quick).collect();
+    let mut seen: Vec<Item> = Vec::new();
+    for (i, it) in items.iter().enumerate() {
+        let mut it = it.clone();
+        for k in 0..8 {
+            let turn = i * 31 + k * 17;
+            let mark = marking.iter().cycle().skip(turn % marking.len() + 1);
+            let mark = mark
+                .take(marking.len())
+                .filter(|op| matches!(op, Op::Forgemark { .. }))
+                .find_map(|op| o.apply(&it, op));
+            let step = steps.iter().cycle().skip(turn * 7 % steps.len());
+            let next = mark.or_else(|| step.take(steps.len()).find_map(|op| o.apply(&it, op)));
+            let Some(d) = next else { break };
+            it = d[turn % d.len()].0.clone();
+            if marks(&it) > 0 {
+                seen.push(it.clone());
+            }
+        }
+    }
+    let most = seen.iter().map(marks).max();
+    assert!(most >= Some(3), "only {most:?} marks on an item");
+    let step = seen.len().div_ceil(1000);
+    let sample: Vec<Item> = seen.into_iter().step_by(step).collect();
+    let several = sample.iter().filter(|x| marks(x) > 1).count();
+    assert!(several > 100, "only {several} items with several marks");
+    println!(
+        "{} comparisons, {several} of {} items with several marks",
+        compare_items(m, &sample, &ops),
+        sample.len()
+    );
+}
+
+#[test]
+fn crafting_with_forgemarks_on_the_item() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200), (45, 70)]),
+        ("prefix", "C", &[(1, 200), (45, 70)]),
+        ("prefix", "D", &[(38, 300), (55, 50)]),
+        ("prefix", "E", &[(50, 90)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "T", &[(20, 150), (72, 30)]),
+        ("suffix", "U", &[(1, 250), (60, 90)]),
+        ("suffix", "V", &[(55, 120)]),
+    ]);
+    let targets = [("A", 50), ("S", 46), ("T", 72)];
+    let m = model(p, &targets, options([1, 0, 2], [2, 1, 0], &[]));
+    let m = Model::with_essences(m.pool, m.ilvl, m.targets, m.options, &[1, 7]);
+    waiting_forgemarks(&m, false, 41);
+    waiting_forgemarks(&family_model(&[]), false, 61);
+}
+
+#[test]
+fn whittling_with_forgemarks_on_the_item() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200), (60, 70)]),
+        ("prefix", "C", &[(1, 200), (60, 70)]),
+        ("prefix", "D", &[(1, 200), (60, 70)]),
+        ("suffix", "S", &[(20, 300), (50, 80)]),
+        ("suffix", "U", &[(1, 250), (65, 90)]),
+        ("suffix", "V", &[(1, 250), (65, 90)]),
+        ("suffix", "W", &[(1, 250), (65, 90)]),
+    ]);
+    let cuts = [20, 50, 60, 65];
+    let m = model(
+        p,
+        &[("A", 50), ("S", 50)],
+        options([1, 1, 1], [1, 2, 1], &cuts),
+    );
+    waiting_forgemarks(&m, true, 41);
+}
+
 /// Bloodmarks, alone and with Forgemarks. One bloodforged mod is a target and shares its family with a
 /// normal mod, as does an unwanted one.
 fn bloodmark_pool(targets: &[(&str, u32)]) {

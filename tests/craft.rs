@@ -4,7 +4,7 @@ use poe_calc::craft::*;
 use poe_calc::data::Side;
 use poe_calc::lock::can_foresee;
 use poe_calc::moddata::repo_db;
-use poe_calc::model::{GOOD, Op, State};
+use poe_calc::model::{GOOD, Markable, Op, State};
 use poe_calc::prices::PriceSet;
 use poe_calc::problem::*;
 use poe_calc::solution::{Cache, Solution, Status};
@@ -532,8 +532,12 @@ fn concrete_results_match_the_modeler() {
                 );
                 // A rune of Aldur needs a nearly finished item, which random crafts rarely make.
                 sampled.remove(&format!("{:?}", std::mem::discriminant(&Op::AldurRune)));
+                // On jewels, the only mod to put a single Forgemark on is an unwanted one of an emotion.
+                let on = Markable::Crafted;
+                let single = std::mem::discriminant(&Op::Forgemark { on, min_level: 0 });
+                let rare = |k: &str| b.class.is_jewel() && k == format!("{single:?}");
                 assert!(
-                    sampled.values().all(|&n| n >= 3),
+                    (sampled.iter()).all(|(k, &n)| n >= if rare(k) { 1 } else { 3 }),
                     "{}: {sampled:?}",
                     p.class
                 );

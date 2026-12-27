@@ -7,8 +7,8 @@
 use crate::data::{Group, Side, Source};
 use crate::lock::{self, LockRule, can_foresee};
 use crate::model::{
-    ABSENT, ALDUR_RUNE, Abyss, Action, BAD, Dist, Fractured, GOOD, LevelFilter, Model, Op,
-    POOL_RUNE, Rarity, SUFFIX_RUNE, State, TWO_CRAFTED,
+    ABSENT, ALDUR_RUNE, Abyss, Action, BAD, Dist, Fractured, GOOD, LevelFilter, MARK_GRADES,
+    Markable, Model, Op, POOL_RUNE, Rarity, SUFFIX_RUNE, State, TWO_CRAFTED,
 };
 use crate::problem::{ItemClass, Line, Recipe, group_label, start_rarity};
 use crate::solution::Solution;
@@ -25,6 +25,8 @@ pub enum Kind {
     Special(usize),
     /// Mark of the Abyssal Lord.
     Mark(SideRef),
+    /// A Forgemark that waits for the reforge, and its grade: index into `MARK_GRADES`.
+    Forgemark(SideRef, usize),
 }
 
 /// `Side` for saved items.
@@ -268,7 +270,7 @@ impl Bench {
     pub fn side(&self, k: Kind) -> Side {
         match k {
             Kind::Regular { group, .. } => self.model.pool.groups[group].side,
-            Kind::Other(s) | Kind::Mark(s) => s.into(),
+            Kind::Other(s) | Kind::Mark(s) | Kind::Forgemark(s, _) => s.into(),
             Kind::Special(i) => self.class.exclusives[i].side,
         }
     }
@@ -305,7 +307,7 @@ impl Bench {
         match k {
             Kind::Regular { group, .. } => Some(group),
             Kind::Special(i) => Some(self.class.exclusive_groups[i]),
-            Kind::Other(_) | Kind::Mark(_) => None,
+            Kind::Other(_) | Kind::Mark(_) | Kind::Forgemark(..) => None,
         }
     }
 
@@ -450,6 +452,9 @@ impl Bench {
         }
         for x in &it.mods {
             match x.kind {
+                Kind::Forgemark(side, grade) => {
+                    s.add_mark(side.into(), grade);
+                }
                 Kind::Mark(side) => s.abyss = m.encode_abyss(Abyss::Mark(side.into())),
                 Kind::Special(i)
                     if self
@@ -485,9 +490,10 @@ impl Bench {
     pub fn advise(&self, it: &Item) -> Advice {
         let s = self.state(it);
         let mut advice = self.advice(&s);
-        advice.action = advice
-            .action
-            .map(|a| self.rename(a, |g| !self.has_group(it, g)));
+        advice.action = advice.action.map(|a| match self.recipes[a].action.op {
+            Op::Forgemark { .. } => self.mark_action(it, &s, a, false).unwrap_or(a),
+            _ => self.rename(a, |g| !self.has_group(it, g)),
+        });
         advice
     }
 
@@ -534,6 +540,9 @@ impl Bench {
     /// The solver's name for an action on this item; `None` if the item already has the essence's mod.
     fn solver_action(&self, it: &Item, s: &State, action: usize) -> Option<usize> {
         let op = &self.recipes[action].action.op;
+        if let Op::Forgemark { .. } = op {
+            return self.mark_action(it, s, action, true);
+        }
         match given_group(op) {
             Some(g) if self.has_group(it, g) => None,
             Some(_) if other_group(op).is_some_and(|g| self.has_group(it, g)) => None,
@@ -542,6 +551,70 @@ impl Bench {
             })),
             None => Some(action),
         }
+    }
+
+    /// The wanted mod that this one is a low tier of, or that it blocks.
+    fn low_tier_of(&self, k: Kind) -> Option<usize> {
+        match self.wanted(k) {
+            Some(false) => self.model.target_of_group(self.group(k)?),
+            Some(true) => None,
+            None => self.blocked_targets(k).next(),
+        }
+    }
+
+    /// The mod that gets the Forgemark of `Op::Forgemark`.
+    fn marked_mod(&self, it: &Item, on: Markable) -> Option<usize> {
+        let desecrated = |m: &ItemMod| m.desecrated || matches!(m.kind, Kind::Special(_));
+        it.mods.iter().position(|m| {
+            let mark = matches!(m.kind, Kind::Mark(_));
+            let low = self.low_tier_of(m.kind);
+            let unwanted = low.is_none() && self.wanted(m.kind) != Some(true);
+            match on {
+                Markable::LowTier(g) => low.is_some() && low == self.model.target_of_group(g),
+                Markable::Desecrated => mark || unwanted && desecrated(m),
+                Markable::Crafted => !mark && unwanted && m.crafted && !it.rune,
+            }
+        })
+    }
+
+    /// `Op::Forgemark` names one of several interchangeable wanted mods. Find the action for the same mod
+    /// under its name in the solver's state (`to_solver`) or on the item. `None` if the item has no
+    /// such mod.
+    fn mark_action(&self, it: &Item, s: &State, action: usize, to_solver: bool) -> Option<usize> {
+        let m = &self.model;
+        let Op::Forgemark { on, min_level } = self.recipes[action].action.op else {
+            return None;
+        };
+        let Markable::LowTier(group) = on else {
+            return self.marked_mod(it, on).map(|_| action);
+        };
+        let target = m.target_of_group(group)?;
+        let own = [target];
+        let twins = m.twins(target).unwrap_or(&own);
+        let recipe = |i: usize| {
+            let on = Markable::LowTier(m.targets[i].group);
+            let same = |op: &Op| matches!(op, Op::Forgemark { on: x, min_level: l } if *x == on && *l == min_level);
+            self.recipes.iter().position(|r| same(&r.action.op))
+        };
+        let on_item = |i: usize| {
+            let k = self.marked_mod(it, Markable::LowTier(m.targets[i].group))?;
+            let x = &it.mods[k];
+            let desecrated = x.desecrated || matches!(x.kind, Kind::Special(_));
+            Some((desecrated, x.crafted && !it.rune))
+        };
+        let in_state = |i: usize| {
+            let crafted = s.crafted as usize == i + 1;
+            (s.tgt[i] == BAD).then(|| (m.abyss(s) == Abyss::Target(i), crafted))
+        };
+        // Of interchangeable mods, the desecrated or crafted one is not the same as the others.
+        let same = if to_solver {
+            let flags = on_item(target)?;
+            twins.iter().find(|&&i| in_state(i) == Some(flags))
+        } else {
+            let flags = in_state(target)?;
+            twins.iter().find(|&&i| on_item(i) == Some(flags))
+        };
+        recipe(*same?)
     }
 
     fn advice(&self, s: &State) -> Advice {
@@ -931,6 +1004,12 @@ impl Bench {
             };
             parts.push(format!("Abyssal Mark as a {}", side_name(side)));
         }
+        if [Side::Prefix, Side::Suffix]
+            .iter()
+            .any(|&x| b.marks_on(x) > a.marks_on(x))
+        {
+            parts.push("A Forgemark is in its place".into());
+        }
         if a.runes != b.runes || a.crafted != b.crafted && b.crafted == TWO_CRAFTED {
             parts.push("The rune is in place".into());
         }
@@ -1092,6 +1171,14 @@ impl Bench {
                 cur.mods[ans.picked[0]].fractured = true;
                 return Step::Done(cur);
             }
+            Op::Forgemark { on, min_level } => {
+                let grade = MARK_GRADES.iter().position(|x| x == min_level);
+                if let Some((i, grade)) = self.marked_mod(it, *on).zip(grade) {
+                    let side = self.side(it.mods[i].kind).into();
+                    cur.mods[i] = ItemMod::new(Kind::Forgemark(side, grade));
+                }
+                return Step::Done(cur);
+            }
             Op::Transmute(_) => cur.rarity = ItemRarity::Magic,
             Op::Regal(_) | Op::Essence { .. } => cur.rarity = ItemRarity::Rare,
             Op::Alchemy => {
@@ -1113,6 +1200,17 @@ impl Bench {
             .find(|m| matches!(m.kind, Kind::Mark(_)))
             .map(|m| self.side(m.kind));
         let mut gone = ans.picked.clone();
+        // The reforge also reveals the Forgemarks that are on the item already.
+        let mut waiting: Vec<(Side, usize)> = Vec::new();
+        if let Op::Reforge { .. } = op {
+            for (i, m) in it.mods.iter().enumerate() {
+                if let Kind::Forgemark(side, grade) = m.kind {
+                    waiting.push((side.into(), grade));
+                    gone.push(i);
+                }
+            }
+            waiting.sort_by_key(|x| x.1);
+        }
         gone.sort_unstable();
         for &i in gone.iter().rev() {
             cur.mods.remove(i);
@@ -1209,11 +1307,17 @@ impl Bench {
                     bloodmark,
                 };
                 let blood = usize::from(!bloodmark.is_empty());
+                let marks = |side, new: usize, min_level| {
+                    let old = waiting.iter().filter(move |x| x.0 == side);
+                    let levels = old.map(|x| MARK_GRADES[x.1]);
+                    let levels = levels.chain(std::iter::repeat_n(min_level, new));
+                    levels.map(move |level| slot(side, level, vec![]))
+                };
                 let mut slots = Vec::new();
                 slots.extend((0..blood).map(|_| slot(Side::Suffix, 0, bloodmark.clone())));
-                slots.extend((0..marked[0]).map(|_| slot(Side::Prefix, prefix.min_level, vec![])));
+                slots.extend(marks(Side::Prefix, marked[0], prefix.min_level));
                 let suffixes = marked[1].saturating_sub(blood);
-                slots.extend((0..suffixes).map(|_| slot(Side::Suffix, suffix.min_level, vec![])));
+                slots.extend(marks(Side::Suffix, suffixes, suffix.min_level));
                 slots
             }
             _ => Vec::new(),
@@ -1353,7 +1457,9 @@ impl Bench {
                     // Best mods to mark first, never a good target.
                     let mut from = on(Some(side));
                     from.retain(|i| {
-                        !picked.contains(i) && self.wanted(it.mods[*i].kind) != Some(true)
+                        !picked.contains(i)
+                            && !matches!(it.mods[*i].kind, Kind::Forgemark(..))
+                            && self.wanted(it.mods[*i].kind) != Some(true)
                     });
                     from.sort_by(|&a, &b| {
                         self.mark_rank(&it.mods[a])
@@ -1445,7 +1551,7 @@ impl Bench {
                 (None, None) => (2, 0.0, 0, false),
             },
             Kind::Special(_) | Kind::Mark(_) => (1, 0.0, 0, false),
-            Kind::Other(_) => (3, 0.0, 0, false),
+            Kind::Other(_) | Kind::Forgemark(..) => (3, 0.0, 0, false),
         }
     }
 
@@ -1521,6 +1627,10 @@ impl Bench {
             Kind::Other(s) => format!("Some other {}", side_name(s.into())),
             Kind::Special(i) => self.class.exclusives[i].stat.clone(),
             Kind::Mark(_) => "Mark of the Abyssal Lord".into(),
+            Kind::Forgemark(_, grade) => match self.class.forgemarks.get(grade) {
+                Some(item) => format!("Forgemark ({item})"),
+                None => "Forgemark".into(),
+            },
         }
     }
 

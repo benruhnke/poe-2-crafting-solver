@@ -144,6 +144,17 @@ pub fn reforge(prefix: (u8, u32), suffix: (u8, u32)) -> Op {
     }
 }
 
+/// Every way to put a single Forgemark on a mod, and the reforge of what is marked.
+pub fn forgemark_ops(m: &Model) -> Vec<Op> {
+    let mut on = vec![Markable::Desecrated, Markable::Crafted];
+    on.extend(m.targets.iter().map(|t| Markable::LowTier(t.group)));
+    let mut ops = vec![reforge((0, 0), (0, 0))];
+    for min_level in MARK_GRADES {
+        ops.extend(on.iter().map(|&on| Op::Forgemark { on, min_level }));
+    }
+    ops
+}
+
 /// Reforges with every number of marks per side and a spread of grades.
 pub fn reforge_ops(m: &Model) -> Vec<Op> {
     let mut ops = Vec::new();

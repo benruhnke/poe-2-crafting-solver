@@ -9,7 +9,7 @@ use poe_calc::craft::{
 };
 use poe_calc::data::{Side, Source};
 use poe_calc::import::{is_item, read_item};
-use poe_calc::model::{ALDUR_RUNE, Op, POOL_RUNE, SUFFIX_RUNE};
+use poe_calc::model::{ALDUR_RUNE, MARK_GRADES, Op, POOL_RUNE, SUFFIX_RUNE};
 use poe_calc::problem::{EssenceMod, GameData, Recipe, group_label};
 use poe_calc::solution::Solution;
 use serde::{Deserialize, Serialize};
@@ -1063,8 +1063,8 @@ impl CraftScreen {
         ui.separator();
         ui.label("Add a mod:");
         let b = &self.bench;
-        ui.horizontal_wrapped(|ui| {
-            for side in [Side::Prefix, Side::Suffix] {
+        for side in [Side::Prefix, Side::Suffix] {
+            ui.horizontal_wrapped(|ui| {
                 if ui
                     .button(format!("An unwanted {}", side_name(side)))
                     .on_hover_text(OTHER)
@@ -1081,8 +1081,22 @@ impl CraftScreen {
                         ..ItemMod::new(Kind::Mark(side.into()))
                     });
                 }
-            }
-        });
+                let problem = &b.solution.header.problem;
+                let used = problem.forgemarks(&b.class).into_iter();
+                for (name, min_level) in used.filter(|_| problem.methods.forgemarks) {
+                    let grade = MARK_GRADES.iter().position(|&x| x == min_level);
+                    let Some(grade) = grade else { continue };
+                    if ui
+                        .button(format!("Forgemark ({}, {name})", side_name(side)))
+                        .on_hover_text("Put on a mod, but not reforged yet")
+                        .clicked()
+                    {
+                        let kind = Kind::Forgemark(side.into(), grade);
+                        item.mods.push(ItemMod::new(kind));
+                    }
+                }
+            });
+        }
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
                 .hint_text("Search all mods, e.g. attack speed")
@@ -1246,6 +1260,11 @@ impl CraftScreen {
             > 1
         {
             return Some("Only one mod can be desecrated (the Abyssal Mark counts).".into());
+        }
+        if it.mods.iter().any(|m| m.fractured)
+            && (it.mods.iter()).any(|m| matches!(m.kind, Kind::Forgemark(..)))
+        {
+            return Some("An item with a fractured mod can't have Forgemarks.".into());
         }
         if !it.rune && it.mods.iter().filter(|m| m.crafted).count() > 1 {
             return Some("Only one mod can be crafted.".into());

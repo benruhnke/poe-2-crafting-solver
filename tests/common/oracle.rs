@@ -7,7 +7,8 @@
 
 use poe_calc::data::{ModPool, Side, Source};
 use poe_calc::model::{
-    Abyss, BAD, Catalyst, Fractured, GOOD, LevelFilter, Model, Op, Rarity, State, TWO_CRAFTED,
+    Abyss, BAD, Catalyst, Fractured, GOOD, LevelFilter, Markable, Model, Op, Rarity, State,
+    TWO_CRAFTED,
 };
 use std::collections::HashMap;
 
@@ -20,6 +21,8 @@ pub enum Kind {
     Exclusive(bool, Families),
     /// Mark of the Abyssal Lord; true = prefix.
     Mark(bool),
+    /// Forgemark that waits for the reforge: true = prefix, and the minimum modifier level.
+    Forgemark(bool, u32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -136,7 +139,7 @@ impl Oracle {
     fn prefix(&self, k: Kind) -> bool {
         match k {
             Kind::Regular(g, _) => self.pool.groups[g].side == Side::Prefix,
-            Kind::Exclusive(p, _) | Kind::Mark(p) => p,
+            Kind::Exclusive(p, _) | Kind::Mark(p) | Kind::Forgemark(p, _) => p,
         }
     }
     fn on_side(&self, it: &Item, prefix: bool) -> usize {
@@ -171,7 +174,7 @@ impl Oracle {
         match k {
             Kind::Regular(g, t) => self.pool.groups[g].tiers[t].level,
             Kind::Exclusive(..) => 65,
-            Kind::Mark(_) => 1,
+            Kind::Mark(_) | Kind::Forgemark(..) => 1,
         }
     }
     fn good_target(&self, k: Kind) -> bool {
@@ -508,13 +511,16 @@ impl Oracle {
                     self.classes.iter().position(|c| c.contains(&g)).unwrap(),
                 ),
                 Kind::Exclusive(..) | Kind::Mark(_) => (1, 0.0, 0),
+                Kind::Forgemark(..) => unreachable!(),
             }
         };
         let unwanted: Vec<usize> = (0..it.mods.len())
             .filter(|&i| {
                 let k = it.mods[i].kind;
                 let helper = matches!(k, Kind::Regular(g, _) if self.helpers.contains(&g));
-                self.prefix(k) == prefix && (helper || !self.good_target(k))
+                self.prefix(k) == prefix
+                    && !matches!(k, Kind::Forgemark(..))
+                    && (helper || !self.good_target(k))
             })
             .collect();
         let Some(best) = unwanted
@@ -577,7 +583,9 @@ impl Oracle {
             Op::Augment(_) | Op::Regal(_) | Op::Essence { .. } => it.rarity == Rarity::Magic,
             Op::Alchemy if self.jewel => it.rarity == Rarity::Magic,
             Op::Alchemy => it.rarity != Rarity::Rare,
-            Op::Reforge { .. } | Op::Flux { .. } => it.rarity != Rarity::Normal,
+            Op::Reforge { .. } | Op::Forgemark { .. } | Op::Flux { .. } => {
+                it.rarity != Rarity::Normal
+            }
             Op::PoolRune | Op::SuffixRune => true,
             _ => it.rarity == Rarity::Rare,
         };
@@ -585,6 +593,12 @@ impl Oracle {
             return None;
         }
         let marked = it.mods.iter().position(|m| matches!(m.kind, Kind::Mark(_)));
+        let forgemarks: Vec<(bool, u32)> = (it.mods.iter())
+            .filter_map(|m| match m.kind {
+                Kind::Forgemark(p, min) => Some((p, min)),
+                _ => None,
+            })
+            .collect();
         let desecrated = it.mods.iter().any(|m| m.desecrated);
         let crafted = it.mods.iter().filter(|m| m.crafted).count();
         let d = match op {
@@ -686,7 +700,7 @@ impl Oracle {
                 let ids: Vec<usize> = (0..it.mods.len())
                     .filter(|&i| !it.mods[i].desecrated && Some(i) != marked)
                     .collect();
-                if ids.len() < 4 || it.mods.iter().any(|m| m.fractured) {
+                if ids.len() < 4 || !forgemarks.is_empty() || it.mods.iter().any(|m| m.fractured) {
                     return None;
                 }
                 ids.iter()
@@ -808,7 +822,11 @@ impl Oracle {
             } => {
                 let g = &self.pool.groups[*group];
                 let own = g.side == Side::Prefix;
-                if self.has_family(it, *group) || crafted >= 1 + usize::from(it.rune) {
+                let fractured = g.max_quality > 0;
+                if self.has_family(it, *group)
+                    || crafted >= 1 + usize::from(it.rune)
+                    || fractured && !forgemarks.is_empty()
+                {
                     return None;
                 }
                 let mut ids = self.removable(it, *side);
@@ -818,7 +836,7 @@ impl Oracle {
                 let t = g.tiers.iter().position(|t| t.level == *level).unwrap();
                 let new = Mod {
                     crafted: true,
-                    fractured: g.max_quality > 0,
+                    fractured,
                     ..plain(*group, t)
                 };
                 Self::uniform(it, &ids)
@@ -839,6 +857,33 @@ impl Oracle {
                     1.0,
                 )]
             }
+            Op::Forgemark { on, min_level } => {
+                if it.mods.iter().any(|m| m.fractured) {
+                    return None;
+                }
+                let target = |k: Kind| self.is_target(k);
+                let i = it.mods.iter().position(|m| match on {
+                    Markable::LowTier(g) => {
+                        matches!(m.kind, Kind::Regular(x, _) if x == *g)
+                            && target(m.kind)
+                            && !self.good_target(m.kind)
+                    }
+                    Markable::Desecrated => {
+                        (m.desecrated || matches!(m.kind, Kind::Mark(_))) && !target(m.kind)
+                    }
+                    // The Mark is the other kind, and with the rune the modeler does not know.
+                    Markable::Crafted => {
+                        m.crafted && !it.rune && !matches!(m.kind, Kind::Mark(_)) && !target(m.kind)
+                    }
+                })?;
+                let mark = Mod {
+                    kind: Kind::Forgemark(self.prefix(it.mods[i].kind), *min_level),
+                    fractured: false,
+                    desecrated: false,
+                    crafted: false,
+                };
+                vec![(it.without(i).with(mark), 1.0)]
+            }
             Op::Reforge {
                 prefix,
                 suffix,
@@ -846,7 +891,7 @@ impl Oracle {
             } => {
                 let blood = usize::from(!bloodmark.is_empty());
                 if it.mods.iter().any(|m| m.fractured)
-                    || prefix.count as usize + suffix.count as usize + blood == 0
+                    || prefix.count as usize + suffix.count as usize + blood + forgemarks.len() == 0
                 {
                     return None;
                 }
@@ -863,6 +908,10 @@ impl Oracle {
                                 .map(move |(y, r)| (y, q * r))
                         })
                         .collect();
+                }
+                // All marks get revealed, those of before first.
+                for (x, _) in &mut d {
+                    x.mods.retain(|m| !matches!(m.kind, Kind::Forgemark(..)));
                 }
                 if blood > 0 {
                     // One of the mods whose family is not on the item, all equally likely.
@@ -885,10 +934,17 @@ impl Oracle {
                     d = next;
                 }
                 for (p, marks) in [(true, prefix), (false, suffix)] {
-                    for _ in 0..marks.count {
+                    let mut levels: Vec<u32> = forgemarks
+                        .iter()
+                        .filter(|x| x.0 == p)
+                        .map(|x| x.1)
+                        .collect();
+                    levels.sort();
+                    levels.extend((0..marks.count).map(|_| marks.min_level));
+                    for min_level in levels {
                         let mut next = Vec::new();
                         for (x, q) in d {
-                            let c = self.draws(&x, p, LevelFilter::min(marks.min_level, false));
+                            let c = self.draws(&x, p, LevelFilter::min(min_level, false));
                             if c.is_empty() {
                                 return None;
                             }
@@ -959,6 +1015,12 @@ impl Oracle {
             s.locked = vec![0; self.targets.len() + m.classes.len()].into();
         }
         for x in &it.mods {
+            if let Kind::Forgemark(p, min) = x.kind {
+                let grade = [0, 35, 50].iter().position(|&l| l == min).unwrap();
+                let side = if p { Side::Prefix } else { Side::Suffix };
+                assert!(s.add_mark(side, grade));
+                continue;
+            }
             let Kind::Regular(g, _) = x.kind else {
                 s.abyss = m.encode_abyss(match x.kind {
                     Kind::Exclusive(p, None) => {
@@ -977,7 +1039,7 @@ impl Oracle {
                         Abyss::ExclusiveFamily(m.clashes[k].side, k)
                     }
                     Kind::Mark(p) => Abyss::Mark(if p { Side::Prefix } else { Side::Suffix }),
-                    Kind::Regular(..) => unreachable!(),
+                    Kind::Regular(..) | Kind::Forgemark(..) => unreachable!(),
                 });
                 continue;
             };
