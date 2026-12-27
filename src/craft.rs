@@ -12,6 +12,7 @@ use crate::model::{
 };
 use crate::problem::{ItemClass, Line, Recipe, group_label, start_rarity};
 use crate::solution::Solution;
+use crate::tr;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -735,7 +736,10 @@ impl Bench {
                 costs.sum::<Option<f64>>()
             });
             out.push(MagicStart {
-                mods: c.iter().map(|&k| wanted[k].0.join(" or ")).collect(),
+                mods: c
+                    .iter()
+                    .map(|&k| wanted[k].0.join(tr!("common.or")))
+                    .collect(),
                 price: fresh - cost,
                 price_with_unwanted: spoiled.map(|cost| fresh - cost),
                 item,
@@ -828,7 +832,7 @@ impl Bench {
             let offers: Option<Vec<Offer>> = unwanted.iter().map(offer).collect();
             if let Some(offers) = offers {
                 out.push(FracturedStart {
-                    fractured: x.0.join(" or "),
+                    fractured: x.0.join(tr!("common.or")),
                     offers,
                     item: Item {
                         rarity: ItemRarity::Rare,
@@ -996,13 +1000,13 @@ impl Bench {
     pub(crate) fn difference_of(&self, a: &State, b: &State, low_tiers: bool) -> String {
         let m = &self.model;
         if m.is_success(b) {
-            return "Finished!".into();
+            return tr!("change.finished").into();
         }
         if b.rarity == Rarity::Normal {
-            return "A fresh base".into();
+            return tr!("change.fresh_base").into();
         }
         if m.is_dead(b) {
-            return "Spoiled by a useless fractured mod".into();
+            return tr!("change.spoiled").into();
         }
         // Interchangeable targets may swap places, so compare labels and tiers as a list.
         let list = |s: &State| -> Vec<String> {
@@ -1011,7 +1015,11 @@ impl Bench {
                 .map(|i| {
                     format!(
                         "{}{}",
-                        if s.tgt[i] == GOOD { "" } else { "low-tier " },
+                        if s.tgt[i] == GOOD {
+                            ""
+                        } else {
+                            tr!("change.low_tier")
+                        },
                         self.target_name(i)
                     )
                 })
@@ -1032,31 +1040,35 @@ impl Bench {
         };
         let mut parts: Vec<String> = minus(&after, &before)
             .iter()
-            .map(|t| format!("+ {t}"))
+            .map(|t| tr!("change.added", mod = t))
             .collect();
-        parts.extend(minus(&before, &after).iter().map(|t| format!("− {t}")));
+        parts.extend(
+            minus(&before, &after)
+                .iter()
+                .map(|t| tr!("change.removed", mod = t)),
+        );
         for i in (0..m.targets.len())
             .filter(|&i| b.tgt[i] == GOOD && m.target_locked(b, i) && !m.target_locked(a, i))
         {
-            parts.push(format!("{} is fractured", self.target_name(i)));
+            parts.push(tr!("change.fractured", mod = self.target_name(i)));
         }
         if matches!(m.abyss(b), Abyss::Mark(_)) && m.abyss(a) != m.abyss(b) {
             let Abyss::Mark(side) = m.abyss(b) else {
                 unreachable!()
             };
-            parts.push(format!("Abyssal Mark as a {}", side_name(side)));
+            parts.push(tr!("change.mark", side = side_name(side)));
         }
         if [Side::Prefix, Side::Suffix]
             .iter()
             .any(|&x| b.marks_on(x) > a.marks_on(x))
         {
-            parts.push("A Forgemark is in its place".into());
+            parts.push(tr!("change.forgemark").into());
         }
         if a.runes != b.runes || a.crafted != b.crafted && b.crafted == TWO_CRAFTED {
-            parts.push("The rune is in place".into());
+            parts.push(tr!("change.rune").into());
         }
         if parts.is_empty() {
-            "Only unwanted mods change".into()
+            tr!("change.only_unwanted").into()
         } else {
             parts.join(", ")
         }
@@ -1283,7 +1295,7 @@ impl Bench {
                 let chance = Some(1.0 / options.len() as f64);
                 let options = options.into_iter();
                 return Step::Add {
-                    question: "Which mod did it add?".into(),
+                    question: tr!("question.which_added").into(),
                     options: options.map(|new| Candidate { new, chance }).collect(),
                     reveal: None,
                 };
@@ -1388,7 +1400,7 @@ impl Bench {
                     })
                     .collect();
                 return Step::Add {
-                    question: "Is the Abyssal Mark a prefix or a suffix?".into(),
+                    question: tr!("question.mark_side").into(),
                     options,
                     reveal: None,
                 };
@@ -1406,18 +1418,18 @@ impl Bench {
                 break; // nothing can be added, e.g. no room
             }
             let nth = if slots.len() > 1 {
-                format!(" ({} of {})", k + 1, slots.len())
+                tr!("question.nth", number = k + 1, count = slots.len())
             } else {
                 String::new()
             };
-            let what = slot.side.map_or("mod", side_name);
+            let what = slot.side.map_or(tr!("question.any_mod"), side_name);
             let question = match (&slot.reveal, slot.fractured) {
-                (Some(_), _) => "Which of the revealed mods did you take?".to_string(),
+                (Some(_), _) => tr!("question.revealed").to_string(),
                 _ if !slot.bloodmark.is_empty() => {
-                    format!("What did the Bloodmark become?{nth}")
+                    tr!("question.bloodmark", nth = nth)
                 }
-                (_, true) => format!("Which fractured {what} appeared?{nth}"),
-                _ => format!("Which new {what} appeared?{nth}"),
+                (_, true) => tr!("question.fractured", what = what, nth = nth),
+                _ => tr!("question.new", what = what, nth = nth),
             };
             let reveal = slot.reveal.map(|lich| Reveal {
                 reroll_above: self.reroll_above(it, &cur, op, slot, lich),
@@ -1509,11 +1521,11 @@ impl Bench {
                             .unwrap()
                     });
                     return Some((
-                        format!(
-                            "Which {} do you mark? ({} of {}, best choice first)",
-                            side_name(side),
-                            done + 1,
-                            count
+                        tr!(
+                            "question.forgemark",
+                            side = side_name(side),
+                            number = done + 1,
+                            count = count
                         ),
                         from,
                     ));
@@ -1568,9 +1580,9 @@ impl Bench {
             _ => return None,
         };
         let question = match op {
-            Op::Fracture => "Which mod got fractured?",
-            Op::Flux { .. } => "Which resistance was transformed?",
-            _ => "Which mod was removed?",
+            Op::Fracture => tr!("question.which_fractured"),
+            Op::Flux { .. } => tr!("question.which_transformed"),
+            _ => tr!("question.which_removed"),
         };
         Some((question.into(), from))
     }
@@ -1666,12 +1678,12 @@ impl Bench {
     pub fn mod_text(&self, k: Kind) -> String {
         match k {
             Kind::Regular { group, tier } => self.class.pool.groups[group].tiers[tier].stat.clone(),
-            Kind::Other(s) => format!("Some other {}", side_name(s.into())),
+            Kind::Other(s) => tr!("common.some_other", side = side_name(s.into())),
             Kind::Special(i) => self.class.exclusives[i].stat.clone(),
-            Kind::Mark(_) => "Mark of the Abyssal Lord".into(),
+            Kind::Mark(_) => tr!("common.mark").into(),
             Kind::Forgemark(_, grade) => match self.class.forgemarks.get(grade) {
-                Some(item) => format!("Forgemark ({item})"),
-                None => "Forgemark".into(),
+                Some(item) => tr!("common.forgemark_with", item = item),
+                None => tr!("common.forgemark").into(),
             },
         }
     }
@@ -1710,8 +1722,8 @@ fn other_group(op: &Op) -> Option<usize> {
 
 pub fn side_name(s: Side) -> &'static str {
     if s == Side::Prefix {
-        "prefix"
+        tr!("common.prefix")
     } else {
-        "suffix"
+        tr!("common.suffix")
     }
 }

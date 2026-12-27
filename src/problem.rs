@@ -18,6 +18,7 @@ use crate::model::{
 use crate::prices::PriceSet;
 use crate::rising::{Plans, Rising};
 use crate::solve::{Back, Control, Mdp, Policy};
+use crate::tr;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -911,11 +912,11 @@ impl Problem {
     pub fn check(&self, data: &GameData) -> Result<(), String> {
         let class = data.class(&self.class)?;
         if self.lines.is_empty() {
-            return Err("Add at least one target line.".into());
+            return Err(tr!("error.no_lines").into());
         }
         self.max_quality(class)?;
         if !(self.base_price >= 0.0 && self.base_price.is_finite()) {
-            return Err("The base price has to be a number of 0 or more.".into());
+            return Err(tr!("error.base_price").into());
         }
         if let Some(r) = &self.rising {
             r.check(self.base_price)?;
@@ -924,38 +925,32 @@ impl Problem {
         let mut seen = Vec::new();
         for (l, most) in self.lines.iter().zip(self.most_per_line(class)) {
             if l.mods.is_empty() {
-                return Err("A target line has no mods.".into());
+                return Err(tr!("error.empty_line").into());
             }
             if l.count == 0 || l.count > most.max(1) {
-                return Err(format!(
-                    "A line asks for {} of {} mods.",
-                    l.count,
-                    l.mods.len()
+                return Err(tr!(
+                    "error.line_count",
+                    count = l.count,
+                    mods = l.mods.len()
                 ));
             }
             let first = class.pool.group_index(&l.mods[0].group)?;
             for w in &l.mods {
                 let g = &class.pool.groups[class.pool.group_index(&w.group)?];
                 if g.side != class.pool.groups[first].side {
-                    return Err("One line can't mix prefixes and suffixes.".into());
+                    return Err(tr!("error.mixed_sides").into());
                 }
                 if seen.contains(&&w.group) {
-                    return Err(format!("{} is used twice.", group_label(g)));
+                    return Err(tr!("error.used_twice", mod = group_label(g)));
                 }
                 let priced = |e: &EssenceMod| data.prices.get(&e.currency).is_ok();
                 let from_essence = g.source == Source::Essence || self.gives(class, w).any(priced);
                 if self.needs_essence(class, w) && !from_essence {
-                    return Err(format!(
-                        "{} needs a higher item level at the wanted tier.",
-                        group_label(g)
-                    ));
+                    return Err(tr!("error.needs_level", mod = group_label(g)));
                 }
                 match g.source {
                     Source::Desecration(_) if !self.methods.desecration => {
-                        return Err(format!(
-                            "Allow Desecration. Nothing else gives: {}",
-                            group_label(g)
-                        ));
+                        return Err(tr!("error.needs_desecration", mod = group_label(g)));
                     }
                     Source::Essence => {
                         let e = &class
@@ -963,43 +958,31 @@ impl Problem {
                             .ok_or("unknown essence")?
                             .currency;
                         if !self.methods.essences {
-                            return Err(format!(
-                                "Allow Essences. Only {e} gives: {}",
-                                group_label(g)
-                            ));
+                            return Err(
+                                tr!("error.needs_essences", item = e, mod = group_label(g)),
+                            );
                         }
-                        data.prices.get(e).map_err(|_| {
-                            format!(
-                                "There is no price for {e}, the only way to get: {}",
-                                group_label(g)
-                            )
-                        })?;
+                        data.prices
+                            .get(e)
+                            .map_err(|_| tr!("error.no_price", item = e, mod = group_label(g)))?;
                     }
                     Source::Bloodforged => {
                         let group = class.pool.group_index(&w.group)?;
                         let mut vials = class.bloodvials_for(group);
                         if !vials.any(|v| data.prices.get(&v.name).is_ok()) {
-                            return Err(format!(
-                                "There is no price for a Bloodvial, the only way to get: {}",
-                                group_label(g)
-                            ));
+                            return Err(tr!("error.no_price_bloodvial", mod = group_label(g)));
                         }
                     }
                     Source::Rune(r) => {
                         let rune = &class.pool_runes[r];
-                        data.prices.get(rune).map_err(|_| {
-                            format!(
-                                "There is no price for {rune}, the only way to get: {}",
-                                group_label(g)
-                            )
-                        })?;
+                        data.prices.get(rune).map_err(
+                            |_| tr!("error.no_price_rune", rune = rune, mod = group_label(g)),
+                        )?;
                     }
                     Source::Transformed if self.aldur(class)? != Some(3) => {
-                        return Err(format!(
-                            "Allow the runes of Aldur, and don't ask for other elements. Only {} gives: {}",
-                            ALDUR_RUNES[3],
-                            group_label(g)
-                        ));
+                        return Err(
+                            tr!("error.needs_aldur", rune = ALDUR_RUNES[3], mod = group_label(g)),
+                        );
                     }
                     _ => {}
                 }
@@ -1019,48 +1002,45 @@ impl Problem {
                 room += 1;
             }
             if needed[i] > room {
-                return Err(format!(
-                    "The target needs {} {side}, but the item only has room for {room}.",
-                    needed[i],
+                return Err(tr!(
+                    "error.no_room",
+                    needed = needed[i],
+                    side = side,
+                    room = room
                 ));
             }
         }
         let sockets = sockets(&class.category, &class.id);
         if self.needed_runes(class)? > sockets {
-            return Err(format!(
-                "The target needs {} different runes, but the item has room for {sockets}.",
-                self.needed_runes(class)?
+            return Err(tr!(
+                "error.runes",
+                needed = self.needed_runes(class)?,
+                sockets = sockets
             ));
         }
         if !self.can_exist(class, 6, 6, 6)? {
-            return Err(
-                "Two of the wanted mods belong to one family, so they can't be on the same item."
-                    .into(),
-            );
+            return Err(tr!("error.family").into());
         }
         if !self.can_exist(class, 1, 6, 6)? {
-            return Err("An item can only have one desecrated mod.".into());
+            return Err(tr!("error.two_desecrated").into());
         }
         if !self.can_exist(class, 1, 6, 1)? {
-            return Err("An item can only have one bloodforged mod.".into());
+            return Err(tr!("error.two_bloodforged").into());
         }
         if class.is_jewel() && !self.can_exist(class, 1, 1, 1)? {
-            return Err("A jewel can only have one mod from a liquid emotion.".into());
+            return Err(tr!("error.two_emotions").into());
         }
         if !self.can_exist(class, 1, 1, 1)? {
             if !self.can_exist(class, 1, 2, 1)? {
-                return Err("An item can have at most two mods from essences.".into());
+                return Err(tr!("error.three_essences").into());
             }
             if !self.methods.rune {
-                return Err("An item can only have one mod from an essence. Allow Astrid's Creativity for a second one.".into());
+                return Err(tr!("error.two_essences").into());
             }
             if self.methods.essences
                 && self.crafted_sources(class, &self.essences(data, &self.tuning(class))?)? != 2
             {
-                return Err(
-                    "Too many different essence mods for the solver. Ask for two of them at most."
-                        .into(),
-                );
+                return Err(tr!("error.too_many_essences").into());
             }
         }
         Ok(())
@@ -1101,9 +1081,10 @@ impl Problem {
         let name = &contempt.currency;
         let sides = ["prefix", "suffix"];
         if !self.methods.essences || data.prices.get(name).is_err() {
-            return Err(format!(
-                "A third {} needs {name}, which has no price or is not allowed.",
-                sides[full]
+            return Err(tr!(
+                "error.contempt_missing",
+                side = sides[full],
+                name = name
             ));
         }
         let mods = std::iter::once(contempt).chain(class.other_mod(contempt));
@@ -1114,15 +1095,18 @@ impl Problem {
         let own = g.side as usize;
         let more = usize::from(!self.wanted(&g.name));
         if needed[own] + more > self.max_affixes(class)?[own] {
-            return Err(format!(
-                "A third {} needs {name}, whose mod takes a {}. There is no room for it.",
-                sides[full], sides[own]
+            return Err(tr!(
+                "error.contempt_no_room",
+                side = sides[full],
+                name = name,
+                own = sides[own]
             ));
         }
         if more > 0 && !self.can_exist(class, 1, 0, 1)? {
-            return Err(format!(
-                "A third {} needs {name}, and a jewel can only have one mod from a liquid emotion.",
-                sides[full]
+            return Err(tr!(
+                "error.contempt_emotion",
+                side = sides[full],
+                name = name
             ));
         }
         Ok(())
@@ -1513,7 +1497,7 @@ impl Problem {
         };
         let base = class.bases.iter().find(|b| b.name == *name);
         base.map(Some)
-            .ok_or_else(|| format!("{} has no base item '{name}'.", class.name))
+            .ok_or_else(|| tr!("error.unknown_base", class = class.name, name = name))
     }
 
     /// The Essence of the Breach, if it can help: it raises the maximum quality for the Omen of
@@ -2476,7 +2460,7 @@ pub fn solve_with(
     let mut model = problem.build_model(data, tuning)?;
     let recipes = problem.recipes_with(data, tuning)?;
     let actions: Vec<Action> = recipes.iter().map(|r| r.action.clone()).collect();
-    control.update(|p| p.phase = "Finding all item states".into());
+    control.update(|p| p.phase = tr!("progress.states_phase").into());
     // For `Bench::fractured_starts`.
     let useful = |i: &usize| !model.is_helper(*i) && !model.is_before_aldur(*i);
     let bought = (0..model.targets.len()).filter(useful);
@@ -2485,7 +2469,7 @@ pub fn solve_with(
     let mut mdp = Mdp::build_from(&model, &actions, &bought, control.clone())?;
     control.update(|p| {
         (p.states, p.queued, p.transitions) = (mdp.states.len(), 0, mdp.n_transitions());
-        p.phase = "Looking for the cheapest plan".into();
+        p.phase = tr!("progress.plan_phase").into();
         p.round = 1;
     });
     let lock = LockRule::new(&actions);
@@ -2509,7 +2493,7 @@ pub fn solve_with(
                 return Err("the reveal choices did not settle".into());
             }
             control.update(|p| {
-                p.phase = "Refining the choices at the Well of Souls".into();
+                p.phase = tr!("progress.reveals_phase").into();
                 p.round += 1;
             });
             model.set_pick_values(
@@ -2539,7 +2523,7 @@ pub fn solve_with(
                 mdp.start,
                 |init, back, n| {
                     control.update(|p| {
-                        p.phase = format!("Rising base price: plan {n}");
+                        p.phase = tr!("progress.rising_phase", number = n);
                     });
                     optimize_from(&mut mdp, &model, init, back)
                 },

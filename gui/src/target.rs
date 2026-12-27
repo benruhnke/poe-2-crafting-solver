@@ -15,6 +15,7 @@ use poe_calc::problem::{
 use poe_calc::rising::{LOOK_UP, Rising};
 use poe_calc::solution::Cache;
 use poe_calc::solve::Progress;
+use poe_calc::tr;
 
 pub struct TargetScreen {
     pub problem: Problem,
@@ -152,7 +153,7 @@ impl TargetScreen {
     }
 
     fn base(&mut self, ui: &mut Ui, data: &GameData) {
-        style::title(ui, "Base item");
+        style::title(ui, tr!("target.base_item"));
         ui.horizontal_wrapped(|ui| {
             if let Some(class) = class_picker(ui, data, &self.problem.class) {
                 self.problem.class = class;
@@ -178,7 +179,7 @@ impl TargetScreen {
             .is_ok_and(ItemClass::is_jewel);
         ui.horizontal_wrapped(|ui| {
             if !jewel {
-                ui.label("Item level");
+                ui.label(tr!("target.item_level"));
                 ui.add(egui::DragValue::new(&mut self.problem.ilvl).range(65..=100));
             }
             if let Ok(class) = data.class(&self.problem.class)
@@ -187,8 +188,8 @@ impl TargetScreen {
                 let min = self.problem.min_ilvl(class);
                 let enough = self.problem.ilvl >= min;
                 if !enough {
-                    ui.label(RichText::new(format!("These mods need {min}")).color(style::BAD));
-                    if ui.button(format!("Use {min}")).clicked() {
+                    ui.label(RichText::new(tr!("target.needs_level", min = min)).color(style::BAD));
+                    if ui.button(tr!("target.use_level", min = min)).clicked() {
                         self.problem.ilvl = min;
                     }
                 }
@@ -199,24 +200,21 @@ impl TargetScreen {
             let class = data.class(&self.problem.class).ok();
             let start = class.and_then(|c| self.problem.start_rarity(c).ok());
             let start = start.unwrap_or(Rarity::Normal);
-            ui.label(format!("Price of a {start:?} base"));
+            ui.label(tr!("target.base_price", rarity = format!("{:?}", start)));
             let p = &mut self.problem;
             let later = p.rising.as_mut().map(|r| &mut r.later);
-            self.base_currency.refresh(data, [Some(&mut p.base_price), later]);
+            self.base_currency
+                .refresh(data, [Some(&mut p.base_price), later]);
             self.base_currency.price(ui, &mut p.base_price);
             let later = p.rising.as_mut().map(|r| &mut r.later);
-            self.base_currency.choose(ui, data, [Some(&mut p.base_price), later]);
+            self.base_currency
+                .choose(ui, data, [Some(&mut p.base_price), later]);
             let special = match start {
                 Rarity::Normal => "",
-                Rarity::Magic => "Jewels are never Normal, so enter what a Magic one costs. The solver assumes that it has 1 random mod.\n\n",
-                Rarity::Rare => "This base is only found as a Rare item, so enter what one costs. The solver assumes that it has 4 random mods.\n\n",
+                Rarity::Magic => tr!("target.base_price_magic_tip"),
+                Rarity::Rare => tr!("target.base_price_rare_tip"),
             };
-            style::info(
-                ui,
-                &format!(
-                    "{special}A craft can need many bases, and the price can rise while you buy them. The Overview of a solution says how many it needs."
-                ),
-            );
+            style::info(ui, &tr!("target.base_price_tip", special = special));
         });
         self.rising(ui, data);
         let Ok(class) = data.class(&self.problem.class) else {
@@ -229,15 +227,25 @@ impl TargetScreen {
         if let Some(b) = base {
             let mut facts = b.implicits.clone();
             if b.max_quality != NORMAL_QUALITY {
-                facts.push(format!("Maximum quality {}%", b.max_quality));
+                facts.push(tr!("target.max_quality", percent = b.max_quality));
             }
             let [prefixes, suffixes] = b.max_affixes();
             if [prefixes, suffixes] != class.normal_affixes() {
                 let [p, s] = [prefixes, suffixes].map(|n| n.saturating_sub(2));
                 facts.push(if b.rare_only {
-                    format!("Up to {prefixes} + {suffixes} affixes")
+                    tr!(
+                        "target.max_affixes_rare",
+                        prefixes = prefixes,
+                        suffixes = suffixes
+                    )
                 } else {
-                    format!("Prefixes + suffixes: {p} + {s} when Magic, {prefixes} + {suffixes} when Rare")
+                    tr!(
+                        "target.max_affixes",
+                        magic_prefixes = p,
+                        magic_suffixes = s,
+                        prefixes = prefixes,
+                        suffixes = suffixes
+                    )
                 });
             }
             if !facts.is_empty() {
@@ -252,7 +260,7 @@ impl TargetScreen {
             None => class.bases.first().and_then(|b| b.unsupported.as_ref()),
         };
         if let Some(why) = warning {
-            let text = format!("Not supported yet, so the result can be far off. {why}");
+            let text = tr!("target.base_unsupported", reason = why);
             ui.label(RichText::new(text).color(style::BAD));
         }
     }
@@ -261,9 +269,9 @@ impl TargetScreen {
     fn rising(&mut self, ui: &mut Ui, data: &GameData) {
         let p = &mut self.problem;
         let mut on = p.rising.is_some();
-        let tip = "For crafts that need many bases. The solver then uses cheap bases more freely than expensive ones.\n\nIt needs two things you can see on the trade site: how many bases there are, and the price of the 50th cheapest. In between, each one costs the same percentage more than the one before. After the 50th, the price goes on rising by the same amount.";
+        let tip = tr!("target.rising_tip");
         ui.horizontal(|ui| {
-            if ui.checkbox(&mut on, "The price rises").changed() {
+            if ui.checkbox(&mut on, tr!("target.rising")).changed() {
                 if on {
                     let first = p.base_price.max(0.1);
                     p.base_price = first;
@@ -282,13 +290,13 @@ impl TargetScreen {
         };
         ui.indent("rising", |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label("Bases on the market");
+                ui.label(tr!("target.rising_market"));
                 ui.add(egui::DragValue::new(&mut r.market).range(2..=100_000));
                 ui.add_space(12.0);
                 ui.label(if r.market > LOOK_UP {
-                    format!("Price of the {LOOK_UP}th cheapest")
+                    tr!("target.rising_price", number = LOOK_UP)
                 } else {
-                    "Price of the last one".to_string()
+                    tr!("target.rising_last_price").to_string()
                 });
                 self.base_currency.price(ui, &mut r.later);
                 let item = self.base_currency.item;
@@ -321,7 +329,7 @@ impl TargetScreen {
         let normal = most.unwrap_or(class.normal_affixes())[side as usize];
         // What can make room for one more.
         let more = if class.is_jewel() {
-            Some("Potent Liquid Contempt, which also takes a slot on the other side")
+            Some(tr!("target.more_by_contempt"))
         } else {
             (side == Side::Suffix && sockets(&class.category, &class.id) > 0)
                 .then_some(SUFFIX_RUNE_ITEM)
@@ -340,14 +348,14 @@ impl TargetScreen {
             style::title(
                 ui,
                 if side == Side::Prefix {
-                    "Prefixes"
+                    tr!("target.prefixes")
                 } else {
-                    "Suffixes"
+                    tr!("target.suffixes")
                 },
             );
             muted(ui, format!("{needed} / {normal}"));
             if let Some(what) = more {
-                style::info(ui, &format!("One more fits with {what}."));
+                style::info(ui, &tr!("target.one_more_fits", what = what));
             }
         });
         let ilvl = self.problem.ilvl;
@@ -375,16 +383,16 @@ impl TargetScreen {
                 let most = most_per_line.get(li).copied().unwrap_or(1);
                 if line.mods.len() > 1 || most > 1 {
                     ui.horizontal(|ui| {
-                        ui.label("At least");
+                        ui.label(tr!("target.at_least"));
                         let most = most.max(line.mods.len()).min(room).max(1);
                         ui.add(
                             egui::DragValue::new(&mut line.count)
                                 .range(1..=most)
                                 .speed(0.05),
                         );
-                        ui.label("of these:");
+                        ui.label(tr!("target.of_these"));
                         if let Some(rune) = aldur.filter(|_| most > line.mods.len()) {
-                            style::info(ui, &format!("{rune} can make several of a kind. It transforms the mods of the other elements, as the last step. Tiers count as if they were of the wanted element."));
+                            style::info(ui, &tr!("target.aldur_tip", rune = rune));
                         }
                     });
                 }
@@ -400,7 +408,7 @@ impl TargetScreen {
                             });
                             if ui
                                 .small_button("×")
-                                .on_hover_text("Remove this mod")
+                                .on_hover_text(tr!("target.remove_mod"))
                                 .clicked()
                             {
                                 drop = Some(wi);
@@ -417,9 +425,9 @@ impl TargetScreen {
                     }
                 }
                 if ui
-                    .horizontal(|ui| ui.small_button("or another mod..."))
+                    .horizontal(|ui| ui.small_button(tr!("target.or_another")))
                     .inner
-                    .on_hover_text("Any of several mods is fine for this slot")
+                    .on_hover_text(tr!("target.or_another_tip"))
                     .clicked()
                     && let Some(w) = new_mod(&used)
                 {
@@ -433,7 +441,7 @@ impl TargetScreen {
         ui.separator();
         if needed < room
             && ui
-                .horizontal(|ui| ui.button(format!("+ Add a {}", side_name(side))))
+                .horizontal(|ui| ui.button(tr!("target.add", side = side_name(side))))
                 .inner
                 .clicked()
             && let Some(w) = new_mod(&used)
@@ -449,11 +457,11 @@ impl TargetScreen {
         let class = data.class(&self.problem.class).ok();
         style::title_info(
             ui,
-            "Optional methods",
+            tr!("target.methods"),
             if class.is_some_and(ItemClass::is_jewel) {
-                "Always allowed: orbs, liquid emotions, Desecration, and their omens."
+                tr!("target.methods_jewel_tip")
             } else {
-                "Always allowed: orbs, essences, Desecration, their omens, and Bloodvials for a bloodforged mod."
+                tr!("target.methods_tip")
             },
         );
         let jewellery = takes_catalysts(&self.problem.class);
@@ -463,62 +471,90 @@ impl TargetScreen {
         let material = class.and_then(|c| c.forgemarks.last()).map(String::as_str);
         let jewel = class.is_some_and(ItemClass::is_jewel);
         let m = &mut self.problem.methods;
-        choices(ui, "Expensive currencies", |ui| {
+        choices(ui, tr!("target.expensive"), |ui| {
             ui.checkbox(
                 &mut m.fracturing,
                 labelled(ui, Some("Fracturing Orb"), "Fracturing Orb"),
             )
-            .on_hover_text("Rarely worth it next to Forgemarks, and makes solving slower.");
-            ui.checkbox(&mut m.lock, labelled(ui, Some(LOCK), LOCK)).on_hover_text("Rarely worth its price. The Overview shows up to which price it would help, even if it is not allowed here.");
+            .on_hover_text(tr!("target.fracturing_tip"));
+            ui.checkbox(&mut m.lock, labelled(ui, Some(LOCK), LOCK))
+                .on_hover_text(tr!("target.lock_tip"));
         });
-        choices(ui, "Temporary mechanics", |ui| {
-            ui.checkbox(&mut m.forgemarks, labelled(ui, material, "Forgemarks")).on_hover_text(if jewel {
-                "Mark mods with Raw Bloodstone and reforge. Slower to solve."
+        choices(ui, tr!("target.temporary"), |ui| {
+            ui.checkbox(
+                &mut m.forgemarks,
+                labelled(ui, material, tr!("target.forgemarks")),
+            )
+            .on_hover_text(if jewel {
+                tr!("target.forgemarks_jewel_tip")
             } else {
-                "Mark mods and reforge. Slower to solve. Crimson Iron, Scarlet Hide and Vermilion Gold only work up to item level 64, so better bases need the Greater or Perfect material."
+                tr!("target.forgemarks_tip")
             });
         });
         if jewel {
             // Without sockets, hidden choices from the last item must not count.
             (m.rune, m.aldur, m.extra_suffix) = (false, false, false);
         } else {
-            choices(ui, "Special runes", |ui| {
+            choices(ui, tr!("target.special_runes"), |ui| {
                 if weapon {
-                    ui.checkbox(&mut m.aldur, labelled(ui, Some("Breath of Aldur"), "Runes of Aldur")).on_hover_text("As the last step, a rune that stays in the socket for good, so no other rune fits there. It turns the mods of the other elements into the wanted one. This also makes several mods of one kind possible, like three times Adds Cold Damage.");
+                    ui.checkbox(
+                        &mut m.aldur,
+                        labelled(ui, Some("Breath of Aldur"), tr!("target.aldur")),
+                    )
+                    .on_hover_text(tr!("target.aldur_method_tip"));
                 }
                 if sockets > 0 {
-                    ui.checkbox(&mut m.extra_suffix, labelled(ui, Some(SUFFIX_RUNE_ITEM), SUFFIX_RUNE_ITEM)).on_hover_text("Rune with room for one more suffix, also if the target does not need it. Slower to solve. Always allowed for a target with 4 suffixes.");
+                    ui.checkbox(
+                        &mut m.extra_suffix,
+                        labelled(ui, Some(SUFFIX_RUNE_ITEM), SUFFIX_RUNE_ITEM),
+                    )
+                    .on_hover_text(tr!("target.suffix_rune_tip"));
                 }
-                ui.checkbox(&mut m.rune, labelled(ui, Some("Astrid's Creativity"), "Astrid's Creativity")).on_hover_text("Rune for a second crafted mod. Only used if exactly two different crafted mods are possible.");
+                ui.checkbox(
+                    &mut m.rune,
+                    labelled(ui, Some("Astrid's Creativity"), "Astrid's Creativity"),
+                )
+                .on_hover_text(tr!("target.second_crafted_tip"));
             });
         }
         if jewellery || resistances {
-            choices(ui, "Other", |ui| {
+            choices(ui, tr!("target.other"), |ui| {
                 if jewellery {
-                    ui.checkbox(&mut m.catalysts, labelled(ui, Some("Flesh Catalyst"), "Catalysts")).on_hover_text("Omen of Catalysing Exaltation: uses up the catalyst quality to make the wanted mods more likely, about 5 times at 20% and 7.5 times at 40%.");
+                    ui.checkbox(
+                        &mut m.catalysts,
+                        labelled(ui, Some("Flesh Catalyst"), tr!("target.catalysts")),
+                    )
+                    .on_hover_text(tr!("target.catalysts_tip"));
                 }
                 if resistances {
-                    ui.checkbox(&mut m.fluxes, labelled(ui, Some("Blazing Flux"), "Fluxes")).on_hover_text("Turn a random elemental resistance into a wanted one, or into chaos resistance. Slower to solve.");
+                    ui.checkbox(
+                        &mut m.fluxes,
+                        labelled(ui, Some("Blazing Flux"), tr!("target.fluxes")),
+                    )
+                    .on_hover_text(tr!("target.fluxes_tip"));
                 }
             });
         }
-        choices(ui, "Solver", |ui| {
+        choices(ui, tr!("target.solver"), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.selectable_value(&mut self.problem.detail, Detail::Fast, "Fast").on_hover_text("Counts unwanted mods per side. Usually 1-2% too high, up to 4% with a mod from Desecration.");
-            ui.selectable_value(&mut self.problem.detail, Detail::Fine, "Detailed")
-                .on_hover_text("Tells unwanted prefixes apart. Several times slower.");
+            ui.selectable_value(&mut self.problem.detail, Detail::Fast, tr!("target.fast"))
+                .on_hover_text(tr!("target.fast_tip"));
+            ui.selectable_value(
+                &mut self.problem.detail,
+                Detail::Fine,
+                tr!("target.detailed"),
+            )
+            .on_hover_text(tr!("target.detailed_tip"));
             ui.add_space(12.0);
-            ui.label("Memory limit");
+            ui.label(tr!("target.memory"));
             ui.add(
                 egui::DragValue::new(&mut self.memory_gb)
                     .range(1.0..=128.0)
                     .speed(0.1)
                     .max_decimals(0)
-                    .suffix(" GB"),
+                    .suffix(tr!("target.memory_unit")),
             )
-            .on_hover_text(
-                "The solver stops with a message instead of using more than this (estimated).",
-            );
+            .on_hover_text(tr!("target.memory_tip"));
         });
     }
 
@@ -534,47 +570,55 @@ impl TargetScreen {
                 ui.spinner();
                 ui.label(
                     RichText::new(if p.phase.is_empty() {
-                        "Starting"
+                        tr!("progress.starting")
                     } else {
                         &p.phase
                     })
                     .strong(),
                 );
-                muted(ui, format!("{seconds:.0} s"));
-                if ui.button("Cancel").clicked() {
+                muted(
+                    ui,
+                    tr!("progress.seconds", seconds = format!("{:.0}", seconds)),
+                );
+                if ui.button(tr!("common.cancel")).clicked() {
                     request = Some(Request::Cancel);
                 }
             });
             let queued = if p.queued > 0 {
-                format!(", {} still to look at", number(p.queued as f64))
+                tr!("progress.queued", count = number(p.queued as f64))
             } else {
                 String::new()
             };
             muted(
                 ui,
-                format!("{} item states{queued}", number(p.states as f64)),
+                tr!(
+                    "progress.states",
+                    count = number(p.states as f64),
+                    queued = queued
+                ),
             );
             if let (Some(cost), Ok(divine)) = (p.costs.last(), data.prices.get("Divine Orb")) {
                 let round = if p.round > 1 {
-                    format!("round {}, ", p.round)
+                    tr!("progress.round", number = p.round)
                 } else {
                     String::new()
                 };
-                ui.label(format!(
-                    "Best plan so far: {} ({round}improvement {})",
-                    money(*cost, divine),
-                    p.iteration
+                ui.label(tr!(
+                    "progress.best_so_far",
+                    cost = money(*cost, divine),
+                    round = round,
+                    improvement = p.iteration
                 ));
             }
             return request;
         }
         ui.horizontal(|ui| {
             if self.solved {
-                if style::main_button(ui, "Open solution", true).clicked() {
+                if style::main_button(ui, tr!("target.open_solution"), true).clicked() {
                     request = Some(Request::Open(self.problem.clone()));
                 }
             } else {
-                if style::main_button(ui, "Solve", self.error.is_none()).clicked() {
+                if style::main_button(ui, tr!("target.solve"), self.error.is_none()).clicked() {
                     request = Some(Request::Solve(self.problem.clone()));
                 }
                 if let Some(e) = &self.error {
@@ -682,11 +726,11 @@ fn curve(ui: &mut Ui, prices: &[f64], known: usize, divine: f64) {
     let i = (share * last as f32).round() as usize;
     painter.circle_filled(at(i), 4.5, egui::Color32::WHITE);
     let total: f64 = prices[..=i].iter().sum();
-    response.on_hover_text_at_pointer(format!(
-        "Base {}: {}\nAll up to this one: {}",
-        i + 1,
-        money(prices[i], divine),
-        money(total, divine)
+    response.on_hover_text_at_pointer(tr!(
+        "target.curve_tip",
+        number = i + 1,
+        price = money(prices[i], divine),
+        total = money(total, divine)
     ));
 }
 
@@ -695,13 +739,13 @@ fn prices(ui: &mut Ui, market: &Market) -> Option<Request> {
     let set = &market.set;
     let mut request = None;
     ui.horizontal_wrapped(|ui| {
-        style::title(ui, "Prices");
+        style::title(ui, tr!("prices.title"));
         let hours = set.age().as_secs() / 3600;
         let age = match hours {
-            0 => "less than an hour old".to_string(),
-            1 => "1 hour old".to_string(),
-            2..48 => format!("{hours} hours old"),
-            _ => format!("{} days old", hours / 24),
+            0 => tr!("prices.age_new").to_string(),
+            1 => tr!("prices.age_hour").to_string(),
+            2..48 => tr!("prices.age_hours", hours = hours),
+            _ => tr!("prices.age_days", days = hours / 24),
         };
         ui.add_enabled_ui(market.downloading().is_none(), |ui| {
             let list = egui::ComboBox::from_id_salt("league")
@@ -710,7 +754,7 @@ fn prices(ui: &mut Ui, market: &Market) -> Option<Request> {
                 .show_ui(ui, |ui| {
                     for (i, league) in market.leagues.iter().enumerate() {
                         let name = if i == 0 {
-                            RichText::new(format!("{league} (current)"))
+                            RichText::new(tr!("prices.league_current", league = league))
                         } else {
                             RichText::new(league)
                         };
@@ -720,34 +764,27 @@ fn prices(ui: &mut Ui, market: &Market) -> Option<Request> {
                         }
                     }
                 });
-            list.response
-                .on_hover_text("The league for the prices and for searches on the trade site");
+            list.response.on_hover_text(tr!("prices.league_tip"));
         });
         ui.label(age).on_hover_text(set.label());
         if let Some(league) = market.downloading() {
             ui.spinner();
-            muted(ui, format!("Asking poe.ninja for {league}"));
+            muted(ui, tr!("prices.asking", league = league));
         } else {
-            let button = egui::Button::new("Get new prices");
+            let button = egui::Button::new(tr!("prices.get_new"));
             let button = ui
                 .add_enabled(set.age() >= MIN_AGE, button)
-                .on_disabled_hover_text("poe.ninja updates about once an hour");
+                .on_disabled_hover_text(tr!("prices.get_new_disabled_tip"));
             if button.clicked() {
                 request = Some(Request::Prices);
             }
         }
         if !set.old.is_empty() {
-            style::info(
-                ui,
-                &format!(
-                    "Not traded in this league now, so with the last known price, if need be of another league: {}",
-                    set.old.join(", ")
-                ),
-            );
+            style::info(ui, &tr!("prices.old_tip", items = set.old.join(", ")));
         }
     });
     if let Some(e) = &market.error {
-        ui.label(RichText::new(format!("No new prices saved. {e}")).color(style::LOW));
+        ui.label(RichText::new(tr!("prices.not_saved", reason = e)).color(style::LOW));
     }
     request
 }
@@ -788,17 +825,17 @@ fn class_picker(ui: &mut Ui, data: &GameData, current: &str) -> Option<String> {
 
 /// The base items of a type, with a search field.
 fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut Option<String>) {
-    const ANY: &str = "Any ordinary base";
+    let any = tr!("target.any_base");
     let list = egui::ComboBox::from_id_salt("base")
-        .selected_text(base.as_deref().unwrap_or(ANY))
+        .selected_text(base.as_deref().unwrap_or(any))
         .width(230.0)
         .height(520.0)
         .truncate()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            search_field(ui, search, "Search name or implicit");
+            search_field(ui, search, tr!("target.search_base"));
             let mut done = false;
-            if search.trim().is_empty() && ui.selectable_label(base.is_none(), ANY).clicked() {
+            if search.trim().is_empty() && ui.selectable_label(base.is_none(), any).clicked() {
                 *base = None;
                 done = true;
             }
@@ -816,19 +853,23 @@ fn base_picker(ui: &mut Ui, class: &ItemClass, search: &mut String, base: &mut O
                 let selected = base.as_deref() == Some(&b.name);
                 let clicked = ui.horizontal(|ui| {
                     let r = ui.selectable_label(selected, label);
-                    let mut notes = vec![format!("level {}", b.level)];
+                    let mut notes = vec![tr!("target.base_level", level = b.level)];
                     if b.max_quality != NORMAL_QUALITY {
-                        notes.push(format!("quality {}%", b.max_quality));
+                        notes.push(tr!("target.base_quality", percent = b.max_quality));
                     }
                     if b.max_affixes() != class.normal_affixes() {
                         let [prefixes, suffixes] = b.max_affixes();
-                        notes.push(format!("{prefixes} + {suffixes} affixes"));
+                        notes.push(tr!(
+                            "target.base_affixes",
+                            prefixes = prefixes,
+                            suffixes = suffixes
+                        ));
                     }
                     if b.rare_only {
-                        notes.push("Rare only".into());
+                        notes.push(tr!("target.base_rare_only").into());
                     }
                     if b.unsupported.is_some() {
-                        notes.push("not supported".into());
+                        notes.push(tr!("target.base_not_supported").into());
                     }
                     muted(ui, notes.join(", "));
                     let r = if b.implicits.is_empty() {
@@ -886,14 +927,17 @@ fn best_tier(class: &ItemClass, gi: usize, g: &Group, ilvl: u32) -> Wanted {
 
 fn source_text(class: &ItemClass, s: Source) -> String {
     match s {
-        Source::Normal => "Base Item".into(),
-        Source::Desecration(None) => "Desecrated".into(),
+        Source::Normal => tr!("target.source_base").into(),
+        Source::Desecration(None) => tr!("target.source_desecrated").into(),
         Source::Desecration(Some(lich)) => {
-            format!("Desecrated ({})", ["Amanamu", "Ulaman", "Kurgal"][lich])
+            tr!(
+                "target.source_lich",
+                lich = ["Amanamu", "Ulaman", "Kurgal"][lich]
+            )
         }
-        Source::Essence if class.is_jewel() => "Liquid emotion".into(),
-        Source::Essence => "Essence or alloy".into(),
-        Source::Bloodforged => "Bloodforged".into(),
+        Source::Essence if class.is_jewel() => tr!("target.source_emotion").into(),
+        Source::Essence => tr!("target.source_essence").into(),
+        Source::Bloodforged => tr!("target.source_bloodforged").into(),
         Source::Rune(r) => class.pool_runes[r].clone(),
         Source::Transformed => "Betrayal of Aldur".into(),
     }
@@ -905,7 +949,7 @@ fn vial_names(class: &ItemClass, group: usize) -> String {
         .bloodvials_for(group)
         .map(|v| v.name.as_str())
         .collect();
-    names.join(" or ")
+    names.join(tr!("common.or"))
 }
 
 fn mod_picker(
@@ -1011,7 +1055,7 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
                 return;
             }
             ui.label(
-                RichText::new(format!("ilvl: {}", g.tiers[0].level))
+                RichText::new(tr!("target.ilvl", level = g.tiers[0].level))
                     .color(level_color(g.tiers[0].level)),
             );
         });
@@ -1020,19 +1064,21 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
     if class.is_jewel() {
         // One tier only. Say so if there is another way to get the mod.
         let emotion = class.essences.iter().find(|e| e.group == gi);
-        let also = emotion.map_or(String::new(), |e| format!(", also from {}", e.currency));
+        let also = emotion.map_or(String::new(), |e| {
+            tr!("target.also_from", item = e.currency)
+        });
         muted(ui, format!("{}{also}", g.tiers[0].stat));
         return;
     }
     let text = |i: usize, n: usize| {
         format!(
             "T{n}{}: {}",
-            if n > 1 { " or better" } else { "" },
+            if n > 1 { tr!("target.or_better") } else { "" },
             g.tiers[i].stat
         )
     };
     ui.horizontal(|ui| {
-        let shown = current.map_or("Choose a tier".to_string(), |(i, n)| text(i, n));
+        let shown = current.map_or(tr!("target.choose_tier").to_string(), |(i, n)| text(i, n));
         let width = ui.available_width() - 75.0;
         ui.scope(|ui| {
             ui.set_max_width(width);
@@ -1055,7 +1101,7 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
                                 }
                                 let level = g.tiers[i].level;
                                 ui.label(
-                                    RichText::new(format!("ilvl: {level}"))
+                                    RichText::new(tr!("target.ilvl", level = level))
                                         .color(level_color(level)),
                                 );
                                 ui.end_row();
@@ -1065,12 +1111,12 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
         });
         if let Some((i, _)) = current {
             let level = g.tiers[i].level;
-            ui.label(RichText::new(format!("ilvl: {level}")).color(level_color(level)));
+            ui.label(RichText::new(tr!("target.ilvl", level = level)).color(level_color(level)));
         }
     });
     if is_mixed_group(g) {
         ui.label(
-            RichText::new("This group contains different mods. Any of them counts.")
+            RichText::new(tr!("target.mixed_group"))
                 .small()
                 .color(style::LOW),
         );

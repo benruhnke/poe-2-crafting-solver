@@ -11,6 +11,7 @@
 //! `Plans::find` adds plans until more of them can't lower the cost noticeably.
 
 use crate::solve::{Back, Best, Mdp, Policy};
+use crate::tr;
 use serde::{Deserialize, Serialize};
 
 /// The price at this place in the list of offers is the second one the player looks up.
@@ -36,13 +37,10 @@ impl Rising {
 
     pub fn check(&self, first: f64) -> Result<(), String> {
         if !(2..=100_000).contains(&self.market) {
-            return Err("A rising base price needs at least 2 bases on the market.".into());
+            return Err(tr!("error.rising_market").into());
         }
         if !(first > 0.0 && self.later >= first && self.later.is_finite()) {
-            return Err(format!(
-                "Base number {} can't be cheaper than the first one, and none can be free.",
-                self.place()
-            ));
+            return Err(tr!("error.rising_price", number = self.place()));
         }
         Ok(())
     }

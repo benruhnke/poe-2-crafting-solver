@@ -5,6 +5,7 @@
 
 use crate::craft::Kind;
 use crate::problem::{ItemClass, Problem};
+use crate::tr;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -41,7 +42,7 @@ fn search(class: &ItemClass, problem: &Problem, wanted: &Wanted) -> Result<Value
     let kind = ItemKind::of(&class.id)?;
     let filters_of = |k: &Kind| -> Result<Vec<Filter>, String> {
         let Kind::Regular { group, tier } = *k else {
-            return Err("The trade site has no filter for this modifier.".into());
+            return Err(tr!("trade.no_filter").into());
         };
         filters(&class.pool.groups[group].tiers[tier].stat, &kind)
     };
@@ -201,7 +202,7 @@ impl ItemKind {
             _ if starts("body_armour") => ("armour.chest", "Body Armour"),
             _ if starts("gloves") => ("armour.gloves", "Gloves"),
             _ if starts("boots") => ("armour.boots", "Boots"),
-            _ => return Err("The trade site's name of this item type is unknown.".into()),
+            _ => return Err(tr!("trade.no_type").into()),
         };
         Ok(ItemKind { category, name })
     }
@@ -296,10 +297,7 @@ fn filters(stat: &str, kind: &ItemKind) -> Result<Vec<Filter>, String> {
             .rev()
             .find_map(|to| Some((to, filter(&parts[from..to].join(", "), kind)?)));
         let Some((to, f)) = found else {
-            return Err(format!(
-                "The trade site has no filter for \"{}\".",
-                parts[from]
-            ));
+            return Err(tr!("trade.no_filter_for", mod = parts[from]));
         };
         out.push(f);
         from = to;

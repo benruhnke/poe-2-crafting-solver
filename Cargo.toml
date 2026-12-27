@@ -13,6 +13,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 smallvec = "1"
 ureq = { version = "3", features = ["json", "platform-verifier"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [workspace]
 members = ["gui"]
