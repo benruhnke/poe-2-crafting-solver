@@ -136,6 +136,7 @@ fn xbow_tuning(lump_prefix: bool) -> Tuning {
         lump_prefix,
         lump_suffix: true,
         all_families: true,
+        max_kinds: None,
         refine_picks: false,
         only_essences: Some(vec!["Greater Essence of Haste"]),
     }
@@ -145,6 +146,7 @@ fn boots_tuning() -> Tuning {
         lump_prefix: false,
         lump_suffix: true,
         all_families: false,
+        max_kinds: None,
         refine_picks: true,
         only_essences: None,
     }
@@ -430,7 +432,11 @@ fn elemental_resistances_are_interchangeable() {
     let d = data("");
     let p = boots(NONE);
     let class = d.class("boots_str").unwrap();
-    let m = p.build_model(&d, &p.tuning(class)).unwrap();
+    let tuning = Tuning {
+        max_kinds: None,
+        ..p.tuning(class)
+    };
+    let m = p.build_model(&d, &tuning).unwrap();
     let mut a = m.start();
     let mut b = m.start();
     let i = |f: &str| {
@@ -445,6 +451,84 @@ fn elemental_resistances_are_interchangeable() {
     let mut c = m.start();
     c.tgt[i("ChaosResistance")] = 1;
     assert_ne!(m.project(a), m.project(c));
+}
+
+/// An amulet with `suffixes.0` of `suffixes.1` suffixes and the same for prefixes.
+fn amulet(suffixes: (usize, usize), prefixes: (usize, usize), methods: Methods) -> Problem {
+    let all = [
+        ("CriticalStrikeMultiplier", 59),
+        ("IncreasedCastSpeed", 60),
+        ("ChaosResistance", 68),
+        ("CriticalStrikeChanceIncrease", 58),
+        ("AllResistances", 68),
+        ("PercentDamageGoesToMana", 68),
+        ("ManaRegeneration", 55),
+        ("Intelligence", 66),
+        ("LifeRegeneration", 68),
+    ];
+    let other = [
+        ("BaseSpirit", 54),
+        ("IncreasedEnergyShield", 70),
+        ("SpellDamage", 60),
+        ("IncreasedMana", 70),
+        ("EnergyShieldPercent", 65),
+        ("MaximumManaIncreasePercent", 60),
+        ("IncreasedLife", 54),
+        ("MaximumLifeIncreasePercent", 60),
+    ];
+    Problem {
+        class: "amulet".into(),
+        lines: vec![
+            line(suffixes.0, &all[..suffixes.1]),
+            line(prefixes.0, &other[..prefixes.1]),
+        ],
+        ..boots(methods)
+    }
+}
+
+/// Counting similar mods hardly changes the cost, and keeps the model small.
+#[test]
+fn similar_mods_are_counted() {
+    let d = data("");
+    let bones = Methods {
+        desecration: true,
+        ..NONE
+    };
+    for (suffixes, prefixes, methods) in [
+        ((3, 5), (1, 2), NONE),
+        ((3, 7), (1, 2), NONE),
+        ((1, 7), (2, 3), NONE),
+        ((2, 3), (2, 4), NONE),
+        ((3, 5), (1, 2), bones),
+    ] {
+        let p = amulet(suffixes, prefixes, methods);
+        let tuning = p.tuning(d.class("amulet").unwrap());
+        let exact = Tuning {
+            max_kinds: None,
+            ..tuning.clone()
+        };
+        let run = |t: &Tuning| solve_with(&d, &p, t, Arc::new(Control::default())).unwrap();
+        let (a, b) = (run(&tuning), run(&exact));
+        assert!(p.key(&d).unwrap().contains(SIMILAR_RULE));
+        assert!(a.mdp.states.len() * 2 < b.mdp.states.len());
+        let error = a.cost() / b.cost() - 1.0;
+        println!("{suffixes:?} {prefixes:?}: {:.3}%", 100.0 * error);
+        assert!(error.abs() < 0.01, "{} vs {}", a.cost(), b.cost());
+    }
+    // More than 540,000 states if all mods are told apart.
+    let p = amulet((3, 9), (3, 8), NONE);
+    let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
+    assert!(s.mdp.states.len() < 5000);
+}
+
+/// If all mods of a line are needed, or if there are few combinations, every mod is told apart.
+#[test]
+fn small_targets_stay_exact() {
+    let d = data("");
+    for (suffixes, prefixes) in [((3, 3), (3, 3)), ((2, 3), (1, 1))] {
+        let key = amulet(suffixes, prefixes, NONE).key(&d).unwrap();
+        assert!(!key.contains(SIMILAR_RULE));
+    }
 }
 
 #[test]

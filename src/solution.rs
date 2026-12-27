@@ -8,7 +8,9 @@ use crate::data::Prices;
 use crate::lock::Foresight;
 use crate::model::{Fractured, GOOD, Model, Op, Rarity, State};
 use crate::prices::PriceSet;
-use crate::problem::{CLEAR_FORESIGHT, GameData, LOCK, Problem, Solved, base_item, start_rarity};
+use crate::problem::{
+    CLEAR_FORESIGHT, GameData, LOCK, Problem, SIMILAR_RULE, Solved, base_item, start_rarity,
+};
 use crate::rising::{Chain, Need, StartLine};
 use crate::solve::Policy;
 use crate::tr;
@@ -344,7 +346,10 @@ impl Solution {
     /// the prices of the solution, see `Header::data`.
     pub fn model(self: &Arc<Self>, data: &GameData) -> Result<Arc<Model>, String> {
         let p = &self.header.problem;
-        let tuning = p.tuning(data.class(&p.class)?);
+        let mut tuning = p.tuning(data.class(&p.class)?);
+        if !self.header.key.contains(SIMILAR_RULE) {
+            tuning.max_kinds = None;
+        }
         let build = || p.build_model(data, &tuning);
         let mut model = build()?;
         if model.uses_pick_values() {
@@ -512,7 +517,11 @@ impl Cache {
                     return None;
                 }
                 let header = load_header(&path)?;
-                let same = |d: &GameData| header.problem.key(d).is_ok_and(|k| k == header.key);
+                // An older solution that tells similar mods apart is as good.
+                let same = |d: &GameData| {
+                    let key = header.problem.key(d);
+                    key.is_ok_and(|k| k == header.key || k.replace(SIMILAR_RULE, "") == header.key)
+                };
                 let status = if same(data) {
                     Status::Current
                 } else if same(&header.data(data)) {
