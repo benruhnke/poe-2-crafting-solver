@@ -761,7 +761,7 @@ fn build_actions(
                 side: None,
                 count: 2,
             },
-            cost: 2.0 * c + p("Omen of Greater Exaltation")?,
+            cost: c + p("Omen of Greater Exaltation")?,
         });
         a.push(Action {
             name: format!("{name} + Greater + Sinistral Exaltation"),
@@ -770,7 +770,7 @@ fn build_actions(
                 side: Some(Side::Prefix),
                 count: 2,
             },
-            cost: 2.0 * c + p("Omen of Greater Exaltation")? + p("Omen of Sinistral Exaltation")?,
+            cost: c + p("Omen of Greater Exaltation")? + p("Omen of Sinistral Exaltation")?,
         });
         a.push(Action {
             name: format!("{name} + Greater + Dextral Exaltation"),
@@ -779,7 +779,7 @@ fn build_actions(
                 side: Some(Side::Suffix),
                 count: 2,
             },
-            cost: 2.0 * c + p("Omen of Greater Exaltation")? + p("Omen of Dextral Exaltation")?,
+            cost: c + p("Omen of Greater Exaltation")? + p("Omen of Dextral Exaltation")?,
         });
     }
     let annul = p("Orb of Annulment")?;
@@ -1042,7 +1042,7 @@ mod tests {
                         side,
                         count: 2,
                     },
-                    [vec![orb, orb, "Omen of Greater Exaltation"], omen].concat(),
+                    [vec![orb, "Omen of Greater Exaltation"], omen].concat(),
                 ));
                 let omen = sided(side, "Omen of Sinistral Erasure", "Omen of Dextral Erasure");
                 e.push((
