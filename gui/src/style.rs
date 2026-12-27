@@ -3,6 +3,7 @@
 use crate::icons;
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke, Ui};
 use poe_calc::data::Side;
+use poe_calc::tr;
 
 pub const GOLD: Color32 = Color32::from_rgb(214, 178, 106);
 pub const GOOD: Color32 = Color32::from_rgb(126, 200, 120);
@@ -182,9 +183,9 @@ pub fn amount(ex: f64, divine: f64) -> (String, &'static str) {
 pub fn money(ex: f64, divine: f64) -> String {
     let (number, currency) = amount(ex, divine);
     let short = if currency == "Divine Orb" {
-        "Div"
+        tr!("common.div")
     } else {
-        "Ex"
+        tr!("common.ex")
     };
     format!("{number} {short}")
 }
@@ -234,7 +235,7 @@ pub fn percent(p: f64) -> String {
 
 pub fn action_name(name: &str) -> &str {
     if name == "Restart" {
-        "Discard it and start over"
+        tr!("common.discard")
     } else {
         name
     }

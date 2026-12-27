@@ -2,6 +2,7 @@
 
 use eframe::egui;
 use poe_calc::prices::{MAX_AGE, PriceSet, leagues};
+use poe_calc::tr;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -78,7 +79,11 @@ impl Market {
     /// The league whose prices are on their way.
     pub fn downloading(&self) -> Option<&str> {
         let d = self.download.as_ref()?;
-        let current = || self.leagues.first().map_or("the current league", |l| l);
+        let current = || {
+            self.leagues
+                .first()
+                .map_or(tr!("prices.the_current_league"), |l| l)
+        };
         Some(d.chosen.as_deref().unwrap_or_else(current))
     }
 
@@ -155,7 +160,7 @@ impl Market {
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => Reply {
                 leagues: Vec::new(),
-                prices: Err("The download stopped.".into()),
+                prices: Err(tr!("prices.download_stopped").into()),
             },
         };
         let chosen = self.download.take().and_then(|d| d.chosen);

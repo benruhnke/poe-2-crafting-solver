@@ -21,6 +21,8 @@ use poe_calc::prices::PriceSet;
 use poe_calc::problem::{GameData, ItemClass, NORMAL_QUALITY, Problem, Wanted, group_label, solve};
 use poe_calc::solution::{Cache, Entry, Solution, Status};
 use poe_calc::solve::{CANCELLED, Control};
+use poe_calc::text::FILE as TEXTS;
+use poe_calc::tr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
@@ -32,6 +34,7 @@ fn main() -> eframe::Result {
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(cores.saturating_sub(1).max(1))
         .build_global();
+    let problems = project_dir().map_or(Vec::new(), |d| poe_calc::text::load(&d.join(TEXTS)));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 860.0])
@@ -39,11 +42,13 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "PoE 2 crafting solver",
+        tr!("app.window_title"),
         options,
         Box::new(|cc| {
             style::setup(&cc.egui_ctx);
-            Ok(Box::new(App::new(&cc.egui_ctx)))
+            let mut app = App::new(&cc.egui_ctx);
+            app.bad_texts = problems.join("\n");
+            Ok(Box::new(app))
         }),
     )
 }
@@ -99,6 +104,8 @@ struct App {
     open: Option<Open>,
     list: Vec<Entry>,
     message: Option<String>,
+    /// What is wrong with the changed texts.
+    bad_texts: String,
 }
 
 /// A wanted mod of a solved item.
@@ -161,7 +168,7 @@ impl App {
         let mut market = Market::new(cache_dir.clone());
         let data = dir
             .as_ref()
-            .ok_or(format!("{DATABASE} was not found."))
+            .ok_or(tr!("app.no_database", database = DATABASE))
             .and_then(|d| GameData::load(&d.join(DATABASE), &market.set))
             .map(Arc::new);
         if data.is_ok() && market.stale {
@@ -178,6 +185,7 @@ impl App {
             open: None,
             list: Vec::new(),
             message: None,
+            bad_texts: String::new(),
         };
         app.refresh_list();
         // Go on with the last item.
@@ -222,7 +230,7 @@ impl App {
         std::thread::spawn(move || {
             let run = || {
                 let solved = solve(&d, &p, c.clone())?;
-                c.update(|p| p.phase = "Simulating crafts for the overview".into());
+                c.update(|p| p.phase = tr!("progress.simulating").into());
                 let solution = Solution::new(&solved, &d, started.elapsed().as_secs_f64())?;
                 c.check()?;
                 cache.store(&solution, &d)
@@ -267,25 +275,23 @@ impl App {
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
                 return;
             }
-            Err(mpsc::TryRecvError::Disconnected) => Err("The solver stopped unexpectedly.".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(tr!("app.solver_stopped").into()),
         };
         self.job = None;
         self.refresh_list();
         match result {
             // Don't pull the user out of a craft.
             Ok(path) if self.tab == Tab::Target => self.load(data, path, Tab::Overview),
-            Ok(_) => {
-                self.message = Some("The new solution is ready, see the list on the left.".into())
-            }
+            Ok(_) => self.message = Some(tr!("app.solution_ready").into()),
             Err(e) if e == CANCELLED => {}
-            Err(e) => self.message = Some(format!("Not solved: {e}")),
+            Err(e) => self.message = Some(tr!("app.not_solved", reason = e)),
         }
     }
 
     fn solved_list(&mut self, ui: &mut Ui, data: &GameData) {
-        style::title(ui, "Solved items");
+        style::title(ui, tr!("app.solved_items"));
         if self.list.is_empty() {
-            style::muted(ui, "Nothing yet");
+            style::muted(ui, tr!("app.nothing_yet"));
         }
         let mut load = None;
         let mut delete = None;
@@ -299,11 +305,11 @@ impl App {
                     let open = self.open.as_ref().is_some_and(|o| o.path == e.path);
                     let m = &h.problem.methods;
                     let methods: Vec<&str> = [
-                        (m.forgemarks, "Forgemarks"),
-                        (m.fracturing, "Fracturing"),
-                        (m.catalysts, "catalysts"),
-                        (m.fluxes, "fluxes"),
-                        (m.aldur, "runes of Aldur"),
+                        (m.forgemarks, tr!("app.with_forgemarks")),
+                        (m.fracturing, tr!("app.with_fracturing")),
+                        (m.catalysts, tr!("app.with_catalysts")),
+                        (m.fluxes, tr!("app.with_fluxes")),
+                        (m.aldur, tr!("app.with_aldur")),
                         (m.extra_suffix, "Serle's Triumph"),
                         (m.rune, "Astrid's Creativity"),
                         (m.lock, "Hinekora's Lock"),
@@ -319,21 +325,19 @@ impl App {
                                 .is_some_and(|l| l != self.market.set.league) =>
                         {
                             Some((
-                                "other league",
+                                tr!("app.other_league"),
                                 style::MUTED,
-                                "Solved with the prices of another league. Solve it again to use those of this one.",
+                                tr!("app.other_league_tip"),
                             ))
                         }
                         Status::OtherPrices => Some((
-                            "older prices",
+                            tr!("app.older_prices"),
                             style::MUTED,
-                            "Solved with other prices than now. Still a good plan, but the costs differ.",
+                            tr!("app.older_prices_tip"),
                         )),
-                        Status::Outdated => Some((
-                            "outdated",
-                            style::LOW,
-                            "The mod data or the solver have changed since. Solve it again to update.",
-                        )),
+                        Status::Outdated => {
+                            Some((tr!("app.outdated"), style::LOW, tr!("app.outdated_tip")))
+                        }
                     };
                     let r = style::entry(ui, open, |ui| {
                         ui.horizontal(|ui| {
@@ -357,7 +361,7 @@ impl App {
                                 }
                             };
                             if mods.len() > 1 {
-                                style::group(ui, &format!("{count} of these:"), rows);
+                                style::group(ui, &tr!("app.of_these", count = count), rows);
                             } else {
                                 rows(ui);
                             }
@@ -366,22 +370,22 @@ impl App {
                             style::tag(ui, text, color);
                         }
                     });
-                    let mut tip = format!(
-                        "Item level {}, base {}\n",
-                        h.problem.ilvl,
-                        style::money(h.problem.base_price, h.divine)
+                    let mut tip = tr!(
+                        "app.entry_tip",
+                        level = h.problem.ilvl,
+                        price = style::money(h.problem.base_price, h.divine)
                     );
                     if let Some(r) = &h.problem.rising {
                         let later = style::money(r.later, h.divine);
                         tip.insert_str(
                             tip.len() - 1,
-                            &format!(" rising to {later} for number {}", r.place()),
+                            &tr!("app.entry_tip_rising", later = later, number = r.place()),
                         );
                     }
                     if !methods.is_empty() {
-                        tip += &format!("With {}\n", methods.join(", "));
+                        tip += &tr!("app.entry_tip_with", methods = methods.join(", "));
                     }
-                    tip += &format!("Prices: {}", h.price_label);
+                    tip += &tr!("common.prices_from", source = h.price_label);
                     if let Some((_, _, why)) = status {
                         tip += &format!("\n{why}");
                     }
@@ -390,7 +394,7 @@ impl App {
                         load = Some(e.path.clone());
                     }
                     r.context_menu(|ui| {
-                        if ui.button("Delete this solution").clicked() {
+                        if ui.button(tr!("app.delete")).clicked() {
                             delete = Some(e.path.clone());
                             ui.close();
                         }
@@ -427,9 +431,7 @@ impl eframe::App for App {
             Ok(d) => d.clone(),
             Err(e) => {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    ui.label(
-                        RichText::new(format!("Can't read the game data. {e}")).color(style::BAD),
-                    )
+                    ui.label(RichText::new(tr!("app.no_data", reason = e)).color(style::BAD))
                 });
                 return;
             }
@@ -440,16 +442,16 @@ impl eframe::App for App {
             ui.add_space(5.0);
             ui.horizontal(|ui| {
                 for (tab, text) in [
-                    (Tab::Target, "Target"),
-                    (Tab::Overview, "Overview"),
-                    (Tab::Craft, "Craft along"),
+                    (Tab::Target, tr!("app.tab_target")),
+                    (Tab::Overview, tr!("app.tab_overview")),
+                    (Tab::Craft, tr!("app.tab_craft")),
                 ] {
                     let enabled = tab == Tab::Target || self.open.is_some();
                     let b =
                         egui::Button::new(RichText::new(text).size(17.0)).selected(self.tab == tab);
                     if ui
                         .add_enabled(enabled, b)
-                        .on_disabled_hover_text("Solve or open an item first")
+                        .on_disabled_hover_text(tr!("app.tab_disabled_tip"))
                         .clicked()
                     {
                         self.tab = tab;
@@ -459,13 +461,20 @@ impl eframe::App for App {
                     ui.spinner();
                     style::muted(
                         ui,
-                        format!("Solving, {:.0} s", j.started.elapsed().as_secs_f64()),
+                        tr!(
+                            "app.solving",
+                            seconds = format!("{:.0}", j.started.elapsed().as_secs_f64())
+                        ),
                     );
                 }
                 if let Some(m) = &self.message {
                     ui.label(RichText::new(m).color(style::LOW));
                 }
             });
+            if !self.bad_texts.is_empty() {
+                let text = tr!("app.bad_texts", file = TEXTS, problems = self.bad_texts);
+                ui.label(RichText::new(text).color(style::LOW));
+            }
             ui.add_space(3.0);
         });
         egui::Panel::left("solved")
@@ -499,10 +508,7 @@ impl eframe::App for App {
             (Tab::Craft, Some(o)) => match &mut o.craft {
                 Ok(c) => c.ui(ui, &data),
                 Err(e) => {
-                    ui.label(
-                        RichText::new(format!("Can't craft along: {e}. Solve the item again."))
-                            .color(style::BAD),
-                    );
+                    ui.label(RichText::new(tr!("app.cant_craft", reason = e)).color(style::BAD));
                 }
             },
             _ => {

@@ -1142,7 +1142,12 @@ fn other_affix_limits() {
     let e = check(Some("Penumbra Ring"), &[fire, cold]).unwrap_err();
     assert_eq!(
         e,
-        "The target needs 2 suffixes, but the item only has room for 1."
+        poe_calc::tr!(
+            "error.no_room",
+            needed = 2,
+            side = poe_calc::tr!("common.suffixes"),
+            room = 1
+        )
     );
     let key = |base| ring(base, &prefixes).key(&d).unwrap();
     assert_eq!(key(None), key(Some("Iron Ring")));

@@ -23,6 +23,7 @@ pub mod repeat;
 pub mod rising;
 pub mod solution;
 pub mod solve;
+pub mod text;
 pub mod trade;
 
 #[cfg(test)]

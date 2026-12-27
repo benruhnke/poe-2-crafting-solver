@@ -5,6 +5,7 @@
 
 use crate::lock::{Foresight, LockRule, Use};
 use crate::model::{Action, Dist, Model, State};
+use crate::tr;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
@@ -265,10 +266,10 @@ impl Mdp {
             let limit = control.max_bytes.load(Ordering::Relaxed);
             let bytes = states.len() * state_bytes + next_state.len() * 8;
             if limit > 0 && bytes > limit {
-                return Err(format!(
-                    "this target needs more than the memory limit of {:.1} GB ({} item states so far)",
-                    limit as f64 / 1e9,
-                    states.len()
+                return Err(tr!(
+                    "error.memory",
+                    limit = format!("{:.1}", limit as f64 / 1e9),
+                    states = states.len()
                 ));
             }
             let batch: Vec<usize> = queue.drain(..queue.len().min(1024 * threads)).collect();

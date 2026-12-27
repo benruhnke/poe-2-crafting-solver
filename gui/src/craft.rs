@@ -13,6 +13,7 @@ use poe_calc::model::{ALDUR_RUNE, MARK_GRADES, Op, POOL_RUNE, SUFFIX_RUNE};
 use poe_calc::problem::{EssenceMod, GameData, Recipe, group_label};
 use poe_calc::repeat::Repeat;
 use poe_calc::solution::Solution;
+use poe_calc::tr;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,9 +24,6 @@ use repeat::Many;
 
 /// Name of the action to discard an item.
 const RESTART: &str = "Restart";
-
-const FINISH: &str =
-    "How often this item gets finished if you follow the advice. Otherwise it is discarded.";
 
 /// One recorded action, with the item before it.
 #[derive(Clone, Serialize, Deserialize)]
@@ -172,7 +170,7 @@ impl CraftScreen {
                 .zip(bench.recipes.iter())
                 .any(|(a, r)| *a != r.action.name)
         {
-            return Err("the mod data or the solver have changed since it was solved".into());
+            return Err(tr!("craft.outdated_error").into());
         }
         let saved = std::fs::read_to_string(&file)
             .ok()
@@ -217,7 +215,7 @@ impl CraftScreen {
         let text = serde_json::to_string(&self.session).expect("a session can be written as text");
         self.error = std::fs::write(&self.file, text)
             .err()
-            .map(|e| format!("Progress is not saved: {e}"));
+            .map(|e| tr!("craft.not_saved", reason = e));
     }
 
     pub fn recipes(&self) -> &[Recipe] {
@@ -421,8 +419,9 @@ impl CraftScreen {
             ui.label(
                 RichText::new(
                     if item.rarity == ItemRarity::Normal
-                        && self.bench.start_rarity() != ItemRarity::Normal {
-                        format!("Next {base}")
+                        && self.bench.start_rarity() != ItemRarity::Normal
+                    {
+                        tr!("craft.next_base", base = base)
                     } else {
                         format!("{:?} {base}", item.rarity)
                     },
@@ -434,14 +433,17 @@ impl CraftScreen {
             if !self.bench.class.is_jewel() {
                 muted(
                     ui,
-                    format!("item level {}", self.bench.solution.header.problem.ilvl),
+                    tr!(
+                        "craft.item_level",
+                        level = self.bench.solution.header.problem.ilvl
+                    ),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.view.pending.is_none()
                     && ui
-                        .button("Set item...")
-                        .on_hover_text("Enter an item you have or bought, or correct this one. It also shows what an item is worth paying for.\n\nMaking many bases at once? Skip the failures and enter the first one worth keeping.")
+                        .button(tr!("craft.set_item"))
+                        .on_hover_text(tr!("craft.set_item_tip"))
                         .clicked()
                 {
                     self.editing = Some(item.clone());
@@ -459,8 +461,8 @@ impl CraftScreen {
                 }
                 if self.view.pending.is_none()
                     && ui
-                        .button("Paste item")
-                        .on_hover_text("Is an item you found a better start than a new base? Copy it in the game with Ctrl+Alt+C, then press this button or Ctrl+V. The item in progress stays until you confirm.")
+                        .button(tr!("craft.paste_item"))
+                        .on_hover_text(tr!("craft.paste_item_tip"))
                         .clicked()
                 {
                     ui.ctx()
@@ -490,7 +492,12 @@ impl CraftScreen {
                 .collect();
             for &i in &here {
                 ui.horizontal(|ui| {
-                    ui.add_sized([52.0, 20.0], egui::Label::new(RichText::new(side_name(side)).small().color(style::MUTED)));
+                    ui.add_sized(
+                        [52.0, 20.0],
+                        egui::Label::new(
+                            RichText::new(side_name(side)).small().color(style::MUTED),
+                        ),
+                    );
                     let mut text = mod_label(&self.bench, &item.mods[i]);
                     if picked.contains(&i) {
                         text = text.strikethrough();
@@ -501,8 +508,20 @@ impl CraftScreen {
                             if ui.button(text).clicked() {
                                 clicked = Some(i);
                             }
-                            if first && self.view.pending.as_ref().is_some_and(|p| self.bench.recipes[p.action].action.name.starts_with("Reforge") && matches!(&p.step, Step::Pick { question, .. } if question.contains("do you mark"))) {
-                                ui.label(RichText::new("mark this one").small().color(style::GOLD));
+                            if first
+                                && self.view.pending.as_ref().is_some_and(|p| {
+                                    self.bench.recipes[p.action]
+                                        .action
+                                        .name
+                                        .starts_with("Reforge")
+                                        && matches!(p.step, Step::Pick { .. })
+                                })
+                            {
+                                ui.label(
+                                    RichText::new(tr!("craft.mark_this_one"))
+                                        .small()
+                                        .color(style::GOLD),
+                                );
                             }
                         }
                         _ => {
@@ -520,7 +539,7 @@ impl CraftScreen {
                         ),
                     );
                     ui.label(
-                        RichText::new("empty")
+                        RichText::new(tr!("craft.empty_slot"))
                             .italics()
                             .color(Color32::from_rgb(105, 100, 95)),
                     );
@@ -528,10 +547,10 @@ impl CraftScreen {
             }
         }
         if item.rune {
-            muted(ui, "Astrid's Creativity is socketed");
+            muted(ui, tr!("craft.second_crafted_rune"));
         }
         if item.foresight {
-            muted(ui, "Foresees the result of the next currency");
+            muted(ui, tr!("craft.foresees"));
         }
         for r in self.bench.recipes.iter() {
             let socketed = match r.action.op {
@@ -542,13 +561,13 @@ impl CraftScreen {
             };
             if item.runes & socketed != 0 {
                 let done = if socketed == ALDUR_RUNE {
-                    " and has transformed the mods above"
+                    tr!("craft.aldur_done")
                 } else {
                     ""
                 };
                 ui.horizontal(|ui| {
                     icons::items(ui, &r.items, icons::SMALL);
-                    muted(ui, format!("{} is socketed{done}", r.action.name));
+                    muted(ui, tr!("craft.socketed", rune = r.action.name, done = done));
                 });
             }
         }
@@ -563,9 +582,9 @@ impl CraftScreen {
 
     fn advice(&mut self, ui: &mut Ui) {
         let Some(action) = self.view.advice.action else {
-            style::title(ui, "Finished!");
-            ui.label("The item has everything you asked for.");
-            if ui.button("Start a new item").clicked() {
+            style::title(ui, tr!("craft.finished"));
+            ui.label(tr!("craft.finished_note"));
+            if ui.button(tr!("craft.start_new_item")).clicked() {
                 let restart = (0..self.bench.recipes.len())
                     .find(|&a| self.bench.is_restart(a))
                     .expect("Restart is always offered");
@@ -576,9 +595,9 @@ impl CraftScreen {
         let bench = self.bench.clone();
         let r = &bench.recipes[action];
         let restart = bench.is_restart(action);
-        muted(ui, "Best next step");
+        muted(ui, tr!("craft.best_next_step"));
         let name = if restart {
-            "Discard it and start over"
+            tr!("common.discard")
         } else {
             &r.action.name
         };
@@ -593,7 +612,7 @@ impl CraftScreen {
         ui.horizontal_wrapped(|ui| {
             if r.items.is_empty() {
                 let price = bench.solution.next_base();
-                ui.label(format!("Costs {}, already counted", self.money(price)));
+                ui.label(tr!("craft.new_base_costs", price = self.money(price)));
                 return;
             }
             let items: Vec<String> = r
@@ -607,27 +626,40 @@ impl CraftScreen {
                     }
                 })
                 .collect();
-            ui.label(format!("Uses {}: ", items.join(" + ")));
+            ui.label(tr!("craft.uses", items = items.join(" + ")));
             icons::price(ui, "", r.price(), self.divine, |t| t);
         });
         if !self.view.marks.is_empty() {
-            ui.label(format!("Mark: {}", self.view.marks.join("; ")));
+            ui.label(tr!("craft.mark", mods = self.view.marks.join("; ")));
         }
         ui.horizontal_wrapped(|ui| {
-            icons::price(ui, "Expected cost to finish: ", self.view.advice.cost, self.divine, |t| t.strong());
+            icons::price(
+                ui,
+                tr!("craft.expected_cost"),
+                self.view.advice.cost,
+                self.divine,
+                |t| t.strong(),
+            );
             let fresh = bench.solution.from_new_base();
             ui.add_space(8.0);
-            icons::price(ui, "Starting over: ", fresh, self.divine, style::quiet);
+            icons::price(
+                ui,
+                tr!("craft.starting_over"),
+                fresh,
+                self.divine,
+                style::quiet,
+            );
             if let Some(chance) = self.view.finish.filter(|_| !restart) {
                 ui.add_space(8.0);
-                ui.label(format!("Chance to finish this item: {}", percent(chance)))
-                    .on_hover_text(FINISH);
+                ui.label(tr!("craft.finish_chance", chance = percent(chance)))
+                    .on_hover_text(tr!("craft.finish_tip"));
             } else if !bench.solution.header.finish {
                 ui.add_space(8.0);
-                muted(ui, "Solve it again to see the chance to finish this item");
+                muted(ui, tr!("craft.finish_chance_missing"));
             }
             if !self.view.advice.exact {
-                ui.label(RichText::new("estimate").color(style::LOW)).on_hover_text("This item is outside the paths the solver looked at, so the advice only looks a step ahead.");
+                ui.label(RichText::new(tr!("craft.estimate")).color(style::LOW))
+                    .on_hover_text(tr!("craft.estimate_tip"));
             }
         });
         ui.add_space(4.0);
@@ -636,9 +668,9 @@ impl CraftScreen {
         if style::main_button(
             ui,
             if restart {
-                "I discarded it"
+                tr!("craft.i_discarded")
             } else {
-                "I did this"
+                tr!("craft.i_did_this")
             },
             true,
         )
@@ -650,18 +682,15 @@ impl CraftScreen {
         }
         let lock = matches!(r.action.op, Op::Lock);
         if lock {
-            ui.label("Then look at every currency and take the best result.");
+            ui.label(tr!("craft.lock_note"));
             if bench.solution.header.problem.methods.catalysts {
-                muted(ui, "Catalysts have to be on the item before the Lock.");
+                muted(ui, tr!("craft.lock_catalysts_note"));
             }
         }
         let finish = self.view.finish;
         if let Some(r) = &self.view.repeat {
             ui.add_space(4.0);
-            ui.label(format!(
-                "Repeat it until one of these happens, {} times on average:",
-                repeat::average(r)
-            ));
+            ui.label(tr!("craft.repeat_until", times = repeat::average(r)));
             self.ends(ui, "until", &r.ends, false);
         } else if !restart && !lock {
             ui.add_space(4.0);
@@ -670,11 +699,16 @@ impl CraftScreen {
                 .striped(true)
                 .spacing([14.0, 5.0])
                 .show(ui, |ui| {
-                    for t in ["Chance", "What can happen", "Cost to finish then"] {
+                    for t in [
+                        tr!("common.chance"),
+                        tr!("craft.what_can_happen"),
+                        tr!("craft.cost_then"),
+                    ] {
                         muted(ui, t);
                     }
                     if finish.is_some() {
-                        muted(ui, "Finish this item").on_hover_text(FINISH);
+                        muted(ui, tr!("craft.finish_column"))
+                            .on_hover_text(tr!("craft.finish_tip"));
                     }
                     muted(ui, "");
                     ui.end_row();
@@ -686,11 +720,11 @@ impl CraftScreen {
                             ui.label(o.finish.map_or(String::new(), percent));
                         }
                         let text = if o.discard > 0.999 {
-                            "discard"
+                            tr!("craft.discard")
                         } else if o.discard > 0.5 {
-                            "mostly discard"
+                            tr!("craft.mostly_discard")
                         } else if o.discard > 0.001 {
-                            "sometimes discard"
+                            tr!("craft.sometimes_discard")
                         } else {
                             ""
                         };
@@ -702,10 +736,10 @@ impl CraftScreen {
                 let rest: f64 = self.view.outcomes[9..].iter().map(|o| o.chance).sum();
                 muted(
                     ui,
-                    format!(
-                        "... and {} rarer results ({} together)",
-                        self.view.outcomes.len() - 9,
-                        percent(rest)
+                    tr!(
+                        "craft.rarer_results",
+                        count = self.view.outcomes.len() - 9,
+                        chance = percent(rest)
                     ),
                 );
             }
@@ -716,10 +750,10 @@ impl CraftScreen {
     fn foresight(&mut self, ui: &mut Ui) {
         style::title_info(
             ui,
-            "What does the Lock show?",
-            "Hold each currency over the item, with its omens active. A side omen only shows something new if it forces the change to the other side.",
+            tr!("craft.lock_question"),
+            tr!("craft.lock_question_tip"),
         );
-        ui.label("Use the first currency in this list whose result you see.");
+        ui.label(tr!("craft.lock_rule"));
         let mut chosen = None;
         // What the pictures and the numbers leave.
         let text = (ui.available_width() - 370.0).max(240.0);
@@ -734,7 +768,13 @@ impl CraftScreen {
                     .striped(true)
                     .spacing([14.0, 4.0])
                     .show(ui, |ui| {
-                        for t in ["", "Currency", "Cost to finish", "Chance", "Shows"] {
+                        for t in [
+                            "",
+                            tr!("craft.lock_currency"),
+                            tr!("common.cost_to_finish"),
+                            tr!("common.chance"),
+                            tr!("craft.lock_shows"),
+                        ] {
                             muted(ui, t);
                         }
                         ui.end_row();
@@ -746,16 +786,16 @@ impl CraftScreen {
                                 chosen = Some(f.action);
                             }
                             let text = if f.mixed {
-                                format!("{} (only some)", f.text)
+                                tr!("craft.lock_only_some", result = f.text)
                             } else {
                                 f.text.clone()
                             };
                             icons::price(ui, "", f.cost, self.divine, |t| t);
                             muted(ui, percent(f.chance));
                             let hint = if f.mixed {
-                                "Some results like this leave a worse item than now"
+                                tr!("craft.lock_worse_tip")
                             } else {
-                                "Click the currency to use it"
+                                tr!("craft.lock_use_tip")
                             };
                             ui.scope(|ui| {
                                 ui.set_width(width);
@@ -768,8 +808,12 @@ impl CraftScreen {
         ui.add_space(4.0);
         if let Some(clear) = self.bench.clear_action() {
             ui.horizontal(|ui| {
-                ui.label("None of them?");
-                if ui.button("I used a Divine Orb").on_hover_text("A harmless change such as a Divine Orb takes the foresight away, so that the next Lock shows new results.").clicked() {
+                ui.label(tr!("craft.lock_none_of_them"));
+                if ui
+                    .button(tr!("craft.lock_divine"))
+                    .on_hover_text(tr!("craft.lock_divine_tip"))
+                    .clicked()
+                {
                     chosen = Some(clear);
                 }
             });
@@ -780,13 +824,13 @@ impl CraftScreen {
     }
 
     fn others(&mut self, ui: &mut Ui) {
-        let open = egui::CollapsingHeader::new("I did something else").show(ui, |ui| {
+        let open = egui::CollapsingHeader::new(tr!("craft.something_else")).show(ui, |ui| {
             if self.view.alternatives.is_none() {
                 self.view.alternatives = Some(self.bench.alternatives(&self.session.item));
             }
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("Search, e.g. chaos")
+                    .hint_text(tr!("craft.search_action"))
                     .desired_width(240.0),
             );
             let words = self.search.to_lowercase();
@@ -822,7 +866,7 @@ impl CraftScreen {
                                 icons::price(ui, "", cost, self.divine, |t| t);
                                 let more = cost - best;
                                 if more < 0.01 * best.max(1.0) {
-                                    muted(ui, "as good");
+                                    muted(ui, tr!("craft.as_good"));
                                 } else {
                                     icons::price(ui, "+", more, self.divine, style::quiet);
                                 }
@@ -832,9 +876,7 @@ impl CraftScreen {
                 });
             chosen
         });
-        open.header_response.on_hover_text(
-            "Every action that can be used now, with the expected cost to finish after it",
-        );
+        open.header_response.on_hover_text(tr!("craft.actions_tip"));
         if let Some(Some(a)) = open.body_returned {
             self.start(a);
         }
@@ -848,7 +890,10 @@ impl CraftScreen {
         ui.horizontal(|ui| {
             muted(
                 ui,
-                format!("After {}", self.bench.recipes[action].action.name),
+                tr!(
+                    "craft.after",
+                    action = self.bench.recipes[action].action.name
+                ),
             );
         });
         let mut chosen: Option<ItemMod> = None;
@@ -859,9 +904,9 @@ impl CraftScreen {
                 muted(
                     ui,
                     if from.is_empty() {
-                        "No mod fits. Cancel and check the item."
+                        tr!("craft.no_mod_fits")
                     } else {
-                        "Click the mod on the item above."
+                        tr!("craft.click_mod")
                     },
                 );
             }
@@ -871,10 +916,14 @@ impl CraftScreen {
                 style::title(ui, question);
                 let (b, divine) = (&self.bench, self.divine);
                 if let Some(r) = reveal {
-                    ui.label("Take the highest one in this list that the Well of Souls offers.");
-                    for (limit, side) in r.reroll_above.iter().zip(["prefixes", "suffixes"]) {
+                    ui.label(tr!("craft.reveal_rule"));
+                    for (limit, side) in r
+                        .reroll_above
+                        .iter()
+                        .zip([tr!("common.prefixes"), tr!("common.suffixes")])
+                    {
                         if let Some(x) = limit {
-                            ui.label(format!("Abyssal Echoes, {side}: reroll if the best option costs more than {} to finish.", self.money(*x)));
+                            ui.label(tr!("craft.echoes_rule", side = side, cost = self.money(*x)));
                         }
                     }
                 }
@@ -901,10 +950,14 @@ impl CraftScreen {
                             };
                             if ui
                                 .button(
-                                    RichText::new(format!("Any other {}{odds}", side_name(side)))
-                                        .strong(),
+                                    RichText::new(tr!(
+                                        "craft.any_other",
+                                        side = side_name(side),
+                                        odds = odds
+                                    ))
+                                    .strong(),
                                 )
-                                .on_hover_text(OTHER)
+                                .on_hover_text(tr!("craft.blocking_tip"))
                                 .clicked()
                             {
                                 *chosen = Some(ItemMod {
@@ -919,10 +972,10 @@ impl CraftScreen {
                 others(ui, &mut chosen);
                 if !rest.is_empty() {
                     let exact =
-                        egui::CollapsingHeader::new("Enter the exact other mod").show(ui, |ui| {
+                        egui::CollapsingHeader::new(tr!("craft.exact_other_mod")).show(ui, |ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.search)
-                                    .hint_text("Search, e.g. fire")
+                                    .hint_text(tr!("craft.search_other_mod"))
                                     .desired_width(240.0),
                             );
                             let words = self.search.to_lowercase();
@@ -933,15 +986,17 @@ impl CraftScreen {
                             });
                             mod_rows(ui, b, divine, "unwanted", found, &mut chosen);
                         });
-                    exact.header_response.on_hover_text(
-                        "Only needed if you want the item to look right, or for exact odds later",
-                    );
+                    exact
+                        .header_response
+                        .on_hover_text(tr!("craft.exact_other_mod_tip"));
                 }
             }
             Step::Done(_) => {}
         }
         ui.add_space(4.0);
-        if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if ui.button(tr!("common.cancel")).clicked()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
             cancel = true;
         }
         if cancel {
@@ -961,7 +1016,7 @@ impl CraftScreen {
 
     fn history(&mut self, ui: &mut Ui) {
         let h = &self.session.history;
-        style::title(ui, "This craft");
+        style::title(ui, tr!("craft.this_craft"));
         // Actions assume a base at hand, so add the first one.
         let first = if h.is_empty() {
             0.0
@@ -969,23 +1024,23 @@ impl CraftScreen {
             self.bench.solution.header.problem.base_price
         };
         let spent: f64 = h.iter().map(|r| r.cost).fold(first, |a, b| a + b);
-        icons::price(ui, "Spent: ", spent, self.divine, |t| t);
+        icons::price(ui, tr!("craft.spent"), spent, self.divine, |t| t);
         let average = self.bench.solution.header.overview.expected;
-        icons::price(ui, "Average for this target: ", average, self.divine, |t| t);
+        icons::price(ui, tr!("craft.average"), average, self.divine, |t| t);
         muted(
             ui,
-            format!(
-                "{} actions, {} items discarded",
-                number_int(h.iter().map(|r| r.uses.unwrap_or(1) as usize).sum()),
-                number_int(h.iter().filter(|r| r.fresh_base).count())
+            tr!(
+                "craft.counts",
+                actions = number_int(h.iter().map(|r| r.uses.unwrap_or(1) as usize).sum()),
+                discarded = number_int(h.iter().filter(|r| r.fresh_base).count())
             ),
         );
         let solution = &self.bench.solution;
         if let Some(r) = &solution.header.problem.rising {
-            let next = format!(
-                "Base {} of {}, the next one costs about ",
-                number_int(self.session.bases()),
-                number_int(r.market as usize)
+            let next = tr!(
+                "craft.next_base_price",
+                number = number_int(self.session.bases()),
+                market = number_int(r.market as usize)
             );
             icons::price(ui, &next, solution.next_base(), self.divine, style::quiet);
         }
@@ -993,11 +1048,11 @@ impl CraftScreen {
         let mut reset = false;
         ui.horizontal(|ui| {
             undo = ui
-                .add_enabled(!h.is_empty(), egui::Button::new("Undo"))
+                .add_enabled(!h.is_empty(), egui::Button::new(tr!("craft.undo")))
                 .clicked();
-            ui.menu_button("Start over...", |ui| {
-                ui.label("Forget this craft and its costs?");
-                if ui.button("Yes, start over").clicked() {
+            ui.menu_button(tr!("craft.start_over"), |ui| {
+                ui.label(tr!("craft.start_over_question"));
+                if ui.button(tr!("craft.start_over_yes")).clicked() {
                     reset = true;
                     ui.close();
                 }
@@ -1011,7 +1066,7 @@ impl CraftScreen {
                     ui.horizontal_wrapped(|ui| {
                         muted(ui, format!("{}.", i + 1));
                         ui.label(if r.action == RESTART {
-                            "Start over"
+                            tr!("craft.started_over")
                         } else {
                             &r.action
                         });
@@ -1051,9 +1106,9 @@ impl CraftScreen {
             return;
         };
         let (title, confirm) = if self.starting {
-            ("Start with this item", "Start the craft")
+            (tr!("craft.start_with_item"), tr!("craft.start_craft"))
         } else {
-            ("Set item", "Use this item")
+            (tr!("craft.set_item_title"), tr!("craft.use_item"))
         };
         style::title(ui, title);
         for note in &self.notes {
@@ -1084,10 +1139,10 @@ impl CraftScreen {
                     });
                     let regular = matches!(m.kind, Kind::Regular { .. } | Kind::Other(_));
                     if regular {
-                        ui.checkbox(&mut m.fractured, "fractured");
-                        ui.checkbox(&mut m.desecrated, "desecrated");
-                        ui.checkbox(&mut m.crafted, "crafted")
-                            .on_hover_text("It came from an essence or a liquid emotion");
+                        ui.checkbox(&mut m.fractured, tr!("common.fractured"));
+                        ui.checkbox(&mut m.desecrated, tr!("common.desecrated"));
+                        ui.checkbox(&mut m.crafted, tr!("common.crafted"))
+                            .on_hover_text(tr!("craft.crafted_tip"));
                     }
                     ui.end_row();
                 }
@@ -1097,15 +1152,15 @@ impl CraftScreen {
         }
         let problem = self.item_problem(&item);
         ui.horizontal(|ui| {
-            ui.label("Bought for");
+            ui.label(tr!("craft.bought_for"));
             ui.add(
                 egui::DragValue::new(&mut self.paid)
                     .range(0.0..=1_000_000.0)
                     .speed(0.5)
                     .max_decimals(1)
-                    .suffix(" Ex"),
+                    .suffix(tr!("common.ex_suffix")),
             )
-            .on_hover_text("Counts as spent. Leave it at 0 if you didn't buy the item.");
+            .on_hover_text(tr!("craft.bought_for_tip"));
         });
         if problem.is_none() && item.rarity != ItemRarity::Normal {
             self.compare(ui, &item);
@@ -1123,13 +1178,13 @@ impl CraftScreen {
                     let bases = self.session.bases().saturating_sub(1);
                     let base = self.bench.solution.after_bases(bases).next_base();
                     (
-                        format!("Bought an item for {}", self.money(self.paid)),
+                        tr!("craft.bought_item", price = self.money(self.paid)),
                         self.paid - if kept_base { base } else { 0.0 },
                     )
                 } else if self.starting {
-                    ("Started with another item".into(), 0.0)
+                    (tr!("craft.started_with_item").into(), 0.0)
                 } else {
-                    ("Item set by hand".into(), 0.0)
+                    (tr!("craft.item_set").into(), 0.0)
                 };
                 // Then the last item is given up.
                 let fresh_base = self.starting && !before.mods.is_empty();
@@ -1144,7 +1199,7 @@ impl CraftScreen {
                 self.changed();
                 return;
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(tr!("common.cancel")).clicked() {
                 return;
             }
             if let Some(p) = &problem {
@@ -1156,19 +1211,19 @@ impl CraftScreen {
             return;
         };
         ui.separator();
-        ui.label("Add a mod:");
+        ui.label(tr!("craft.add_mod"));
         let b = &self.bench;
         for side in [Side::Prefix, Side::Suffix] {
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .button(format!("An unwanted {}", side_name(side)))
-                    .on_hover_text(OTHER)
+                    .button(tr!("craft.add_unwanted", side = side_name(side)))
+                    .on_hover_text(tr!("craft.blocking_tip"))
                     .clicked()
                 {
                     item.mods.push(ItemMod::new(Kind::Other(side.into())));
                 }
                 if ui
-                    .button(format!("Abyssal Mark ({})", side_name(side)))
+                    .button(tr!("craft.add_mark", side = side_name(side)))
                     .clicked()
                 {
                     item.mods.push(ItemMod {
@@ -1182,8 +1237,12 @@ impl CraftScreen {
                     let grade = MARK_GRADES.iter().position(|&x| x == min_level);
                     let Some(grade) = grade else { continue };
                     if ui
-                        .button(format!("Forgemark ({}, {name})", side_name(side)))
-                        .on_hover_text("Put on a mod, but not reforged yet")
+                        .button(tr!(
+                            "craft.add_forgemark",
+                            side = side_name(side),
+                            item = name
+                        ))
+                        .on_hover_text(tr!("craft.add_forgemark_tip"))
                         .clicked()
                     {
                         let kind = Kind::Forgemark(side.into(), grade);
@@ -1194,7 +1253,7 @@ impl CraftScreen {
         }
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
-                .hint_text("Search all mods, e.g. attack speed")
+                .hint_text(tr!("craft.search_mods"))
                 .desired_width(280.0),
         );
         let words = self.search.to_lowercase();
@@ -1254,7 +1313,14 @@ impl CraftScreen {
             })
             .collect();
         let mut chosen = None;
-        mod_rows(ui, b, self.divine, "all mods", options.iter(), &mut chosen);
+        mod_rows(
+            ui,
+            b,
+            self.divine,
+            tr!("craft.all_mods"),
+            options.iter(),
+            &mut chosen,
+        );
         item.mods.extend(chosen);
         // The rarity the mods need at least.
         let fits = |r| {
@@ -1280,52 +1346,55 @@ impl CraftScreen {
         let Some((_, worth)) = self.worth else {
             return;
         };
-        let about = if worth.exact { "" } else { "about " };
+        let about = if worth.exact { "" } else { tr!("craft.about") };
         let new = self.bench.solution.from_new_base();
         egui::Grid::new("compare")
             .num_columns(2)
             .spacing([14.0, 4.0])
             .show(ui, |ui| {
-                ui.label("Cost to finish it");
+                ui.label(tr!("craft.worth_cost"));
                 let mut text = format!("{about}{}", self.money(worth.cost));
                 if self.paid > 0.0 {
                     let total = self.money(self.paid + worth.cost);
-                    text += &format!(", {total} with its price");
+                    text += &tr!("craft.worth_with_price", total = total);
                 }
                 ui.label(RichText::new(text).strong());
                 ui.end_row();
-                ui.label("From a new base");
+                ui.label(tr!("craft.worth_new_base"));
                 ui.label(self.money(new));
                 ui.end_row();
             });
         let (text, color) = if worth.price < 0.1 {
-            ("Not worth it: a new base is as cheap".into(), style::LOW)
+            (tr!("craft.worth_nothing").into(), style::LOW)
         } else if self.paid > worth.price {
             let limit = self.money(worth.price);
             (
-                format!("Too expensive: only worth buying below {about}{limit}"),
+                tr!("craft.worth_too_expensive", about = about, limit = limit),
                 style::LOW,
             )
         } else {
             let limit = self.money(worth.price);
-            (format!("Worth buying below {about}{limit}"), style::GOLD)
+            (
+                tr!("craft.worth_below", about = about, limit = limit),
+                style::GOLD,
+            )
         };
-        ui.label(RichText::new(text).color(color)).on_hover_text(
-            "At this price, going on from this item costs as much on average as starting from a new base.",
-        );
+        ui.label(RichText::new(text).color(color))
+            .on_hover_text(tr!("craft.worth_tip"));
     }
 
     fn item_problem(&self, it: &Item) -> Option<String> {
         for side in [Side::Prefix, Side::Suffix] {
             let cap = self.bench.capacity(it.rarity, side, it.runes, &it.mods);
             if self.bench.count(it, side) > cap {
-                return Some(format!(
-                    "This {:?} item has room for {cap} {}.",
-                    it.rarity,
-                    if side == Side::Prefix {
-                        "prefixes"
+                return Some(tr!(
+                    "craft.error_room",
+                    rarity = format!("{:?}", it.rarity),
+                    room = cap,
+                    side = if side == Side::Prefix {
+                        tr!("common.prefixes")
                     } else {
-                        "suffixes"
+                        tr!("common.suffixes")
                     }
                 ));
             }
@@ -1338,13 +1407,10 @@ impl CraftScreen {
                     .is_some_and(|(x, y)| x.shares_family(&y.families))
             };
             if it.mods[..i].iter().any(clash) {
-                return Some(format!(
-                    "Two mods of one family: {}",
-                    self.bench.mod_text(a.kind)
-                ));
+                return Some(tr!("craft.error_family", mod = self.bench.mod_text(a.kind)));
             }
             if a.fractured && a.desecrated {
-                return Some("A desecrated mod can't be fractured.".into());
+                return Some(tr!("craft.error_desecrated_fractured").into());
             }
         }
         if it
@@ -1354,15 +1420,15 @@ impl CraftScreen {
             .count()
             > 1
         {
-            return Some("Only one mod can be desecrated (the Abyssal Mark counts).".into());
+            return Some(tr!("craft.error_two_desecrated").into());
         }
         if it.mods.iter().any(|m| m.fractured)
             && (it.mods.iter()).any(|m| matches!(m.kind, Kind::Forgemark(..)))
         {
-            return Some("An item with a fractured mod can't have Forgemarks.".into());
+            return Some(tr!("craft.error_fractured_forgemark").into());
         }
         if !it.rune && it.mods.iter().filter(|m| m.crafted).count() > 1 {
-            return Some("Only one mod can be crafted.".into());
+            return Some(tr!("craft.error_two_crafted").into());
         }
         None
     }
@@ -1375,8 +1441,6 @@ pub fn number_int(n: usize) -> String {
         number(n as f64)
     }
 }
-
-const OTHER: &str = "A wanted mod at a too low tier doesn't belong here: it blocks the wanted tier, so choose it from the list.";
 
 type AddOption = (ItemMod, Option<f64>, Option<f64>);
 
@@ -1436,7 +1500,7 @@ fn mod_rows<'a>(
                                                 b,
                                                 o.0.kind,
                                                 if tier.is_empty() {
-                                                    "This one".into()
+                                                    tr!("craft.this_one").into()
                                                 } else {
                                                     tier
                                                 },
@@ -1459,7 +1523,7 @@ fn mod_rows<'a>(
                                 .wrap(),
                         );
                     });
-                    if ui.button("This one").clicked() {
+                    if ui.button(tr!("craft.this_one")).clicked() {
                         *chosen = Some(first.0);
                     }
                 }
@@ -1471,7 +1535,7 @@ fn mod_rows<'a>(
                 });
                 let cost = row.iter().filter_map(|o| o.2).fold(f64::INFINITY, f64::min);
                 if cost.is_finite() {
-                    icons::price(ui, "to finish: ", cost, divine, |t| t);
+                    icons::price(ui, tr!("craft.to_finish"), cost, divine, |t| t);
                 } else {
                     ui.label("");
                 }
@@ -1499,9 +1563,9 @@ fn mod_label(b: &Bench, m: &ItemMod) -> RichText {
         format!("{tier}  {}", b.mod_text(m.kind))
     };
     for (on, note) in [
-        (m.fractured, "fractured"),
-        (m.desecrated, "desecrated"),
-        (m.crafted, "crafted"),
+        (m.fractured, tr!("common.fractured")),
+        (m.desecrated, tr!("common.desecrated")),
+        (m.crafted, tr!("common.crafted")),
     ] {
         if on {
             text += &format!(" ({note})");

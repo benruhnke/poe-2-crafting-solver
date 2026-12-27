@@ -6,6 +6,7 @@
 
 use crate::data::Prices;
 use crate::problem::is_alloy;
+use crate::tr;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -134,10 +135,11 @@ impl PriceSet {
         }
         // Then something is wrong with the data, for example because the names have changed.
         if 2 * self.old.len() > total {
-            return Err(format!(
-                "poe.ninja has no price for {} of {total} items in {}",
-                self.old.len(),
-                self.league
+            return Err(tr!(
+                "prices.few_prices",
+                missing = self.old.len(),
+                total = total,
+                league = self.league
             ));
         }
         Ok(())
@@ -148,7 +150,7 @@ impl PriceSet {
 pub fn leagues() -> Result<Vec<String>, String> {
     let all: Vec<League> = get(&agent(), &format!("{API}/leagues"), &[])?;
     if all.is_empty() {
-        return Err("poe.ninja lists no league".into());
+        return Err(tr!("prices.no_league").into());
     }
     Ok(all.into_iter().map(|l| l.id).collect())
 }

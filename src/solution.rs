@@ -11,6 +11,7 @@ use crate::prices::PriceSet;
 use crate::problem::{CLEAR_FORESIGHT, GameData, LOCK, Problem, Solved, base_item, start_rarity};
 use crate::rising::{Chain, Need, StartLine};
 use crate::solve::Policy;
+use crate::tr;
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -381,7 +382,7 @@ impl Solution {
     }
 
     pub fn load(path: &Path) -> Result<Solution, String> {
-        let broken = || format!("{} is not a readable solution file", path.display());
+        let broken = || tr!("error.solution_file", file = path.display());
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (header, at) = parse_header(&bytes).ok_or_else(broken)?;
         let width = u64::from_le_bytes(
@@ -686,7 +687,7 @@ fn overview(solved: &Solved) -> Overview {
     let start = start_rarity(recipes.iter().map(|r| r.action.name.as_str()));
     let describe = |m: &Model, s: &State| {
         if start != Rarity::Normal && s.rarity == Rarity::Normal {
-            "No item yet".to_string()
+            tr!("state.no_item").to_string()
         } else {
             describe(m, s)
         }
@@ -836,19 +837,27 @@ pub fn describe(m: &Model, s: &State) -> String {
     let mut parts: Vec<String> = Vec::new();
     for (i, t) in m.targets.iter().enumerate().filter(|(i, _)| s.tgt[*i] != 0) {
         let lock = if m.target_locked(s, i) {
-            " (fractured)"
+            tr!("state.fractured")
         } else {
             ""
         };
         parts.push(if s.tgt[i] == GOOD {
             format!("{}{lock}", t.label)
         } else {
-            format!("low-tier {}{lock}", t.label)
+            tr!("state.low_tier", mod = t.label, lock = lock)
         });
     }
     for (side, one, many) in [
-        (crate::data::Side::Prefix, "prefix", "prefixes"),
-        (crate::data::Side::Suffix, "suffix", "suffixes"),
+        (
+            crate::data::Side::Prefix,
+            tr!("common.prefix"),
+            tr!("common.prefixes"),
+        ),
+        (
+            crate::data::Side::Suffix,
+            tr!("common.suffix"),
+            tr!("common.suffixes"),
+        ),
     ] {
         let wanted = (0..m.targets.len())
             .filter(|&i| s.tgt[i] != 0 && m.target_side(i) == side)
@@ -857,7 +866,7 @@ pub fn describe(m: &Model, s: &State) -> String {
         let quality = (0..m.classes.len())
             .find(|&c| m.classes[c].side == side && s.junk[c] > 0 && raises(c) > 0);
         if let Some(c) = quality {
-            parts.push(format!("+{}% maximum quality (fractured)", raises(c)));
+            parts.push(tr!("state.quality", percent = raises(c)));
         }
         let locked: usize = (0..m.classes.len())
             .filter(|&c| m.classes[c].side == side && raises(c) == 0)
@@ -868,34 +877,34 @@ pub fn describe(m: &Model, s: &State) -> String {
         let taken = wanted + locked + mark + forgemarks + usize::from(quality.is_some());
         let other = m.count(s, side) - taken;
         for (n, kind) in [
-            (other, "other"),
-            (locked, "useless fractured"),
-            (forgemarks, "forgemarked"),
+            (other, tr!("state.other")),
+            (locked, tr!("state.useless_fractured")),
+            (forgemarks, tr!("state.forgemarked")),
         ] {
             if n > 0 {
                 parts.push(format!("{n} {kind} {}", if n == 1 { one } else { many }));
             }
         }
         if mark > 0 {
-            parts.push(format!("Abyssal Mark ({one})"));
+            parts.push(tr!("state.mark", side = one));
         }
     }
     if m.abyss(s).is_desecrated() {
-        parts.push("1 mod is desecrated".into());
+        parts.push(tr!("state.desecrated").into());
     }
     if s.crafted == crate::model::TWO_CRAFTED {
-        parts.push("rune".into());
+        parts.push(tr!("state.rune").into());
     }
     for (rune, text) in [
-        (crate::model::POOL_RUNE, "rune for special mods"),
-        (crate::model::SUFFIX_RUNE, "rune for one more suffix"),
+        (crate::model::POOL_RUNE, tr!("state.rune_special")),
+        (crate::model::SUFFIX_RUNE, tr!("state.rune_suffix")),
     ] {
         if s.runes & rune != 0 {
             parts.push(text.into());
         }
     }
     let mods = if parts.is_empty() {
-        "no mods".into()
+        tr!("state.no_mods").into()
     } else {
         parts.join(", ")
     };
@@ -909,16 +918,21 @@ fn describe_discard(m: &Model, s: &State) -> String {
         .map(|i| m.targets[i].label.as_str())
         .collect();
     let good = if good.is_empty() {
-        "nothing useful".to_string()
+        tr!("state.nothing_useful").to_string()
     } else {
         good.join(", ")
     };
     let dead = if m.is_dead(s) {
-        " (spoiled by a fractured mod)"
+        tr!("state.spoiled")
     } else if m.fractured(s) != Fractured::None || !s.locked.is_empty() {
-        " (with a fractured mod)"
+        tr!("state.with_fractured")
     } else {
         ""
     };
-    format!("{:?} with {good}{dead}", s.rarity)
+    tr!(
+        "state.with",
+        rarity = format!("{:?}", s.rarity),
+        good = good,
+        dead = dead
+    )
 }

@@ -1,11 +1,12 @@
 //! Craft along: enter many uses of one currency in a single step. See `poe_calc::repeat`.
 
-use super::{AddOption, CraftScreen, FINISH, mod_rows, number_int};
+use super::{AddOption, CraftScreen, mod_rows, number_int};
 use crate::icons;
 use crate::style::{self, muted, percent};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::{Answers, ItemMod};
 use poe_calc::repeat::{End, Repeat};
+use poe_calc::tr;
 
 /// The question how many were used, and what came out.
 pub struct Many {
@@ -54,27 +55,34 @@ impl CraftScreen {
         let name = self.bench.recipes[action].action.name.clone();
         let mut choice = None;
         if let Some(end) = &many.chosen {
-            style::title(ui, "Which one is it?");
+            style::title(ui, tr!("repeat.which_one"));
             let options = end.new.iter().find(|n| n.1.len() > 1);
             let options: Vec<AddOption> = (options.iter())
                 .flat_map(|n| n.1.iter().map(|m| (*m, None, None)))
                 .collect();
             let mut chosen = None;
             let (b, divine) = (&self.bench, self.divine);
-            mod_rows(ui, b, divine, "new mod", options.iter(), &mut chosen);
+            mod_rows(
+                ui,
+                b,
+                divine,
+                tr!("repeat.new_mod"),
+                options.iter(),
+                &mut chosen,
+            );
             choice = chosen.map(Choice::Mod);
         } else {
             ui.horizontal(|ui| {
-                style::title(ui, "How many did you use?");
+                style::title(ui, tr!("repeat.how_many"));
                 icons::items(ui, &self.bench.recipes[action].items, icons::SMALL);
                 ui.add(egui::DragValue::new(&mut many.uses).range(1..=100_000));
                 muted(ui, name.as_str());
             });
-            style::title(ui, "What does the item look like now?");
+            style::title(ui, tr!("repeat.what_now"));
             if let Some(end) = self.ends(ui, "ends", &many.repeat.ends, true) {
                 choice = Some(Choice::Result(end));
             }
-            let going = egui::CollapsingHeader::new("I stopped before any of these")
+            let going = egui::CollapsingHeader::new(tr!("repeat.stopped_before"))
                 .show(ui, |ui| self.ends(ui, "going", &many.repeat.going, true));
             if let Some(end) = going.body_returned.flatten() {
                 choice = Some(Choice::Result(end));
@@ -83,20 +91,22 @@ impl CraftScreen {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui
-                .button("Something else...")
-                .on_hover_text("Enter the item in the editor. The uses are counted.")
+                .button(tr!("repeat.something_else"))
+                .on_hover_text(tr!("repeat.something_else_tip"))
                 .clicked()
             {
                 choice = Some(Choice::Other);
             }
             if ui
-                .button("I used only one")
-                .on_hover_text("Enter exactly which mod was removed and which one appeared")
+                .button(tr!("repeat.only_one"))
+                .on_hover_text(tr!("repeat.only_one_tip"))
                 .clicked()
             {
                 choice = Some(Choice::Single);
             }
-            if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if ui.button(tr!("common.cancel")).clicked()
+                || ui.input(|i| i.key_pressed(egui::Key::Escape))
+            {
                 choice = Some(Choice::Cancel);
             }
         });
@@ -150,21 +160,21 @@ impl CraftScreen {
             .striped(true)
             .spacing([14.0, 5.0])
             .show(ui, |ui| {
-                muted(ui, "Chance");
-                muted(ui, "Result");
-                muted(ui, "Mods").on_hover_text("Prefixes + suffixes");
+                muted(ui, tr!("common.chance"));
+                muted(ui, tr!("repeat.result"));
+                muted(ui, tr!("repeat.mods")).on_hover_text(tr!("repeat.mods_tip"));
                 if wide {
-                    muted(ui, "Then");
+                    muted(ui, tr!("repeat.then"));
                 }
-                muted(ui, "Cost to finish");
+                muted(ui, tr!("common.cost_to_finish"));
                 if wide {
-                    muted(ui, "Finish this item").on_hover_text(FINISH);
+                    muted(ui, tr!("craft.finish_column")).on_hover_text(tr!("craft.finish_tip"));
                 }
                 ui.end_row();
                 for e in ends.iter().take(SHOWN) {
                     ui.label(percent(e.chance));
                     let text = if e.mixed {
-                        format!("To discard, e.g. {}", e.text)
+                        tr!("repeat.to_discard", change = e.text)
                     } else {
                         e.text.clone()
                     };
@@ -194,10 +204,10 @@ impl CraftScreen {
             });
         if let Some(rest) = ends.get(SHOWN..).filter(|r| !r.is_empty()) {
             let chance: f64 = rest.iter().map(|e| e.chance).sum();
-            let text = format!(
-                "... and {} rarer results ({} together)",
-                rest.len(),
-                percent(chance)
+            let text = tr!(
+                "craft.rarer_results",
+                count = rest.len(),
+                chance = percent(chance)
             );
             ui.label(RichText::new(text).color(style::MUTED));
         }
@@ -208,7 +218,7 @@ impl CraftScreen {
     fn then(&self, ui: &mut Ui, action: Option<usize>) {
         match action {
             Some(a) if self.bench.is_restart(a) => {
-                muted(ui, "discard");
+                muted(ui, tr!("craft.discard"));
             }
             Some(a) => {
                 let r = &self.bench.recipes[a];

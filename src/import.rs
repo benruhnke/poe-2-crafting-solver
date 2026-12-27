@@ -13,6 +13,7 @@
 use crate::craft::{Item, ItemMod, ItemRarity, Kind};
 use crate::data::{Side, Source};
 use crate::problem::{GameData, ItemClass, Problem};
+use crate::tr;
 
 /// An item read from a text.
 #[derive(Clone, Debug)]
@@ -38,10 +39,7 @@ impl Imported {
         if let Some(b) = base {
             let quality = b.max_quality != plan.max_quality(class)? && !class.catalysts.is_empty();
             if quality || b.max_affixes() != plan.max_affixes(class)? {
-                out.push(format!(
-                    "The plan is for another kind of base. Solve it for {} to get the right costs.",
-                    b.name
-                ));
+                out.push(tr!("import.other_base", base = b.name));
             }
         }
         let level = self.item_level.filter(|_| !class.is_jewel());
@@ -54,11 +52,9 @@ impl Imported {
                 .iter()
                 .filter(|g| g.source == Source::Normal);
             if level < needed {
-                out.push(format!(
-                    "Its item level is {level}, but the wanted mods need {needed}."
-                ));
+                out.push(tr!("import.level_too_low", level = level, needed = needed));
             } else if groups.flat_map(|g| &g.tiers).any(|t| between(t.level)) {
-                out.push(format!("Its item level is {level}, and the plan is for {}. So the real costs differ a bit.", plan.ilvl));
+                out.push(tr!("import.level_differs", level = level, plan = plan.ilvl));
             }
         }
         Ok(out)
@@ -74,7 +70,7 @@ pub fn is_item(text: &str) -> bool {
 /// it is instead.
 pub fn read_item(text: &str, class: &ItemClass, data: &GameData) -> Result<Imported, String> {
     if !is_item(text) {
-        return Err("This is not an item. Hover over one in the game and press Ctrl+Alt+C.".into());
+        return Err(tr!("import.not_an_item").into());
     }
     let lines: Vec<&str> = text.lines().map(str::trim).collect();
     let sections: Vec<&[&str]> = lines.split(|l| l.starts_with("-----")).collect();
@@ -89,30 +85,25 @@ pub fn read_item(text: &str, class: &ItemClass, data: &GameData) -> Result<Impor
         Some("Magic") => ItemRarity::Magic,
         Some("Rare") => ItemRarity::Rare,
         other => {
-            let other = other.unwrap_or("unknown");
-            return Err(format!(
-                "Only Normal, Magic and Rare items work, not {other}."
-            ));
+            let other = other.unwrap_or(tr!("import.unknown_rarity"));
+            return Err(tr!("import.rarity", other = other));
         }
     };
     for (line, why) in [
-        ("Corrupted", "It is corrupted, so it can't be crafted on."),
-        (
-            "Twice Corrupted",
-            "It is corrupted, so it can't be crafted on.",
-        ),
-        ("Mirrored", "It is mirrored, so it can't be crafted on."),
-        ("Sanctified", "It is sanctified, so it can't be crafted on."),
-        ("Unmodifiable", "It can't be modified."),
-        ("Desecrated Prefix", REVEAL),
-        ("Desecrated Suffix", REVEAL),
+        ("Corrupted", tr!("import.corrupted")),
+        ("Twice Corrupted", tr!("import.corrupted")),
+        ("Mirrored", tr!("import.mirrored")),
+        ("Sanctified", tr!("import.sanctified")),
+        ("Unmodifiable", tr!("import.unmodifiable")),
+        ("Desecrated Prefix", tr!("import.reveal_first")),
+        ("Desecrated Suffix", tr!("import.reveal_first")),
     ] {
         if lines.contains(&line) {
             return Err(why.into());
         }
     }
     if lines.iter().any(|l| l.starts_with("Unidentified")) {
-        return Err("Identify the item first.".into());
+        return Err(tr!("import.unidentified").into());
     }
 
     let mut notes = Vec::new();
@@ -123,11 +114,13 @@ pub fn read_item(text: &str, class: &ItemClass, data: &GameData) -> Result<Impor
         match other {
             Some(c) => {
                 let (c, class) = (&c.name, &class.name);
-                return Err(format!(
-                    "It is of the type {c}, but this plan is for {class}."
-                ));
+                return Err(tr!("import.other_type", other = c, class = class));
             }
-            None => notes.push(format!("Unknown base: {title}. Is it a {}?", class.name)),
+            None => notes.push(tr!(
+                "import.unknown_base",
+                title = title,
+                class = class.name
+            )),
         }
     }
     let item_level = value("Item Level: ").and_then(|l| l.parse().ok());
@@ -143,14 +136,11 @@ pub fn read_item(text: &str, class: &ItemClass, data: &GameData) -> Result<Impor
     } else {
         mods = plain_mods(class, &sections, &mut notes);
         if !mods.is_empty() {
-            notes.push(
-                "The text has no details about the mods. Copy the item with Ctrl+Alt+C in the game to be sure."
-                    .into(),
-            );
+            notes.push(tr!("import.no_details").into());
         }
     }
     if lines.contains(&"Fractured Item") && !mods.iter().any(|m| m.fractured) {
-        notes.push("One mod is fractured, but the text doesn't say which. Tick it below.".into());
+        notes.push(tr!("import.which_fractured").into());
     }
     Ok(Imported {
         item: Item {
@@ -166,8 +156,6 @@ pub fn read_item(text: &str, class: &ItemClass, data: &GameData) -> Result<Impor
         notes,
     })
 }
-
-const REVEAL: &str = "Reveal its desecrated mod at the Well of Souls first.";
 
 /// The base of a class with this name. Magic items have their affixes around it.
 fn find_base<'a>(class: &'a ItemClass, title: &str) -> Option<&'a str> {
@@ -255,15 +243,11 @@ fn described_mod(
                 Kind::Special(i) => &class.exclusives[i].stat,
                 _ => unreachable!("only mods with a text are found"),
             };
-            notes.push(format!(
-                "Read \"{text}\" as \"{known}\", because the database has other ranges."
-            ));
+            notes.push(tr!("import.other_ranges", text = text, known = known));
             kind
         }
         None => {
-            notes.push(format!(
-                "Not in the database, so it counts as an unwanted mod. If it is a wanted one at another tier, replace it below: {text}"
-            ));
+            notes.push(tr!("import.not_in_database", text = text));
             Kind::Other(side.into())
         }
     };
@@ -328,7 +312,7 @@ fn plain_mods(class: &ItemClass, sections: &[&[&str]], notes: &mut Vec<String>) 
             for m in mods {
                 match m {
                     Ok(m) => out.push(m),
-                    Err(line) => notes.push(format!("Not recognised, add it by hand: {line}")),
+                    Err(line) => notes.push(tr!("import.not_recognised", line = line)),
                 }
             }
             return out;
