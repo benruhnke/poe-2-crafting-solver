@@ -16,7 +16,7 @@ const CARD: Color32 = Color32::from_rgb(36, 34, 33);
 const EDGE: Color32 = Color32::from_rgb(66, 61, 55);
 /// Backgrounds of mods, by side.
 const PREFIX: Color32 = Color32::from_rgb(43, 52, 66);
-const SUFFIX: Color32 = Color32::from_rgb(70, 53, 40);
+const SUFFIX: Color32 = Color32::from_rgb(95, 53, 40);
 
 /// Height of a line of text, of small buttons and of the pictures between them.
 pub const LINE: f32 = 22.0;
@@ -76,6 +76,15 @@ fn controls<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let r = add(ui);
     ui.spacing_mut().interact_size.y = before;
     r
+}
+
+/// Text that wraps inside a table cell of this width.
+pub fn wrapped(ui: &mut Ui, text: impl Into<egui::WidgetText>, width: f32) -> egui::Response {
+    ui.scope(|ui| {
+        ui.set_width(width);
+        ui.add(egui::Label::new(text).wrap())
+    })
+    .inner
 }
 
 /// Things at the right end of a line, the last one first.
@@ -296,6 +305,15 @@ pub fn number(x: f64) -> String {
         format!("{x:.1}")
     } else {
         format!("{x:.2}")
+    }
+}
+
+/// A whole number, short if it is large.
+pub fn number_int(n: usize) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else {
+        number(n as f64)
     }
 }
 

@@ -1,6 +1,6 @@
 //! Items to buy instead of a base: up to which price, a search for them, and a craft with them.
 
-use super::{Trade, trade_button, wrapped};
+use super::{Trade, trade_button};
 use crate::craft::worth_buying;
 use crate::icons;
 use crate::style::{self, muted};
@@ -93,7 +93,7 @@ impl<'a> Offers<'a> {
                     }
                     ui.end_row();
                     for s in starts.iter().filter(|s| worth_buying(s)) {
-                        wrapped(ui, &s.mods.join(tr!("overview.and")), w);
+                        style::wrapped(ui, s.mods.join(tr!("overview.and")), w);
                         let prices = [Some(s.price), s.price_with_unwanted];
                         for (unwanted, price) in prices.into_iter().enumerate() {
                             offer_cell(ui, cell, |ui| match price {
@@ -163,7 +163,7 @@ impl<'a> Offers<'a> {
                     }
                     ui.end_row();
                     for s in rows {
-                        wrapped(ui, &s.fractured, 0.22 * w);
+                        style::wrapped(ui, &s.fractured, 0.22 * w);
                         for (i, o) in s.offers.iter().enumerate() {
                             offer_cell(ui, cell, |ui| {
                                 if !worth(o.price) {

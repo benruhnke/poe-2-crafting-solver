@@ -3,6 +3,7 @@
 use super::{TargetScreen, empty};
 use crate::overview::trade_button;
 use crate::paste;
+use crate::search;
 use crate::style::{self, muted};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::moddata::BaseItem;
@@ -203,7 +204,7 @@ pub fn base_picker(
                 chosen = Some(None);
             }
             for b in class.bases.iter().filter(|b| offered(Some(&b.name))) {
-                if matches(&format!("{} {}", b.name, b.implicits.join(" ")), search)
+                if search::matches(&format!("{} {}", b.name, b.implicits.join(" ")), search)
                     && base_entry(ui, class, b, base.as_deref() == Some(&b.name))
                 {
                     chosen = Some(Some(b.name.clone()));
@@ -265,19 +266,9 @@ fn base_notes(class: &ItemClass, b: &BaseItem) -> Vec<String> {
 }
 
 /// Search field at the top of an open list, always ready for typing.
-fn search_field(ui: &mut Ui, search: &mut String, hint: &str) {
-    let r = ui.add(
-        egui::TextEdit::singleline(search)
-            .hint_text(hint)
-            .desired_width(320.0),
-    );
+fn search_field(ui: &mut Ui, text: &mut String, hint: &str) {
+    let r = search::field(ui, text, hint, 320.0);
     if !r.has_focus() {
         r.request_focus();
     }
-}
-
-/// Does the text contain every word of the search?
-fn matches(text: &str, search: &str) -> bool {
-    let (text, search) = (text.to_lowercase(), search.to_lowercase());
-    search.split_whitespace().all(|w| text.contains(w))
 }

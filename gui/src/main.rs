@@ -5,13 +5,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod craft;
-mod finish;
 mod icons;
 mod job;
 mod market;
 mod overview;
 mod paste;
-mod plan;
+mod search;
 mod solutions;
 mod style;
 mod target;
@@ -90,7 +89,7 @@ struct Open {
     base_search: String,
     /// Error text if the model can't be rebuilt.
     craft: Result<CraftScreen, String>,
-    finish: finish::FinishCard,
+    finish: crate::overview::finish::FinishCard,
 }
 
 struct App {
