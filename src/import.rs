@@ -12,7 +12,7 @@
 
 use crate::craft::{Item, ItemMod, ItemRarity, Kind};
 use crate::data::{Side, Source};
-use crate::problem::{GameData, ItemClass, Problem};
+use crate::problem::{GameData, ItemClass, Line, Problem, Wanted};
 use crate::tr;
 
 /// An item read from a text.
@@ -69,26 +69,8 @@ pub fn is_item(text: &str) -> bool {
 /// Read an item that should be of this class. The other classes in `data` are only used to say what
 /// it is instead.
 pub fn read_item(text: &str, class: &ItemClass, data: &GameData) -> Result<Imported, String> {
-    if !is_item(text) {
-        return Err(tr!("import.not_an_item").into());
-    }
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
-    let sections: Vec<&[&str]> = lines.split(|l| l.starts_with("-----")).collect();
-    let value = |key: &str| {
-        lines
-            .iter()
-            .find_map(|l| l.strip_prefix(key))
-            .map(str::trim)
-    };
-    let rarity = match value("Rarity: ") {
-        Some("Normal") => ItemRarity::Normal,
-        Some("Magic") => ItemRarity::Magic,
-        Some("Rare") => ItemRarity::Rare,
-        other => {
-            let other = other.unwrap_or(tr!("import.unknown_rarity"));
-            return Err(tr!("import.rarity", other = other));
-        }
-    };
+    let copied = Copied::new(text)?;
+    let lines = &copied.lines;
     for (line, why) in [
         ("Corrupted", tr!("import.corrupted")),
         ("Twice Corrupted", tr!("import.corrupted")),
@@ -102,15 +84,15 @@ pub fn read_item(text: &str, class: &ItemClass, data: &GameData) -> Result<Impor
             return Err(why.into());
         }
     }
-    if lines.iter().any(|l| l.starts_with("Unidentified")) {
-        return Err(tr!("import.unidentified").into());
-    }
 
     let mut notes = Vec::new();
-    let title = sections[0].iter().rfind(|l| !l.is_empty()).unwrap_or(&"");
-    let base = find_base(class, title);
+    let title = copied.title();
+    let base = find_base(class, &copied);
     if base.is_none() {
-        let other = data.classes.iter().find(|c| find_base(c, title).is_some());
+        let other = data
+            .classes
+            .iter()
+            .find(|c| find_base(c, &copied).is_some());
         match other {
             Some(c) => {
                 let (c, class) = (&c.name, &class.name);
@@ -123,18 +105,17 @@ pub fn read_item(text: &str, class: &ItemClass, data: &GameData) -> Result<Impor
             )),
         }
     }
-    let item_level = value("Item Level: ").and_then(|l| l.parse().ok());
 
     let mut mods = Vec::new();
     if lines.iter().any(|l| affix_side(l).is_some()) {
-        for (header, stats) in described_mods(&lines) {
+        for (header, stats) in described_mods(lines) {
             let Some(side) = affix_side(header) else {
                 continue; // implicits and enchantments
             };
             mods.push(described_mod(class, header, side, &stats, &mut notes));
         }
     } else {
-        mods = plain_mods(class, &sections, &mut notes);
+        mods = plain_mods(class, &copied.sections(), &mut notes);
         if !mods.is_empty() {
             notes.push(tr!("import.no_details").into());
         }
@@ -144,27 +125,181 @@ pub fn read_item(text: &str, class: &ItemClass, data: &GameData) -> Result<Impor
     }
     Ok(Imported {
         item: Item {
-            rarity,
+            rarity: copied.rarity,
             // Nothing else allows a second crafted mod.
             rune: mods.iter().filter(|m| m.crafted).count() > 1,
             mods,
             ..Item::base()
         },
         base: base.map(str::to_string),
-        item_level,
-        price: value("Note: ").and_then(price),
+        item_level: copied.item_level(),
+        price: copied.value("Note: ").and_then(price),
         notes,
     })
 }
 
-/// The base of a class with this name. Magic items have their affixes around it.
-fn find_base<'a>(class: &'a ItemClass, title: &str) -> Option<&'a str> {
-    let title = format!(" {title} ");
-    let names = class.bases.iter().map(|b| b.name.as_str());
-    names
-        // Some have their level or implicits added, see `distinct_names`.
-        .filter(|n| title.contains(&format!(" {} ", n.split(" (").next().unwrap_or(n))))
-        .max_by_key(|n| n.split(" (").next().map(str::len))
+/// Turn an item into a target: its base, its item level, and each of its mods at this tier or a
+/// better one. The rest stays as in `plan`. The item can be one that can't be crafted on, because
+/// only another one like it gets made. Also returns what the player should check.
+pub fn read_target(
+    text: &str,
+    data: &GameData,
+    plan: &Problem,
+) -> Result<(Problem, Vec<String>), String> {
+    let copied = Copied::new(text)?;
+    let bases = data
+        .classes
+        .iter()
+        .filter_map(|c| Some((c, find_base(c, &copied)?)));
+    // "Runeforged Shortbow" also contains the name of an ordinary one.
+    let (class, base) = bases
+        .max_by_key(|(_, base)| plain_name(base).len())
+        .ok_or_else(|| tr!("import.unknown_type", title = copied.title()))?;
+
+    let mut notes = Vec::new();
+    let mut kinds = Vec::new();
+    if copied.lines.iter().any(|l| affix_side(l).is_some()) {
+        for (header, stats) in described_mods(&copied.lines) {
+            let Some(side) = affix_side(header) else {
+                continue; // implicits and enchantments
+            };
+            let mut unsure = Vec::new();
+            match described_mod(class, header, side, &stats, &mut unsure).kind {
+                kind @ (Kind::Regular { .. } | Kind::Special(_)) => {
+                    kinds.push(kind);
+                    notes.extend(unsure);
+                }
+                _ => notes.push(tr!("import.left_out", text = stats.join(" "))),
+            }
+        }
+    } else {
+        let mods = plain_mods(class, &copied.sections(), &mut notes);
+        kinds.extend(mods.iter().map(|m| m.kind));
+        if !mods.is_empty() {
+            notes.push(tr!("import.no_details").into());
+        }
+    }
+    if kinds.is_empty() && copied.rarity != ItemRarity::Normal {
+        notes.push(tr!("import.no_mods").into());
+    }
+
+    let mut lines: Vec<Line> = Vec::new();
+    for kind in kinds {
+        let (group, tier) = match kind {
+            Kind::Regular { group, tier } => (group, tier),
+            Kind::Special(i) => (class.exclusive_groups[i], 0),
+            _ => continue,
+        };
+        let g = &class.pool.groups[group];
+        if lines.iter().all(|l| l.mods[0].group != g.name) {
+            let mods = vec![Wanted {
+                group: g.name.clone(),
+                min_level: g.tiers[tier].level,
+            }];
+            lines.push(Line { count: 1, mods });
+        }
+    }
+    let mut target = Problem {
+        class: class.id.clone(),
+        base: Some(base.to_string()).filter(|_| !class.is_jewel()),
+        lines,
+        ..plan.clone()
+    };
+    if !class.is_jewel() {
+        // The solver does not offer lower ones, and the database can know another level for a mod.
+        let level = copied.item_level().unwrap_or(plan.ilvl);
+        target.ilvl = level.max(target.min_ilvl(class)).clamp(65, 100);
+    }
+    if target.check(data).is_err() {
+        // Two mods from essences need this rune.
+        let mut with_rune = target.clone();
+        with_rune.methods.rune = true;
+        if with_rune.check(data).is_ok() {
+            target = with_rune;
+        }
+    }
+    Ok((target, notes))
+}
+
+/// The text of an identified Normal, Magic or Rare item.
+struct Copied<'a> {
+    rarity: ItemRarity,
+    lines: Vec<&'a str>,
+}
+
+impl<'a> Copied<'a> {
+    fn new(text: &'a str) -> Result<Self, String> {
+        if !is_item(text) {
+            return Err(tr!("import.not_an_item").into());
+        }
+        let mut copied = Copied {
+            rarity: ItemRarity::Normal,
+            lines: text.lines().map(str::trim).collect(),
+        };
+        copied.rarity = match copied.value("Rarity: ") {
+            Some("Normal") => ItemRarity::Normal,
+            Some("Magic") => ItemRarity::Magic,
+            Some("Rare") => ItemRarity::Rare,
+            other => {
+                let other = other.unwrap_or(tr!("import.unknown_rarity"));
+                return Err(tr!("import.rarity", other = other));
+            }
+        };
+        if copied.lines.iter().any(|l| l.starts_with("Unidentified")) {
+            return Err(tr!("import.unidentified").into());
+        }
+        Ok(copied)
+    }
+
+    fn sections(&self) -> Vec<&[&'a str]> {
+        self.lines.split(|l| l.starts_with("-----")).collect()
+    }
+
+    /// The rest of the line that starts like this.
+    fn value(&self, key: &str) -> Option<&'a str> {
+        let rest = self.lines.iter().find_map(|l| l.strip_prefix(key));
+        rest.map(str::trim)
+    }
+
+    /// The line with the base.
+    fn title(&self) -> &'a str {
+        let first = self.sections()[0].iter().rfind(|l| !l.is_empty());
+        first.copied().unwrap_or("")
+    }
+
+    fn item_level(&self) -> Option<u32> {
+        self.value("Item Level: ")?.parse().ok()
+    }
+}
+
+/// The name of a base in the game. Some have their level or implicits added, see `distinct_names`.
+fn plain_name(base: &str) -> &str {
+    base.split(" (").next().unwrap_or(base)
+}
+
+/// The base of a class with the name of the item. Magic items have their affixes around it. Of
+/// several with the same name, the one whose implicits fit best.
+fn find_base<'a>(class: &'a ItemClass, item: &Copied) -> Option<&'a str> {
+    let title = format!(" {} ", item.title());
+    let named = class.bases.iter().filter(|b| {
+        let name = format!(" {} ", plain_name(&b.name));
+        title.contains(&name)
+    });
+    let longest = named.clone().map(|b| plain_name(&b.name).len()).max()?;
+    let same: Vec<_> = named
+        .filter(|b| plain_name(&b.name).len() == longest)
+        .collect();
+    if let [one] = same[..] {
+        return Some(&one.name);
+    }
+    let words = |l: &str| stat(&l.replace(" (implicit)", "")).words;
+    let known: Vec<_> = item.lines.iter().map(|l| words(l)).collect();
+    let fit = |implicits: &[String]| -> i32 {
+        let found = implicits.iter().map(|i| known.contains(&words(i)));
+        found.map(|f| if f { 1 } else { -1 }).sum()
+    };
+    let best = same.iter().rev().max_by_key(|b| fit(&b.implicits))?;
+    Some(&best.name)
 }
 
 /// "~b/o 10 divine"
