@@ -12,6 +12,7 @@ mod market;
 mod overview;
 mod paste;
 mod plan;
+mod search;
 mod solutions;
 mod style;
 mod target;

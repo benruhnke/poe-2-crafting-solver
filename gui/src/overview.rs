@@ -3,11 +3,11 @@
 mod example;
 mod offers;
 
-use crate::craft::{CraftScreen, number_int};
+use crate::craft::CraftScreen;
 use crate::finish::FinishCard;
 use crate::icons;
 use crate::plan;
-use crate::style::{self, money, muted, number, percent};
+use crate::style::{self, money, muted, number, number_int, percent};
 use crate::target::base_picker;
 use eframe::egui::{self, RichText, Ui};
 use example::example;
@@ -160,7 +160,7 @@ fn discards(ui: &mut Ui, h: &Header) {
         .show(ui, |ui| {
             for (what, n) in o.discards.iter().filter(|d| d.1 >= 0.01) {
                 ui.label(number(*n));
-                wrapped(ui, what, w);
+                style::wrapped(ui, what, w);
                 ui.end_row();
             }
         });
@@ -286,12 +286,4 @@ pub fn trade_button(ui: &mut Ui, small: bool, league: &str, link: Result<String,
             button.on_disabled_hover_text(e);
         }
     }
-}
-
-/// Text that wraps inside a grid cell of this width.
-fn wrapped(ui: &mut Ui, text: &str, width: f32) {
-    ui.scope(|ui| {
-        ui.set_width(width);
-        ui.add(egui::Label::new(text).wrap());
-    });
 }
