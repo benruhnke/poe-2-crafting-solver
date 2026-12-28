@@ -1,7 +1,7 @@
 //! Numbers and texts about a solved problem.
 
 use crate::lock::Foresight;
-use crate::model::{Fractured, GOOD, Model, Op, Rarity, State};
+use crate::model::{Action, Fractured, GOOD, Model, Op, Rarity, State};
 use crate::problem::{CLEAR_FORESIGHT, GameData, LOCK, Solved, base_item, start_rarity};
 use crate::solve::Policy;
 use crate::tr;
@@ -217,39 +217,64 @@ fn simulate(solved: &Solved) -> Runs {
 }
 
 pub(super) fn overview(solved: &Solved) -> Overview {
-    let Solved {
-        model,
-        recipes,
-        mdp,
-        policy,
-        values,
-        ..
-    } = solved;
     let sim = simulate(solved);
-    // For a base that is never Normal, that state means that the next one isn't bought yet.
-    let start = start_rarity(recipes.iter().map(|r| r.action.name.as_str()));
-    let describe = |m: &Model, s: &State| {
-        if start != Rarity::Normal && s.rarity == Rarity::Normal {
-            tr!("state.no_item").to_string()
-        } else {
-            describe(m, s)
-        }
-    };
-    let recipe = |s: usize, choice: usize| &recipes[mdp.choices[s][choice].action].action;
+    let base = solved.problem.base_price;
+    let (mut stages, mut discards) = what_happens(solved, &sim);
+    stages[0].spend += base;
+    discards.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let total_discards = discards.iter().map(|d| d.1).sum();
+    discards.truncate(12);
+    let part = |f: f64| sim.costs[((sim.costs.len() as f64 - 1.0) * f).round() as usize];
+    Overview {
+        expected: solved.cost() + base,
+        runs: sim.costs.len(),
+        p10: part(0.1),
+        median: part(0.5),
+        p90: part(0.9),
+        p99: part(0.99),
+        shopping: shopping(solved, &sim),
+        stages,
+        discards,
+        total_discards,
+        example: example(solved),
+        lock: None,
+    }
+}
 
-    let mut shopping: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
-    for (r, uses) in recipes.iter().zip(&sim.uses).filter(|x| *x.1 > 0.0) {
+/// Rarity of a new base.
+fn first_rarity(solved: &Solved) -> Rarity {
+    start_rarity(solved.recipes.iter().map(|r| r.action.name.as_str()))
+}
+
+/// `describe` for a state of the plan. For a base that is never Normal, that state means that the
+/// next one isn't bought yet.
+fn describe_state(solved: &Solved, start: Rarity, state: usize) -> String {
+    let s = &solved.mdp.states[state];
+    if start != Rarity::Normal && s.rarity == Rarity::Normal {
+        tr!("state.no_item").to_string()
+    } else {
+        describe(&solved.model, s)
+    }
+}
+
+fn action(solved: &Solved, state: usize, choice: usize) -> &Action {
+    &solved.recipes[solved.mdp.choices[state][choice].action].action
+}
+
+/// What one finished item takes, most expensive first.
+fn shopping(solved: &Solved, sim: &Runs) -> Vec<Purchase> {
+    let mut items: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
+    for (r, uses) in solved.recipes.iter().zip(&sim.uses).filter(|x| *x.1 > 0.0) {
         for i in &r.items {
-            let e = shopping.entry(&i.item).or_insert((0.0, i.price));
+            let e = items.entry(&i.item).or_insert((0.0, i.price));
             e.0 += uses * f64::from(i.count);
         }
     }
     // The first base, which the solver takes for granted.
-    let base = solved.problem.base_price;
-    let bases = shopping.entry(base_item(start)).or_default();
+    let bases = items.entry(base_item(first_rarity(solved))).or_default();
     *bases = (bases.0 + 1.0, sim.base_price);
-    shopping.retain(|_, x| x.0 > 0.0);
-    let mut shopping: Vec<Purchase> = shopping
+    items.retain(|_, x| x.0 > 0.0);
+    let mut out: Vec<Purchase> = items
         .into_iter()
         .map(|(i, (count, price))| Purchase {
             item: i.to_string(),
@@ -257,8 +282,14 @@ pub(super) fn overview(solved: &Solved) -> Overview {
             price,
         })
         .collect();
-    shopping.sort_by(|a, b| (b.count * b.price).total_cmp(&(a.count * a.price)));
+    out.sort_by(|a, b| (b.count * b.price).total_cmp(&(a.count * a.price)));
+    out
+}
 
+/// The stages, and the discarded items with their number.
+fn what_happens(solved: &Solved, sim: &Runs) -> (Vec<Stage>, Vec<(String, f64)>) {
+    let model = &solved.model;
+    let start = first_rarity(solved);
     let total = model.requirements.iter().map(|r| r.count).sum::<usize>();
     let mut stages: Vec<Stage> = (0..total)
         .map(|done| Stage {
@@ -271,8 +302,8 @@ pub(super) fn overview(solved: &Solved) -> Overview {
     let mut groups: BTreeMap<(usize, String, String), [f64; 3]> = BTreeMap::new();
     let mut discards: BTreeMap<String, f64> = BTreeMap::new();
     for d in &sim.done {
-        let (state, visits) = (&mdp.states[d.state], d.visits);
-        let action = recipe(d.state, d.choice);
+        let (state, visits) = (&solved.mdp.states[d.state], d.visits);
+        let action = action(solved, d.state, d.choice);
         // Complete but for a rune of Aldur counts as the last stage.
         let stage = &mut stages[done_count(model, state).min(total - 1)];
         stage.spend += d.spent;
@@ -281,7 +312,11 @@ pub(super) fn overview(solved: &Solved) -> Overview {
             *discards.entry(describe_discard(model, state)).or_default() += visits;
         }
         let g = groups
-            .entry((stage.done, describe(model, state), action.name.clone()))
+            .entry((
+                stage.done,
+                describe_state(solved, start, d.state),
+                action.name.clone(),
+            ))
             .or_default();
         g[0] += visits;
         g[1] += d.remaining;
@@ -296,25 +331,30 @@ pub(super) fn overview(solved: &Solved) -> Overview {
             remaining: value / uses,
         });
     }
-    stages[0].spend += base;
     for s in &mut stages {
         s.situations.sort_by(|a, b| b.spend.total_cmp(&a.spend));
         s.situations.truncate(40);
     }
-    let mut discards: Vec<(String, f64)> = discards.into_iter().collect();
-    discards.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let total_discards = discards.iter().map(|d| d.1).sum();
-    discards.truncate(12);
+    (stages, discards.into_iter().collect())
+}
 
-    // The last item of each of some runs. Whenever it comes back to an earlier situation, the
-    // detour in between is dropped. The example is the run that shares most with the others.
+/// The last item of each of some runs. Whenever it comes back to an earlier situation, the detour in
+/// between is dropped. The example is the run that shares most with the others.
+fn example(solved: &Solved) -> Vec<Step> {
+    let Solved {
+        mdp,
+        policy,
+        values,
+        ..
+    } = solved;
+    let start = first_rarity(solved);
     let paths: Vec<Vec<(usize, String)>> = mdp
         .finishes(policy, 500, 20_000_000, 4242)
         .into_iter()
         .map(|states| {
             let mut path: Vec<(usize, String)> = Vec::new();
             for s in states {
-                let item = describe(model, &mdp.states[s]);
+                let item = describe_state(solved, start, s);
                 if let Some(i) = path.iter().position(|e| e.1 == item) {
                     path.truncate(i);
                 }
@@ -338,12 +378,12 @@ pub(super) fn overview(solved: &Solved) -> Overview {
         .max_by(|a, b| score(a).total_cmp(&score(b)))
         .cloned()
         .unwrap_or_default();
-    let example = (0..path.len())
+    (0..path.len())
         .map(|i| {
             let (s, item) = &path[i];
             let c = &mdp.choices[*s][policy[*s]];
             let on_path = |t: usize| match path.get(i + 1) {
-                Some(next) => !mdp.terminal[t] && describe(model, &mdp.states[t]) == next.1,
+                Some(next) => !mdp.terminal[t] && describe_state(solved, start, t) == next.1,
                 None => mdp.terminal[t],
             };
             let chance = (c.start..c.end)
@@ -352,27 +392,12 @@ pub(super) fn overview(solved: &Solved) -> Overview {
                 .sum();
             Step {
                 item: item.clone(),
-                action: recipe(*s, policy[*s]).name.clone(),
+                action: action(solved, *s, policy[*s]).name.clone(),
                 chance,
                 remaining: values[*s],
             }
         })
-        .collect();
-    let part = |f: f64| sim.costs[((sim.costs.len() as f64 - 1.0) * f).round() as usize];
-    Overview {
-        expected: solved.cost() + base,
-        runs: sim.costs.len(),
-        p10: part(0.1),
-        median: part(0.5),
-        p90: part(0.9),
-        p99: part(0.99),
-        shopping,
-        stages,
-        discards,
-        total_discards,
-        example,
-        lock: None,
-    }
+        .collect()
 }
 
 /// Short text for a state, e.g. "Rare: Life ✔, Fire Resistance (low tier) + 2 other suffixes".

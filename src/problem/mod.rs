@@ -11,6 +11,7 @@ mod key;
 mod offers;
 mod recipes;
 mod solve;
+mod special_mods;
 mod targets;
 mod texts;
 mod transform;

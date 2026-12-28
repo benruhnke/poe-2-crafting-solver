@@ -1,13 +1,12 @@
 //! Item classes with everything the solver needs to know about them.
 
-use super::texts::{numbers, plain, without_numbers};
-use super::transform::Changes;
-use super::transform::TRANSFORMED;
-use crate::data::{
-    Exclusive, Group, ModPool, ModRow, Prices, Source, Tier, UNKNOWN_WEIGHT, exclusives_from_rows,
+use super::special_mods::{
+    add_bloodvials, add_essences, add_exclusives, add_rune_mods, add_transformed,
 };
+use super::transform::Changes;
+use crate::data::{Exclusive, Group, ModPool, ModRow, Prices, Source, exclusives_from_rows};
 use crate::moddata::{BaseItem, CatalystInfo, ClassInfo, ModData};
-use crate::model::{Conversion, EXCLUSIVE_LEVEL, JEWEL_AFFIXES, NORMAL_AFFIXES};
+use crate::model::{Conversion, JEWEL_AFFIXES, NORMAL_AFFIXES};
 use crate::prices::PriceSet;
 use std::path::Path;
 
@@ -137,132 +136,15 @@ impl ItemClass {
         let mut pool = pool.map_err(|e| format!("{id}: {e}"))?;
         let normal = pool.groups.len();
         let exclusives = exclusives_from_rows(rows).map_err(|e| format!("{id}: {e}"))?;
-        // A special mod becomes a group that no random draw can give.
-        let mut add_special =
-            |name: String, families: Vec<String>, source, side, level, stat: &str| {
-                pool.groups.push(Group {
-                    tiers: vec![Tier {
-                        level,
-                        weight: 0.0,
-                        name: String::new(),
-                        stat: stat.to_string(),
-                        tags: Vec::new(),
-                    }],
-                    name,
-                    families,
-                    source,
-                    side,
-                    max_quality: 0,
-                    more_affixes: [0, 0],
-                });
-                pool.groups.len() - 1
-            };
-        let exclusive_groups: Vec<usize> = exclusives
-            .iter()
-            .map(|e| {
-                add_special(
-                    format!("Desecrated: {}", e.stat),
-                    e.families.clone(),
-                    Source::Desecration(e.lich),
-                    e.side,
-                    EXCLUSIVE_LEVEL,
-                    &e.stat,
-                )
-            })
-            .collect();
+        let exclusive_groups = add_exclusives(&mut pool, &exclusives);
         let mut essences = add_essences(&mut pool, normal, rows, false)?;
-        // Mods that a rune like Thrud's Might adds to the pool.
-        let mut pool_runes: Vec<String> = Vec::new();
-        for r in rows.iter().filter(|r| r.section == "rune") {
-            let known = pool_runes.iter().position(|x| *x == r.name);
-            let rune = known.unwrap_or_else(|| {
-                pool_runes.push(r.name.clone());
-                pool_runes.len() - 1
-            });
-            let name = format!("{}: {}", r.name, without_numbers(&r.stat));
-            let side = r.side()?;
-            let group = pool.group_index(&name).unwrap_or_else(|_| {
-                pool.groups.push(Group {
-                    tiers: vec![],
-                    name,
-                    families: r.families(),
-                    source: Source::Rune(rune),
-                    side,
-                    max_quality: 0,
-                    more_affixes: [0, 0],
-                });
-                pool.groups.len() - 1
-            });
-            pool.groups[group].tiers.push(Tier {
-                level: r.level,
-                weight: if r.weight <= 1.0 {
-                    UNKNOWN_WEIGHT
-                } else {
-                    r.weight
-                },
-                name: String::new(),
-                stat: r.stat.clone(),
-                tags: r.tags.clone(),
-            });
-            pool.groups[group].tiers.sort_by_key(|t| t.level);
-        }
-        // Chaos mods that only Betrayal of Aldur makes, one per kind of elemental mod.
+        let pool_runes = add_rune_mods(&mut pool, rows)?;
         let changes = Changes::new(equivalents);
         if category.ends_with("Weapons") {
-            for g in 0..normal {
-                let tiers = &pool.groups[g].tiers;
-                let stats = tiers.iter().map(|t| changes.after(&t.stat, 3));
-                let Some(stats) = stats.collect::<Option<Vec<&str>>>() else {
-                    continue;
-                };
-                let name = format!("{TRANSFORMED}{}", without_numbers(stats[0]));
-                let has = |x: &Group| x.tiers.iter().any(|t| plain(&t.stat) == plain(stats[0]));
-                let known = |x: &Group| x.name == name || x.source == Source::Normal && has(x);
-                if pool.groups.iter().any(known) {
-                    continue;
-                }
-                let mut new = pool.groups[g].clone();
-                new.families = vec![name.clone()];
-                new.name = name;
-                new.source = Source::Transformed;
-                for (t, stat) in new.tiers.iter_mut().zip(stats) {
-                    t.weight = 0.0;
-                    t.stat = stat.to_string();
-                }
-                pool.groups.push(new);
-            }
+            add_transformed(&mut pool, normal, &changes);
         }
         let conversions = [0, 1, 2, 3].map(|e| changes.conversions(&pool, e));
-        let mut bloodvials: Vec<Bloodvial> = Vec::new();
-        for r in rows.iter().filter(|r| r.section == "bloodforged") {
-            let name = format!("Bloodforged: {}", r.stat);
-            let side = r.side()?;
-            let group = pool.group_index(&name).unwrap_or_else(|_| {
-                pool.groups.push(Group {
-                    tiers: vec![Tier {
-                        level: r.level,
-                        weight: 0.0,
-                        name: String::new(),
-                        stat: r.stat.clone(),
-                        tags: r.tags.clone(),
-                    }],
-                    name,
-                    families: r.families(),
-                    source: Source::Bloodforged,
-                    side,
-                    max_quality: 0,
-                    more_affixes: [0, 0],
-                });
-                pool.groups.len() - 1
-            });
-            match bloodvials.iter_mut().find(|v| v.name == r.name) {
-                Some(v) => v.groups.push(group),
-                None => bloodvials.push(Bloodvial {
-                    name: r.name.clone(),
-                    groups: vec![group],
-                }),
-            }
-        }
+        let bloodvials = add_bloodvials(&mut pool, rows)?;
         // Last, so that the groups before them keep their numbers in saved crafts.
         essences.extend(add_essences(&mut pool, normal, rows, true)?);
         let changed =
@@ -341,99 +223,9 @@ impl ItemClass {
     }
 }
 
-/// The mods of all essences and liquid emotions, or of all alloys. A mod that is not a tier of one of
-/// the `normal` groups becomes a group of its own.
-fn add_essences(
-    pool: &mut ModPool,
-    normal: usize,
-    rows: &[ModRow],
-    alloys: bool,
-) -> Result<Vec<EssenceMod>, String> {
-    let mut out: Vec<EssenceMod> = Vec::new();
-    for r in rows
-        .iter()
-        .filter(|r| r.section == "essence" || r.section == "perfect_essence")
-        .filter(|r| is_alloy(&r.name) == alloys)
-    {
-        // "Strength, Dexterity or Intelligence" gives a random one of three. The Mark is a step on
-        // the way, not a mod to keep.
-        if r.stat.contains(" or ") || r.family == "EssenceAbyss" {
-            continue;
-        }
-        // The same stat can have another modifier level than when it rolls.
-        let known = pool.groups[..normal]
-            .iter()
-            .position(|g| g.name == r.family);
-        let tier_like = |g: usize| {
-            let tiers = &pool.groups[g].tiers;
-            let same = |t: &Tier| numbers(&t.stat) == numbers(&r.stat);
-            tiers
-                .iter()
-                .position(|t| t.level == r.level && same(t))
-                .or_else(|| {
-                    let text = without_numbers(&r.stat);
-                    tiers
-                        .iter()
-                        .position(|t| same(t) && without_numbers(&t.stat) == text)
-                })
-        };
-        let (group, tier) = match known.and_then(|g| Some((g, tier_like(g)?))) {
-            Some(x) => x,
-            None => {
-                let name = format!("{}: {}", r.name, r.stat);
-                let side = r.side()?;
-                let group = pool.group_index(&name).unwrap_or_else(|_| {
-                    pool.groups.push(Group {
-                        tiers: vec![Tier {
-                            level: r.level,
-                            weight: 0.0,
-                            name: String::new(),
-                            stat: r.stat.clone(),
-                            tags: r.tags.clone(),
-                        }],
-                        name,
-                        families: r.families(),
-                        source: Source::Essence,
-                        side,
-                        max_quality: quality_bonus(&r.stat),
-                        more_affixes: affix_bonus(&r.stat),
-                    });
-                    pool.groups.len() - 1
-                });
-                (group, 0)
-            }
-        };
-        if !out.iter().any(|e| e.currency == r.name && e.group == group) {
-            out.push(EssenceMod {
-                currency: r.name.clone(),
-                perfect: r.section == "perfect_essence",
-                group,
-                tier,
-            });
-        }
-    }
-    Ok(out)
-}
-
 /// Alloys work like Perfect Essences.
 pub fn is_alloy(currency: &str) -> bool {
     currency.ends_with(" Alloy")
-}
-
-/// 20 for "+20% to Maximum Quality", 0 for all other mods.
-fn quality_bonus(stat: &str) -> u32 {
-    stat.strip_suffix("% to Maximum Quality")
-        .and_then(|x| x.trim_start_matches('+').parse().ok())
-        .unwrap_or(0)
-}
-
-/// Prefixes and suffixes for which a mod like "+1 Suffix Modifier allowed" makes room.
-fn affix_bonus(stat: &str) -> [usize; 2] {
-    ["Prefix", "Suffix"].map(|side| {
-        stat.strip_suffix(&format!(" {side} Modifier allowed"))
-            .and_then(|x| x.trim_start_matches('+').parse().ok())
-            .unwrap_or(0)
-    })
 }
 
 /// Category of the jewels.
