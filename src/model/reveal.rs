@@ -202,8 +202,25 @@ impl Model {
     fn offer_junk(&self, s: &State, side: Side, f: LevelFilter, offers: &mut Offers) {
         let blocked = self.blocked_groups(s);
         for (ci, c) in self.classes.iter().enumerate() {
-            let free = c.groups.len() - s.junk[ci] as usize;
+            let free = c.units.len() - s.junk[ci] as usize;
             if c.side != side || free == 0 || self.class_blocked(&blocked, ci) {
+                continue;
+            }
+            // Options of one reveal can share a family, so each mod of the unit is one of its own.
+            if let [unit] = &c.units[..]
+                && unit.len() > 1
+            {
+                for &g in unit {
+                    let weight = self.split_weight(g, f, 0).0;
+                    if weight > 0.0 {
+                        offers.groups.push(Offered {
+                            weight,
+                            left: 1,
+                            outcomes: vec![(offers.outcomes.len(), 1.0)],
+                        });
+                    }
+                }
+                offers.outcomes.push(Pick::Class(ci));
                 continue;
             }
             let w = self.class_free_weight(ci, f, s.junk[ci] as usize);

@@ -89,7 +89,7 @@ impl Model {
             }
             c => parts.push(format!(
                 "crafted {}",
-                self.pool.groups[self.classes[c - 1 - self.targets.len()].groups[0]].name
+                self.pool.groups[self.classes[c - 1 - self.targets.len()].units[0][0]].name
             )),
         }
         for (rune, text) in [

@@ -6,9 +6,7 @@ use crate::style::{self, muted};
 use eframe::egui::{self, Color32, RichText, Ui};
 use poe_calc::craft::side_name;
 use poe_calc::data::{Group, Side, Source};
-use poe_calc::problem::{
-    ItemClass, Line, SUFFIX_RUNE_ITEM, Wanted, group_label, is_mixed_group, sockets,
-};
+use poe_calc::problem::{ItemClass, Line, SUFFIX_RUNE_ITEM, Wanted, group_label, sockets};
 use poe_calc::tr;
 
 /// What the lists of one side need to know.
@@ -279,10 +277,6 @@ fn tier_picker(ui: &mut Ui, class: &ItemClass, ilvl: u32, w: &mut Wanted) {
         muted(ui, format!("{}{also}", g.tiers[0].stat));
     } else {
         style::row(ui, |ui| tier_list(ui, class, gi, ilvl, w));
-        if is_mixed_group(g) {
-            let text = RichText::new(tr!("target.mixed_group"));
-            ui.label(text.small().color(style::LOW));
-        }
     }
 }
 

@@ -159,7 +159,7 @@ impl Model {
             Slot::Class(ci) => {
                 // In a shared class the state cannot tell whether this very group is present.
                 assert!(
-                    ci == usize::MAX || self.classes[ci].groups.len() == 1,
+                    ci == usize::MAX || self.classes[ci].units.len() == 1,
                     "essence for '{}': pass this group to Model::with_essences",
                     self.pool.groups[group].name
                 );

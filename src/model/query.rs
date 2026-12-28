@@ -57,7 +57,7 @@ impl Model {
     /// Does this junk class consist of blocked groups? Groups are only blocked one by one if they
     /// have a class of their own.
     pub(super) fn class_blocked(&self, blocked: &[usize], ci: usize) -> bool {
-        !blocked.is_empty() && self.classes[ci].groups.iter().all(|g| blocked.contains(g))
+        !blocked.is_empty() && self.classes[ci].groups().all(|g| blocked.contains(&g))
     }
 
     /// Is the target a mod that no random draw gives?
@@ -166,7 +166,7 @@ impl Model {
                 }
             }
             for c in self.classes.iter().filter(|c| c.side == side) {
-                add(c.groups.len(), |_| 1);
+                add(c.units.len(), |_| 1);
             }
             kinds.iter().sum::<usize>()
         };
@@ -316,7 +316,7 @@ impl Model {
 
     /// Order in which `Op::Reforge` marks junk mods: lowest first.
     pub fn class_mark_weight(&self, ci: usize) -> f64 {
-        self.class_free_weight(ci, LevelFilter::NONE, 0) / self.classes[ci].groups.len() as f64
+        self.class_free_weight(ci, LevelFilter::NONE, 0) / self.classes[ci].units.len() as f64
     }
 
     pub fn is_success(&self, s: &State) -> bool {

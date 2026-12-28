@@ -69,13 +69,15 @@ impl Problem {
                 });
             }
         }
-        // Those that share a family with a special mod have to be told apart.
+        // Those that share a family with a special mod have to be told apart, and so do different
+        // normal mods of a family.
         let special = |g: &Group| g.source != Source::Normal;
         let clash = |i: &usize| {
             let g = &pool.groups[targets[*i].group];
             let unwanted = |e: usize| !targets.iter().any(|t| t.group == class.exclusive_groups[e]);
             let mut exclusives = class.exclusives.iter().enumerate();
             special(g)
+                || shares_normal_family(&pool, targets[*i].group)
                 || exclusives.any(|(k, e)| unwanted(k) && g.shares_family(&e.families))
                 || targets.iter().any(|t| {
                     let other = &pool.groups[t.group];
@@ -145,6 +147,7 @@ impl Problem {
             };
             let blocks = |e: &Exclusive| group(i).shares_family(&e.families);
             group(i).source != Source::Normal
+                || shares_normal_family(pool, targets[i].group)
                 || setup.fluxes.iter().any(flux)
                 || targets.iter().any(related)
                 || tuning.all_families && class.exclusives.iter().any(blocks)
@@ -263,6 +266,13 @@ fn same_essences(essences: &[EssenceMod], prices: &Prices, a: usize, b: usize) -
             (Some(x), Some(y)) => (x - y).abs() <= 5.0,
             _ => false,
         })
+}
+
+/// Is there another normal mod of the same family?
+fn shares_normal_family(pool: &ModPool, group: usize) -> bool {
+    let families = &pool.groups[group].families;
+    let mut groups = pool.groups.iter().enumerate();
+    groups.any(|(g, x)| g != group && x.source == Source::Normal && x.shares_family(families))
 }
 
 /// Give all twins the lowest level of each tier. `original`: the pool with the real levels.

@@ -165,9 +165,9 @@ impl Bench {
                 }
                 let side = self.side(x.kind);
                 let fits = |c: &usize| {
-                    m.classes[*c].side == side && (s.junk[*c] as usize) < m.classes[*c].groups.len()
+                    m.classes[*c].side == side && (s.junk[*c] as usize) < m.classes[*c].units.len()
                 };
-                let weight = |c: usize| m.class_mark_weight(c) * m.classes[c].groups.len() as f64;
+                let weight = |c: usize| m.class_mark_weight(c) * m.classes[c].units.len() as f64;
                 let class = (0..m.classes.len())
                     .filter(fits)
                     .max_by(|&a, &b| weight(a).total_cmp(&weight(b)));

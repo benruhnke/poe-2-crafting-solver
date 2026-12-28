@@ -4,7 +4,8 @@ use super::CraftScreen;
 use crate::icons;
 use crate::style::{self, muted, number_int};
 use eframe::egui::{self, Ui};
-use poe_calc::craft::Item;
+use poe_calc::craft::{Item, Kind};
+use poe_calc::problem::ItemClass;
 use poe_calc::tr;
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,9 @@ pub(super) struct Record {
 pub(super) struct Session {
     pub item: Item,
     pub history: Vec<Record>,
+    /// Are the normal mods of a family groups of their own? Not in files from before 2026-12-28.
+    #[serde(default)]
+    mods_apart: bool,
 }
 
 impl Session {
@@ -38,7 +42,25 @@ impl Session {
         Session {
             item: Item::base(),
             history: Vec::new(),
+            mods_apart: true,
         }
+    }
+
+    /// What `text` holds.
+    pub fn read(text: &str, class: &ItemClass) -> Option<Self> {
+        let mut session: Session = serde_json::from_str(text).ok()?;
+        if !session.mods_apart {
+            let update = class.from_merged_groups();
+            let before = session.history.iter_mut().map(|r| &mut r.before);
+            let items = before.chain([&mut session.item]);
+            for m in items.flat_map(|i| &mut i.mods) {
+                if let Kind::Regular { group, tier } = &mut m.kind {
+                    update(group, tier);
+                }
+            }
+            session.mods_apart = true;
+        }
+        Some(session)
     }
 
     /// Number of bases bought, with the first one.

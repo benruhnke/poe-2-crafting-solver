@@ -130,7 +130,7 @@ impl CraftScreen {
         }
         let saved = std::fs::read_to_string(&file)
             .ok()
-            .and_then(|t| serde_json::from_str::<Session>(&t).ok());
+            .and_then(|t| Session::read(&t, &bench.class));
         let session = saved.unwrap_or_else(Session::new);
         let starts = bench.magic_starts();
         let fractured = bench.fractured_starts();

@@ -138,8 +138,8 @@ impl App {
         };
         app.refresh_list();
         // Go on with the last item.
-        if let Some(last) = app.list.newest() {
-            app.target.show(last.clone());
+        if let (Some(last), Ok(data)) = (app.list.newest(), &app.data) {
+            app.target.show(last.clone(), data);
         }
         app
     }
@@ -186,7 +186,7 @@ impl App {
                 {
                     problem.base = chosen.clone();
                 }
-                self.target.show(problem.clone());
+                self.target.show(problem.clone(), data);
                 let craft =
                     CraftScreen::new(data, solution.clone(), path.with_extension("craft.json"));
                 self.open = Some(Open {
@@ -239,7 +239,7 @@ impl App {
         }
         match chosen {
             Some(Chosen::Edit(p)) => {
-                self.target.show(p);
+                self.target.show(p, data);
                 self.tab = Tab::Target;
             }
             Some(Chosen::Open(path)) => {
@@ -346,7 +346,7 @@ impl App {
                         o.base = p.base.clone();
                         self.message = self.list.choose_base(&o.path, p.base.clone()).err();
                     }
-                    self.target.show(p);
+                    self.target.show(p, data);
                 }
             }
             Some(Request::Prices) => self.market.refresh(&ctx),

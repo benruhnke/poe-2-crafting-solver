@@ -62,7 +62,7 @@ impl Model {
     /// Level-bucket distribution of a newly added mod of junk class `ci` (average over its groups).
     pub(super) fn class_bucket_props(&self, ci: usize, f: LevelFilter) -> Vec<f64> {
         let mut v = vec![0.0; self.n_buckets()];
-        for &gi in &self.classes[ci].groups {
+        for gi in self.classes[ci].groups() {
             for (ti, t) in self.pool.groups[gi].tiers.iter().enumerate() {
                 if self.tier_allowed(gi, ti, f) {
                     v[self.bucket(t.level)] += self.tier_weight(t, f);

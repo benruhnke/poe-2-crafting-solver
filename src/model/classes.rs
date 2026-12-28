@@ -107,6 +107,21 @@ impl<'a> PoolRules<'a> {
             .collect()
     }
 
+    /// The unwanted mods of the normal pool that count as one with this one, because they share its
+    /// family. Those of jewels are counted one by one.
+    fn unit(&self, g: usize) -> Vec<usize> {
+        let groups = &self.pool.groups;
+        let unwanted = |x: usize| self.source(x) == Source::Normal && !self.is_target(x);
+        if self.options.jewel || !unwanted(g) {
+            return vec![g];
+        }
+        let own = &groups[g];
+        let same = |x: &usize| {
+            groups[*x].families == own.families && groups[*x].side == own.side && unwanted(*x)
+        };
+        self.groups().filter(same).collect()
+    }
+
     fn clash(&self, a: usize, b: usize) -> bool {
         let normal = |g: usize| self.source(g) == Source::Normal;
         // Mods of jewels can share a family without being tiers of one mod. If neither is wanted
@@ -123,6 +138,7 @@ impl<'a> PoolRules<'a> {
             && self.can_exist(a)
             && self.can_exist(b)
             && self.share_family(a, b)
+            && !self.unit(a).contains(&b)
     }
 
     /// The classes of unwanted mods, and where the state counts the mods of each group.
@@ -137,34 +153,50 @@ impl<'a> PoolRules<'a> {
                 slot_of_group.push(Slot::Target(ti));
                 continue;
             }
-            let tiers = self.tiers(gi);
-            let from_essence = self.essence_groups.contains(&gi);
+            let unit = self.unit(gi);
+            if unit[0] != gi {
+                slot_of_group.push(slot_of_group[unit[0]]);
+                continue;
+            }
+            let tiers = self.tiers(&unit);
+            let from_essence = self.from_essence(&unit);
             if tiers.is_empty() || !(self.can_exist(gi) || from_essence) {
                 // Cannot roll at this item level, or an unwanted special mod; never appears.
                 slot_of_group.push(Slot::Class(usize::MAX));
                 continue;
             }
-            let clashes = conflicts.iter().any(|c| c.0 == gi);
-            let key = self.class_key(gi, tiers, clashes, &starts);
+            let clashes = conflicts.iter().any(|c| unit.contains(&c.0));
+            let key = self.class_key(&unit, tiers, clashes, &starts);
             let key = key.map(|k| (g.side, k));
             let known = keys.iter().position(|k| key.is_some() && *k == key);
             let ci = known.unwrap_or_else(|| {
                 keys.push(key);
                 classes.push(JunkClass {
                     side: g.side,
-                    groups: Vec::new(),
+                    units: Vec::new(),
                 });
                 classes.len() - 1
             });
-            classes[ci].groups.push(gi);
+            classes[ci].units.push(unit);
             slot_of_group.push(Slot::Class(ci));
         }
         (classes, slot_of_group)
     }
 
-    /// `None` if the group gets a class of its own.
-    fn class_key(&self, g: usize, tiers: Tiers, clashes: bool, starts: &[f64]) -> Option<ClassKey> {
-        let from_essence = self.essence_groups.contains(&g);
+    fn from_essence(&self, unit: &[usize]) -> bool {
+        unit.iter().any(|g| self.essence_groups.contains(g))
+    }
+
+    /// `None` if the unit gets a class of its own.
+    fn class_key(
+        &self,
+        unit: &[usize],
+        tiers: Tiers,
+        clashes: bool,
+        starts: &[f64],
+    ) -> Option<ClassKey> {
+        let g = unit[0];
+        let from_essence = self.from_essence(unit);
         let lumped = self.lumped(g);
         if self.from_rune(g) && self.alone(g) {
             Some(ClassKey::Apart(if lumped { vec![] } else { tiers }))
@@ -176,7 +208,7 @@ impl<'a> PoolRules<'a> {
             Some(ClassKey::Apart(vec![]))
         } else if lumped {
             let set = match self.pool.groups[g].side {
-                Side::Prefix => starts.iter().filter(|&&w| w <= self.weight(g)).count(),
+                Side::Prefix => starts.iter().filter(|&&w| w <= self.weight(unit)).count(),
                 Side::Suffix => 0,
             };
             Some(ClassKey::Lumped(set, self.enhanced_by(g, &tiers)))
@@ -185,17 +217,20 @@ impl<'a> PoolRules<'a> {
         }
     }
 
-    fn tiers(&self, g: usize) -> Tiers {
+    fn tiers(&self, unit: &[usize]) -> Tiers {
         let enhanced = |t: &Tier| -> Vec<bool> {
             let catalysts = self.options.catalysts.iter();
             catalysts.map(|c| c.enhances(t)).collect()
         };
-        let tiers = self.pool.groups[g].tiers.iter();
-        tiers
-            // An essence gives its mod at any item level.
-            .filter(|t| t.level <= self.ilvl || self.essence_groups.contains(&g))
+        // An essence gives its mod at any item level.
+        let any_level = self.from_essence(unit);
+        let tiers = unit.iter().flat_map(|&g| &self.pool.groups[g].tiers);
+        let mut tiers: Tiers = tiers
+            .filter(|t| t.level <= self.ilvl || any_level)
             .map(|t| (t.level, t.weight.to_bits(), enhanced(t)))
-            .collect()
+            .collect();
+        tiers.sort_by_key(|t| t.0);
+        tiers
     }
 
     /// Per catalyst: does it enhance a tier of the group? Catalysts for wanted mods of the other side
@@ -227,8 +262,8 @@ impl<'a> PoolRules<'a> {
     }
 
     /// Total weight.
-    fn weight(&self, g: usize) -> f64 {
-        let tiers = self.pool.groups[g].tiers.iter();
+    fn weight(&self, unit: &[usize]) -> f64 {
+        let tiers = unit.iter().flat_map(|&g| &self.pool.groups[g].tiers);
         let tiers = tiers.filter(|t| t.level <= self.ilvl);
         tiers.map(|t| t.weight).sum()
     }
@@ -241,8 +276,9 @@ impl<'a> PoolRules<'a> {
                     let prefix = self.pool.groups[g].side == Side::Prefix;
                     prefix && self.lumped(g) && self.can_exist(g) && !self.is_target(g)
                 };
-                let groups = self.groups().filter(unwanted);
-                first_of_sets(groups.map(|g| self.weight(g)).collect(), sets)
+                let units = self.groups().filter(unwanted).map(|g| (g, self.unit(g)));
+                let units = units.filter(|(g, unit)| unit[0] == *g);
+                first_of_sets(units.map(|(_, unit)| self.weight(&unit)).collect(), sets)
             }
             _ => Vec::new(),
         }

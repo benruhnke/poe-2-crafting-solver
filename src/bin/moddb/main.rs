@@ -566,7 +566,7 @@ mod tests {
                 for t in &g.tiers {
                     let same = |m: &&&Mod| {
                         (&m.family, m.level, m.weight, &m.name, &m.stat)
-                            == (&g.name, t.level, t.weight, &t.name, &t.stat)
+                            == (&g.families[0], t.level, t.weight, &t.name, &t.stat)
                     };
                     assert_eq!(
                         mods.iter().filter(same).count(),

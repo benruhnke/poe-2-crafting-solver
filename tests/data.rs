@@ -5,6 +5,7 @@ mod common;
 use common::oracle::{Item, Oracle};
 use common::*;
 use poe_calc::data::{ModPool, ModRow, Side, UNKNOWN_WEIGHT};
+use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::{EXCLUSIVE_LEVEL, LevelFilter, MARK_LEVEL, Rarity};
 
 /// The rows of the normal pool.
@@ -111,7 +112,11 @@ fn shared_families() {
         clashes(BOOTS),
         [
             (s("Strength"), Side::Suffix, [1, 1, 0]),
-            (s("ReducedAilmentDuration"), Side::Suffix, [0, 1, 1])
+            (
+                s("ReducedAilmentDuration: reduced Shock duration on you"),
+                Side::Suffix,
+                [0, 1, 1]
+            )
         ]
     );
 }
@@ -208,4 +213,56 @@ fn amulet_target_tiers() {
         (75, 300.0, s("(7—8)% increased maximum Life"))
     );
     assert_eq!(best("BaseSpirit"), (54, 400.0, s("+(47—50) to Spirit")));
+}
+
+/// A family can have several mods, each with its own tiers.
+#[test]
+fn mods_of_one_family_are_told_apart() {
+    let pool = real_pool(AMULET);
+    let tiers = |name: &str| -> Vec<(u32, f64, String)> {
+        let g = &pool.groups[pool.group_index(name).unwrap()];
+        assert_eq!(g.families, ["IncreaseSocketedGemLevel"]);
+        let tiers = g.tiers.iter();
+        tiers.map(|t| (t.level, t.weight, t.stat.clone())).collect()
+    };
+    for (kind, first) in [
+        ("Spell", 10),
+        ("Melee", 5),
+        ("Projectile", 5),
+        ("Minion", 5),
+    ] {
+        let text = format!("to Level of all {kind} Skills");
+        let want = [(first, 500.0, 1), (41, 250.0, 2), (75, 100.0, 3)];
+        let want = want.map(|(level, weight, n)| (level, weight, format!("+{n} {text}")));
+        assert_eq!(tiers(&format!("IncreaseSocketedGemLevel: {text}")), want);
+    }
+    // The same mod, although the text differs.
+    let bolts = real_pool(CROSSBOW);
+    let bolts = &bolts.groups[bolts.group_index("AdditionalAmmo").unwrap()];
+    assert_eq!(bolts.tiers.len(), 2);
+}
+
+/// Each tier of a mod is better than the one before.
+#[test]
+fn better_tiers_have_higher_numbers() {
+    let db = ModData::open(&repo_db()).unwrap();
+    let highest = |stat: &str| -> f64 {
+        let numbers = stat.split(|c: char| !(c.is_ascii_digit() || c == '.'));
+        let numbers = numbers.filter_map(|n| n.parse().ok());
+        numbers.fold(1.0, f64::max)
+    };
+    for class in db.solver_classes().unwrap() {
+        if class.category == "Jewels" {
+            continue;
+        }
+        for g in ModPool::from_rows(&db.rows(&class.id).unwrap())
+            .unwrap()
+            .groups
+        {
+            for t in g.tiers.windows(2) {
+                let [a, b] = [&t[0], &t[1]].map(|t| highest(&t.stat));
+                assert!(a <= b && t[0].level <= t[1].level, "{}: {t:?}", class.id);
+            }
+        }
+    }
 }

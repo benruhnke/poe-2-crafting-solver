@@ -41,7 +41,15 @@ use weights::Similar;
 #[derive(Clone, Debug)]
 pub struct JunkClass {
     pub side: Side,
-    pub groups: Vec<usize>,
+    /// What the state counts. Mods of the normal pool that share their family are one entry: at most
+    /// one of them is on the item.
+    pub units: Vec<Vec<usize>>,
+}
+
+impl JunkClass {
+    pub fn groups(&self) -> impl Iterator<Item = usize> + '_ {
+        self.units.iter().flatten().copied()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

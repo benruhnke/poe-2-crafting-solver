@@ -70,12 +70,7 @@ fn labels_are_readable() {
     assert_eq!(label(&b, "MovementVelocity"), "increased Movement Speed");
     for f in ["boots_str", "crossbow", "quiver"] {
         for g in &pool(f).groups {
-            println!(
-                "{f:10} {:50} {}{}",
-                g.name,
-                group_label(g),
-                if is_mixed_group(g) { "  (mixed)" } else { "" }
-            );
+            println!("{f:10} {:50} {}", g.name, group_label(g));
         }
     }
 }

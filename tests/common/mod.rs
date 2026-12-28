@@ -188,7 +188,7 @@ pub fn all_ops(m: &Model, whittle: bool) -> Vec<Op> {
     let shares_class = |gi: usize| {
         m.classes
             .iter()
-            .any(|c| c.groups.len() > 1 && c.groups.contains(&gi))
+            .any(|c| c.units.len() > 1 && c.groups().any(|g| g == gi))
     };
     for (gi, g) in m
         .pool

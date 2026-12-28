@@ -65,7 +65,7 @@ impl Model {
             }
         }
         for (ci, c) in self.classes.iter().enumerate() {
-            let free = c.groups.len() - s.junk[ci] as usize;
+            let free = c.units.len() - s.junk[ci] as usize;
             if free == 0
                 || self.class_blocked(&blocked, ci)
                 || side.is_some_and(|x| x != c.side)
