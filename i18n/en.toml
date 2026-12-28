@@ -11,6 +11,7 @@
 
 # Used in several places.
 [common]
+paste_item = "Paste item"
 discard = "Discard it and start over"
 chance = "Chance"
 cost_to_finish = "Cost to finish"
@@ -80,6 +81,8 @@ cant_craft = "Can't craft along: {reason}. Solve the item again."
 # Page "Target".
 [target]
 base_item = "Base item"
+paste_item_tip = "Make an item like this one: copy it in the game with Ctrl+Alt+C, then press this button or Ctrl+V. This replaces the base and all wanted mods below."
+hide_notes = "Hide"
 item_level = "Item level"
 needs_level = "These mods need {min}"
 use_level = "Use {min}"
@@ -317,7 +320,6 @@ next_base = "Next {base}"
 item_level = "item level {level}"
 set_item = "Set item..."
 set_item_tip = "Enter an item you have or bought, or correct this one. It also shows what an item is worth paying for.\n\nMaking many bases at once? Skip the failures and enter the first one worth keeping."
-paste_item = "Paste item"
 paste_item_tip = "Is an item you found a better start than a new base? Copy it in the game with Ctrl+Alt+C, then press this button or Ctrl+V. The item in progress stays until you confirm."
 mark_this_one = "mark this one"
 empty_slot = "empty"
@@ -481,12 +483,15 @@ unmodifiable = "It can't be modified."
 unidentified = "Identify the item first."
 other_type = "It is of the type {other}, but this plan is for {class}."
 unknown_base = "Unknown base: {title}. Is it a {class}?"
+unknown_type = "The app doesn't know this base: {title}"
 no_details = "The text has no details about the mods. Copy the item with Ctrl+Alt+C in the game to be sure."
 which_fractured = "One mod is fractured, but the text doesn't say which. Tick it below."
 reveal_first = "Reveal its desecrated mod at the Well of Souls first."
 other_ranges = "Read \"{text}\" as \"{known}\", because the database has other ranges."
 not_in_database = "Not in the database, so it counts as an unwanted mod. If it is a wanted one at another tier, replace it below: {text}"
 not_recognised = "Not recognised, add it by hand: {line}"
+left_out = "Left out, because it is not in the database: {text}"
+no_mods = "No mods found in the text. Copy the item with Ctrl+Alt+C in the game."
 
 # Why a target can't be solved.
 [error]

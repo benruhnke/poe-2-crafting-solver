@@ -9,6 +9,7 @@ mod finish;
 mod icons;
 mod market;
 mod overview;
+mod paste;
 mod plan;
 mod style;
 mod target;
@@ -239,7 +240,7 @@ impl App {
         let solved = app.list.first().map(|e| (time(&e.path), &e.header.problem));
         let unsolved = app.unsolved.first().map(|(path, p)| (time(path), p));
         if let Some((_, last)) = solved.into_iter().chain(unsolved).max_by_key(|x| x.0) {
-            app.target.problem = last.clone();
+            app.target.show(last.clone());
         }
         app
     }
@@ -310,7 +311,7 @@ impl App {
                 {
                     problem.base = chosen.clone();
                 }
-                self.target.problem = problem.clone();
+                self.target.show(problem.clone());
                 let craft =
                     CraftScreen::new(data, solution.clone(), path.with_extension("craft.json"));
                 self.open = Some(Open {
@@ -579,7 +580,7 @@ impl App {
             self.message = self.view.save(&self.cache.dir).err();
         }
         if let Some(p) = edit {
-            self.target.problem = p;
+            self.target.show(p);
             self.tab = Tab::Target;
         }
         if let Some(p) = load {
@@ -735,7 +736,7 @@ impl eframe::App for App {
                                 self.view.bases.insert(stem(&o.path), p.base.clone());
                                 self.message = self.view.save(&self.cache.dir).err();
                             }
-                            self.target.problem = p;
+                            self.target.show(p);
                         }
                     }
                     Some(Request::Prices) => self.market.refresh(&ctx),

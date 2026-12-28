@@ -1,6 +1,7 @@
 //! Craft along screen: shows the item and the best next action, and asks what the game did.
 
 use crate::icons;
+use crate::paste;
 use crate::style::{self, money, muted, number, percent};
 use eframe::egui::{self, Color32, RichText, Ui};
 use poe_calc::craft::{
@@ -8,7 +9,7 @@ use poe_calc::craft::{
     Outcome, SideRef, Step, Worth, side_name,
 };
 use poe_calc::data::{Side, Source};
-use poe_calc::import::{is_item, read_item};
+use poe_calc::import::read_item;
 use poe_calc::model::{ALDUR_RUNE, MARK_GRADES, Op, POOL_RUNE, SUFFIX_RUNE};
 use poe_calc::problem::{EssenceMod, GameData, Recipe, group_label};
 use poe_calc::repeat::Repeat;
@@ -359,15 +360,7 @@ impl CraftScreen {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, data: &GameData) {
-        let pasted = ui.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Paste(text) => Some(text.clone()),
-                _ => None,
-            })
-        });
-        // Other texts can be meant for a text field.
-        let typing = ui.ctx().egui_wants_keyboard_input();
-        if let Some(text) = pasted.filter(|t| is_item(t) || !typing) {
+        if let Some(text) = paste::pasted(ui) {
             self.paste(&text, data);
         }
         if let Some(e) = &self.error {
@@ -467,14 +460,8 @@ impl CraftScreen {
                     self.notes.clear();
                     self.paste_error = None;
                 }
-                if self.view.pending.is_none()
-                    && ui
-                        .button(tr!("craft.paste_item"))
-                        .on_hover_text(tr!("craft.paste_item_tip"))
-                        .clicked()
-                {
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                if self.view.pending.is_none() {
+                    paste::button(ui, tr!("craft.paste_item_tip"));
                 }
             });
         });
