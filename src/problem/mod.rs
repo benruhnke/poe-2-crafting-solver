@@ -29,7 +29,7 @@ pub use recipes::{
     RARE_BASE_ITEM, Recipe, base_item,
 };
 pub use solve::{Solved, solve, solve_with};
-pub use texts::group_label;
+pub use texts::{group_label, label_with_side};
 pub use transform::{ALDUR_RUNES, ELEMENTS, FLUXES, SUFFIX_RUNE_ITEM};
 
 use crate::moddata::BaseItem;

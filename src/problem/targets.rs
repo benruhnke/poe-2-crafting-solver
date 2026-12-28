@@ -1,7 +1,7 @@
 //! The wanted mods for the model, and which of them it doesn't tell apart.
 
 use super::transform::same_flux;
-use super::{EssenceMod, GameData, ItemClass, Line, Problem, Tuning, group_label};
+use super::{EssenceMod, GameData, ItemClass, Line, Problem, Tuning, group_label, label_with_side};
 use crate::data::{Exclusive, Group, ModPool, Prices, Source, Tier};
 use crate::moddata::CatalystInfo;
 use crate::model::{Conversion, Requirement, TargetMod};
@@ -68,6 +68,16 @@ impl Problem {
                     count: l.count,
                 });
             }
+        }
+        // The prefix and the suffix of one name must not look the same.
+        let side = |t: &TargetMod| pool.groups[t.group].side;
+        let both = |t: &TargetMod| {
+            let mut others = targets.iter();
+            others.any(|o| o.label == t.label && side(o) != side(t))
+        };
+        let both: Vec<usize> = (0..targets.len()).filter(|&i| both(&targets[i])).collect();
+        for i in both {
+            targets[i].label = label_with_side(&pool.groups[targets[i].group]);
         }
         // Those that share a family with a special mod have to be told apart, and so do different
         // normal mods of a family.

@@ -1,7 +1,9 @@
 //! Reading the texts of mods.
 
 use super::transform::TRANSFORMED;
+use crate::craft::side_name;
 use crate::data::{Group, Source, without_numbers};
+use crate::tr;
 
 /// Only the numbers of a stat, e.g. "41 45".
 pub(super) fn numbers(stat: &str) -> String {
@@ -54,6 +56,11 @@ pub fn group_label(g: &Group) -> String {
             })
             .collect();
     parts.join(", ").replace(" ,", ",")
+}
+
+/// The same with its side. Some mods exist as a prefix and as a suffix, like item rarity on rings.
+pub fn label_with_side(g: &Group) -> String {
+    tr!("common.with_side", mod = group_label(g), side = side_name(g.side))
 }
 
 /// A stat without spaces and punctuation, to compare texts from different sources.
