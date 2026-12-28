@@ -1,26 +1,22 @@
 //! Overview screen: what a solution costs, what to buy, and how the plan works.
 
-use crate::craft::{number_int, worth_buying};
+mod example;
+mod offers;
+
+use crate::craft::{CraftScreen, number_int};
 use crate::finish::FinishCard;
 use crate::icons;
 use crate::plan;
 use crate::style::{self, money, muted, number, percent};
 use crate::target::base_picker;
 use eframe::egui::{self, RichText, Ui};
-use poe_calc::craft::{FracturedStart, Item, MagicStart};
+use example::example;
+use offers::{Offers, Start};
 use poe_calc::data::{Group, Source};
-use poe_calc::model::Rarity;
-use poe_calc::problem::{GameData, LOCK, Problem, Recipe, start_rarity};
+use poe_calc::problem::{GameData, ItemClass, LOCK, Problem};
 use poe_calc::solution::Header;
 use poe_calc::tr;
 use poe_calc::trade;
-
-/// An item from the tables, to start a craft with.
-pub struct Start {
-    pub item: Item,
-    /// How many unwanted mods it has besides.
-    pub unwanted: usize,
-}
 
 /// What a search on the trade site needs besides the solution.
 pub struct Trade<'a> {
@@ -33,152 +29,141 @@ pub struct Trade<'a> {
     pub typed: &'a mut String,
 }
 
-/// Room for a price limit in the tables of items to buy.
-const LIMIT_WIDTH: f32 = 98.0;
-
-/// Returns an item if the player wants to start a craft with it.
-#[allow(clippy::too_many_arguments)]
+/// Returns an item if the player wants to start a craft with it. Without `craft`, what depends on
+/// the details of the solution is left out.
 pub fn ui(
     ui: &mut Ui,
     h: &Header,
-    recipes: &[Recipe],
-    starts: &[MagicStart],
-    fractured: &[FracturedStart],
+    craft: Option<&CraftScreen>,
     finish: &mut FinishCard,
     data: &GameData,
     trade: Trade,
 ) -> Option<Start> {
-    let mut start = None;
-    // A change counts from the next frame on.
-    let base = trade.base.clone();
-    let league = trade.league;
-    let search = |wanted: &trade::Wanted| {
-        let problem = Problem {
-            base: base.clone(),
-            ..h.problem.clone()
-        };
-        trade::link(data.class(&problem.class)?, &problem, wanted, league)
-    };
-    let search = |ui: &mut Ui, wanted: trade::Wanted| {
-        trade_button(ui, true, league, search(&wanted));
-    };
-    let (o, div) = (&h.overview, h.divine);
-    let no_weights = data.class(&h.problem.class).is_ok_and(|class| {
-        let wanted = |g: &Group| {
-            let mut mods = h.problem.lines.iter().flat_map(|l| &l.mods);
-            mods.any(|w| w.group == g.name)
-        };
-        let mut groups = class.pool.groups.iter();
-        groups.any(|g| g.source == Source::Bloodforged && wanted(g))
-    });
+    let class = data.class(&h.problem.class).ok();
+    let mut offers = Offers::new(h, data, &trade);
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            ui.columns(4, |cols| {
-                let cards = [
-                    (
-                        tr!("overview.average"),
-                        o.expected,
-                        tr!("overview.average_note"),
-                    ),
-                    (tr!("overview.lucky"), o.p10, tr!("overview.lucky_note")),
-                    (
-                        tr!("overview.median"),
-                        o.median,
-                        tr!("overview.median_note"),
-                    ),
-                    (tr!("overview.unlucky"), o.p90, tr!("overview.unlucky_note")),
-                ];
-                for (i, (ui, (name, cost, note))) in cols.iter_mut().zip(cards).enumerate() {
-                    style::card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            muted(ui, name).on_hover_text(note);
-                            if no_weights && i == 0 {
-                                style::warning(ui, tr!("target.no_weights_tip"));
-                            }
-                        });
-                        icons::price(ui, "", cost, div, |t| t.size(25.0).strong())
-                            .on_hover_text(note);
-                    });
-                }
-            });
+            costs(ui, h, class.is_some_and(|c| no_weights(c, &h.problem)));
             bases(ui, h);
             normal_base(ui, h, data, trade);
             if SHOW_EXAMPLE {
                 example(ui, h);
             }
-            magic_starts(ui, h, starts, &search, &mut start);
-            fractured_starts(ui, h, fractured, &search, &mut start);
-            let shopping = |ui: &mut Ui| {
-                style::card(ui, |ui| {
-                    style::title_info(ui, tr!("overview.shopping"), tr!("overview.shopping_tip"));
-                    style::table(ui, "shopping", h.overview.expected.to_bits())
-                        .num_columns(4)
-                        .min_col_width(22.0)
-                        .striped(true)
-                        .spacing([10.0, 4.0])
-                        .show(ui, |ui| {
-                            for p in o.shopping.iter().filter(|p| {
-                                p.count * p.price >= 0.002 * o.expected || p.count >= 1.0
-                            }) {
-                                ui.label(number(p.count));
-                                if icons::icon(ui, &p.item, icons::SMALL).is_none() {
-                                    ui.label("");
-                                }
-                                ui.label(&p.item);
-                                icons::price(ui, "", p.count * p.price, div, style::quiet);
-                                ui.end_row();
-                            }
-                        });
-                });
-            };
-            let discards = |ui: &mut Ui| {
-                style::card(ui, |ui| {
-                    let tip = tr!("overview.discards_tip", count = number(o.total_discards));
-                    style::title_info(ui, tr!("overview.discards"), &tip);
-                    let w = ui.available_width() - 100.0;
-                    style::table(ui, "discards", h.overview.expected.to_bits())
-                        .num_columns(2)
-                        .striped(true)
-                        .spacing([14.0, 5.0])
-                        .show(ui, |ui| {
-                            for (what, n) in o.discards.iter().filter(|d| d.1 >= 0.01) {
-                                ui.label(number(*n));
-                                wrapped(ui, what, w);
-                                ui.end_row();
-                            }
-                        });
-                });
-            };
+            if let Some(craft) = craft {
+                offers.magic(ui, &craft.starts);
+                offers.fractured(ui, &craft.fractured);
+            }
             // One above the other if there is no room side by side.
             if ui.available_width() < 760.0 {
-                shopping(ui);
-                discards(ui);
+                style::card(ui, |ui| shopping(ui, h));
+                style::card(ui, |ui| discards(ui, h));
             } else {
                 ui.columns(2, |cols| {
-                    shopping(&mut cols[0]);
-                    discards(&mut cols[1]);
+                    style::card(&mut cols[0], |ui| shopping(ui, h));
+                    style::card(&mut cols[1], |ui| discards(ui, h));
                 });
             }
-            plan::ui(ui, h, recipes, data.class(&h.problem.class).ok());
+            plan::ui(ui, h, craft.map_or(&[], CraftScreen::recipes), class);
             lock_value(ui, h);
             finish.ui(ui, h, data);
-            muted(
-                ui,
-                tr!(
-                    "overview.prices",
-                    source = h.price_label,
-                    divine = number(div)
-                ),
-            )
-            .on_hover_text(tr!(
+            let divine = number(h.divine);
+            let source = tr!("overview.prices", source = h.price_label, divine = divine);
+            muted(ui, source).on_hover_text(tr!(
                 "overview.solver_facts",
                 states = number(h.states as f64),
                 seconds = format!("{:.0}", h.solve_seconds),
-                crafts = number(o.runs as f64)
+                crafts = number(h.overview.runs as f64)
             ));
         });
-    start
+    offers.start
+}
+
+/// Does the target want a bloodforged mod? Nobody knows how likely those are.
+fn no_weights(class: &ItemClass, target: &Problem) -> bool {
+    let wanted = |g: &Group| {
+        let mut mods = target.lines.iter().flat_map(|l| &l.mods);
+        mods.any(|w| w.group == g.name)
+    };
+    let mut groups = class.pool.groups.iter();
+    groups.any(|g| g.source == Source::Bloodforged && wanted(g))
+}
+
+/// What an item costs on average, with luck and without.
+fn costs(ui: &mut Ui, h: &Header, no_weights: bool) {
+    let o = &h.overview;
+    let cards = [
+        (
+            tr!("overview.average"),
+            o.expected,
+            tr!("overview.average_note"),
+        ),
+        (tr!("overview.lucky"), o.p10, tr!("overview.lucky_note")),
+        (
+            tr!("overview.median"),
+            o.median,
+            tr!("overview.median_note"),
+        ),
+        (tr!("overview.unlucky"), o.p90, tr!("overview.unlucky_note")),
+    ];
+    ui.columns(cards.len(), |cols| {
+        for (i, (ui, (name, cost, note))) in cols.iter_mut().zip(cards).enumerate() {
+            style::card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    muted(ui, name).on_hover_text(note);
+                    if no_weights && i == 0 {
+                        style::warning(ui, tr!("target.no_weights_tip"));
+                    }
+                });
+                icons::price(ui, "", cost, h.divine, |t| t.size(25.0).strong()).on_hover_text(note);
+            });
+        }
+    });
+}
+
+/// What to buy for a craft.
+fn shopping(ui: &mut Ui, h: &Header) {
+    let o = &h.overview;
+    style::title_info(ui, tr!("overview.shopping"), tr!("overview.shopping_tip"));
+    style::table(ui, "shopping", o.expected.to_bits())
+        .num_columns(4)
+        .min_col_width(22.0)
+        .striped(true)
+        .spacing([10.0, 4.0])
+        .show(ui, |ui| {
+            for p in &o.shopping {
+                let cost = p.count * p.price;
+                if cost < 0.002 * o.expected && p.count < 1.0 {
+                    continue;
+                }
+                ui.label(number(p.count));
+                if icons::icon(ui, &p.item, icons::SMALL).is_none() {
+                    ui.label("");
+                }
+                ui.label(&p.item);
+                icons::price(ui, "", cost, h.divine, style::quiet);
+                ui.end_row();
+            }
+        });
+}
+
+/// Which items are given up.
+fn discards(ui: &mut Ui, h: &Header) {
+    let o = &h.overview;
+    let tip = tr!("overview.discards_tip", count = number(o.total_discards));
+    style::title_info(ui, tr!("overview.discards"), &tip);
+    let w = ui.available_width() - 100.0;
+    style::table(ui, "discards", o.expected.to_bits())
+        .num_columns(2)
+        .striped(true)
+        .spacing([14.0, 5.0])
+        .show(ui, |ui| {
+            for (what, n) in o.discards.iter().filter(|d| d.1 >= 0.01) {
+                ui.label(number(*n));
+                wrapped(ui, what, w);
+                ui.end_row();
+            }
+        });
 }
 
 /// The base that a craft normally starts with: another choice with the same solution, and a search
@@ -244,121 +229,6 @@ fn bases(ui: &mut Ui, h: &Header) {
 /// Hidden for now: it didn't help much (Ben, 2026-12-26).
 const SHOW_EXAMPLE: bool = false;
 
-/// The last item of a typical craft, step by step.
-fn example(ui: &mut Ui, h: &Header) {
-    style::card(ui, |ui| {
-        style::title_info(ui, tr!("overview.example"), tr!("overview.example_tip"));
-        let w = ui.available_width() - 300.0;
-        style::table(ui, "example", h.overview.expected.to_bits())
-            .num_columns(5)
-            .striped(true)
-            .spacing([14.0, 6.0])
-            .show(ui, |ui| {
-                for t in [
-                    "",
-                    tr!("overview.item"),
-                    tr!("overview.do_this"),
-                    tr!("overview.goes_this_way"),
-                    tr!("common.cost_to_finish"),
-                ] {
-                    muted(ui, t);
-                }
-                ui.end_row();
-                for (i, s) in h.overview.example.iter().enumerate() {
-                    muted(ui, format!("{}", i + 1));
-                    wrapped(ui, &s.item, 0.6 * w);
-                    ui.scope(|ui| {
-                        ui.visuals_mut().override_text_color = Some(style::GOLD);
-                        wrapped(ui, style::action_name(&s.action), 0.4 * w);
-                    });
-                    ui.label(percent(s.chance));
-                    ui.label(money(s.remaining, h.divine));
-                    ui.end_row();
-                }
-                ui.label("");
-                ui.label(
-                    RichText::new(tr!("overview.finished"))
-                        .strong()
-                        .color(style::GOOD),
-                );
-                ui.end_row();
-            });
-    });
-}
-
-/// What a craft usually starts from.
-fn ordinary_base(h: &Header) -> &'static str {
-    match start_rarity(h.actions.iter().map(String::as_str)) {
-        Rarity::Normal => tr!("overview.normal_base"),
-        Rarity::Magic => tr!("overview.magic_base"),
-        Rarity::Rare => tr!("overview.rare_base"),
-    }
-}
-
-/// Magic items to buy instead of the usual base.
-fn magic_starts(
-    ui: &mut Ui,
-    h: &Header,
-    starts: &[MagicStart],
-    search: &dyn Fn(&mut Ui, trade::Wanted),
-    start: &mut Option<Start>,
-) {
-    if !starts.iter().any(worth_buying) {
-        return;
-    }
-    style::card(ui, |ui| {
-        style::title_info(
-            ui,
-            tr!("overview.magic"),
-            &tr!("overview.magic_tip", base = ordinary_base(h)),
-        );
-        let cell = if ui.available_width() > 700.0 {
-            220.0
-        } else {
-            150.0
-        };
-        let w = ui.available_width() - 2.0 * (cell + 20.0);
-        style::table(ui, "starts", h.overview.expected.to_bits())
-            .num_columns(3)
-            .striped(true)
-            .spacing([14.0, 5.0])
-            .show(ui, |ui| {
-                for t in [
-                    tr!("overview.magic_with"),
-                    tr!("overview.no_other_mod"),
-                    tr!("overview.with_unwanted_mod"),
-                ] {
-                    muted(ui, t);
-                }
-                ui.end_row();
-                for s in starts.iter().filter(|s| worth_buying(s)) {
-                    wrapped(ui, &s.mods.join(tr!("overview.and")), w);
-                    let prices = [Some(s.price), s.price_with_unwanted];
-                    for (unwanted, price) in prices.into_iter().enumerate() {
-                        offer_cell(ui, cell, |ui| match price {
-                            Some(x) if x >= 0.1 => {
-                                limit(ui, x, h.divine);
-                                start_button(ui, &s.item, unwanted, start);
-                                let wanted = trade::Wanted {
-                                    mods: &s.alternatives,
-                                    fractured: false,
-                                    // With the unwanted mod a Magic item is full.
-                                    max_mods: (unwanted == 0).then_some(s.mods.len()),
-                                };
-                                search(ui, wanted);
-                            }
-                            Some(_) => {
-                                muted(ui, tr!("overview.not_worth_it"));
-                            }
-                            None => {}
-                        });
-                    }
-                    ui.end_row();
-                }
-            });
-    });
-}
-
 /// What Hinekora's Lock is worth for this target.
 fn lock_value(ui: &mut Ui, h: &Header) {
     let Some(l) = &h.overview.lock else { return };
@@ -393,131 +263,6 @@ fn lock_value(ui: &mut Ui, h: &Header) {
             limit = money(l.limit)
         ));
     });
-}
-
-/// Rare items with one fractured mod to buy instead of a base.
-fn fractured_starts(
-    ui: &mut Ui,
-    h: &Header,
-    starts: &[FracturedStart],
-    search: &dyn Fn(&mut Ui, trade::Wanted),
-    start: &mut Option<Start>,
-) {
-    let Some(first) = starts.first() else {
-        return;
-    };
-    // Nobody sells one for less than the cheapest usual price.
-    let worth = |price: f64| price >= 1.0;
-    style::card(ui, |ui| {
-        let base = ordinary_base(h);
-        style::title_info(
-            ui,
-            tr!("overview.fractured"),
-            &tr!("overview.fractured_tip", base = base),
-        );
-        let (rows, rest): (Vec<_>, Vec<_>) = starts.iter().partition(|s| worth(s.offers[0].price));
-        if rows.is_empty() {
-            muted(ui, tr!("overview.fractured_none"));
-            return;
-        }
-        let columns = first.offers.len();
-        let gaps = 14.0 * columns as f32;
-        let w = ui.available_width() - gaps;
-        let cell = 0.76 * w / columns as f32;
-        style::table(ui, "fractured", h.overview.expected.to_bits())
-            .num_columns(1 + columns)
-            .striped(true)
-            .spacing([14.0, 6.0])
-            .show(ui, |ui| {
-                muted(ui, tr!("overview.fractured_mod"));
-                for (i, o) in first.offers.iter().enumerate() {
-                    let head: String = match o.unwanted {
-                        0 => tr!("overview.no_other_mod").into(),
-                        n if i + 1 == columns => tr!("overview.fractured_full", count = n),
-                        n => tr!("overview.fractured_unwanted", count = n),
-                    };
-                    ui.scope(|ui| {
-                        ui.set_width(cell);
-                        ui.add(egui::Label::new(style::quiet(RichText::new(head))).wrap());
-                    });
-                }
-                ui.end_row();
-                for s in rows {
-                    wrapped(ui, &s.fractured, 0.22 * w);
-                    for (i, o) in s.offers.iter().enumerate() {
-                        offer_cell(ui, cell, |ui| {
-                            if !worth(o.price) {
-                                muted(ui, tr!("overview.not_worth_it"));
-                                return;
-                            }
-                            let step = style::action_name(&h.actions[o.action]);
-                            limit(ui, o.price, h.divine)
-                                .on_hover_text(tr!("overview.first_step", step = step));
-                            start_button(ui, &s.item, o.unwanted, start);
-                            let wanted = trade::Wanted {
-                                mods: std::slice::from_ref(&s.alternatives),
-                                fractured: true,
-                                max_mods: (i + 1 < columns).then_some(1 + o.unwanted),
-                            };
-                            search(ui, wanted);
-                        });
-                    }
-                    ui.end_row();
-                }
-            });
-        if !rest.is_empty() {
-            let names: Vec<&str> = rest.iter().map(|s| s.fractured.as_str()).collect();
-            muted(ui, tr!("overview.fractured_rest", mods = names.join(", ")));
-        }
-    });
-}
-
-/// A price with its buttons in a table; the buttons go below the price if there is no room.
-fn offer_cell(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
-    let add = |ui: &mut Ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(5.0, 4.0);
-        add(ui);
-    };
-    if width >= 210.0 {
-        ui.horizontal(|ui| {
-            ui.set_min_width(width);
-            add(ui);
-        });
-    } else {
-        ui.vertical(|ui| {
-            ui.set_width(width);
-            ui.horizontal_wrapped(add);
-        });
-    }
-}
-
-/// Up to which price an item is worth buying. As wide in every row, so that the buttons after it line
-/// up.
-fn limit(ui: &mut Ui, price: f64, divine: f64) -> egui::Response {
-    let layout = egui::Layout::left_to_right(egui::Align::Center);
-    let size = egui::vec2(LIMIT_WIDTH, style::LINE);
-    let r = ui.allocate_ui_with_layout(size, layout, |ui| {
-        ui.set_min_width(LIMIT_WIDTH);
-        icons::price(ui, tr!("overview.below"), price, divine, |t| t)
-    });
-    if ui.layout().main_wrap() {
-        ui.end_row();
-    }
-    r.inner
-}
-
-fn start_button(ui: &mut Ui, item: &Item, unwanted: usize, start: &mut Option<Start>) {
-    let tip = tr!("overview.start_tip");
-    if ui
-        .add(style::small_button(tr!("overview.start")))
-        .on_hover_text(tip)
-        .clicked()
-    {
-        *start = Some(Start {
-            item: item.clone(),
-            unwanted,
-        });
-    }
 }
 
 /// Opens a search in the browser.
