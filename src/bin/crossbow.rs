@@ -395,6 +395,8 @@ fn main() -> Result<(), String> {
                 vec![]
             },
             catalysts: vec![],
+            split_by_side: false,
+            prefix_sets: None,
             max_quality: 20,
             max_affixes: NORMAL_AFFIXES,
             jewel: false,
@@ -1137,6 +1139,8 @@ mod tests {
             exclusive_weight: 1000.0,
             level_cuts: LEVEL_CUTS.to_vec(),
             catalysts: vec![],
+            split_by_side: false,
+            prefix_sets: None,
             max_quality: 20,
             max_affixes: NORMAL_AFFIXES,
             jewel: false,

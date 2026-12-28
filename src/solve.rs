@@ -216,14 +216,15 @@ impl Mdp {
         actions: &[Action],
         control: Arc<Control>,
     ) -> Result<Mdp, String> {
-        Self::build_from(model, actions, &[], control)
+        Self::build_from(model, actions, f64::INFINITY, &[], control)
     }
 
     /// Like `build_with`, with every state that can be reached from `more`, too. Those don't change
-    /// what the best plan from the start state costs.
+    /// what the best plan from the start state costs. Leaves out actions that cost more than `most`.
     pub fn build_from(
         model: &Model,
         actions: &[Action],
+        most: f64,
         more: &[State],
         control: Arc<Control>,
     ) -> Result<Mdp, String> {
@@ -252,6 +253,7 @@ impl Mdp {
                 actions
                     .iter()
                     .enumerate()
+                    .filter(|(_, a)| a.cost <= most)
                     .filter_map(|(ai, a)| model.apply(s, &a.op).map(|d| (ai, d)))
                     .collect(),
             )
@@ -718,16 +720,22 @@ impl Mdp {
     /// Intermediate policies are evaluated roughly. Once they stop improving, the last steps use
     /// the tight tolerance, so the result does not depend on the rough phase.
     pub fn optimize(&self, init: Policy) -> Result<(Policy, Vec<f64>, usize), String> {
-        let b = self.optimize_from(init, Back::Same(0.0))?;
+        let b = self.optimize_from(init, None, Back::Same(0.0))?;
         Ok((b.policy, b.values, b.iterations))
     }
 
-    /// Like `optimize`, for a cost of returning to the start state.
-    pub fn optimize_from(&self, init: Policy, back: Back) -> Result<Best, String> {
+    /// Like `optimize`, for a cost of returning to the start state. `guess` is the cycle of a policy
+    /// like `init`, which saves time.
+    pub fn optimize_from(
+        &self,
+        init: Policy,
+        guess: Option<Cycle>,
+        back: Back,
+    ) -> Result<Best, String> {
         let all = vec![true; self.states.len()];
         let own_cost = |_: usize, c: &Choice| c.cost;
         let mut pol = init;
-        let mut warm = None;
+        let mut warm = guess;
         let mut tol = TIGHT;
         let mut finishing = false;
         let mut last = f64::INFINITY;
@@ -796,13 +804,14 @@ impl Mdp {
     pub fn optimize_with_lock(
         &mut self,
         init: Policy,
+        guess: Option<Cycle>,
         rule: &LockRule,
         model: &Model,
         back: Back,
     ) -> Result<Best, String> {
         // Choices from an earlier call stay: they belong to its policy, and are still possible.
         self.open_locks.clear();
-        let mut best = self.optimize_from(init, back)?;
+        let mut best = self.optimize_from(init, guess, back)?;
         for _ in 0..200 {
             self.control.check()?;
             let better: Vec<(usize, Use)> = (0..self.states.len())
@@ -824,7 +833,7 @@ impl Mdp {
                 }
             }
             let iterations = best.iterations;
-            best = self.optimize_from(best.policy, back)?;
+            best = self.optimize_from(best.policy, Some(best.cycle), back)?;
             best.iterations += iterations;
         }
         Err("the use of Hinekora's Lock did not settle".into())

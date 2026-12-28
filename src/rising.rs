@@ -10,7 +10,7 @@
 //! changes with u, but only slowly, so a few plans are enough for thousands of bases:
 //! `Plans::find` adds plans until more of them can't lower the cost noticeably.
 
-use crate::solve::{Back, Best, Mdp, Policy};
+use crate::solve::{Back, Best, Cycle, Mdp, Policy};
 use crate::tr;
 use serde::{Deserialize, Serialize};
 
@@ -217,28 +217,29 @@ pub struct Plans {
 }
 
 impl Plans {
-    /// `solve(policy to begin with, cost of a return, number of the plan)`. `earlier` are plans for
+    /// `solve(policy to begin with and its cycle, cost of a return, number of the plan)`. `earlier` are plans for
     /// nearly the same model.
     pub fn find(
         prices: &[f64],
-        first: Policy,
+        first: (Policy, Cycle),
         earlier: Option<Plans>,
         start: usize,
-        mut solve: impl FnMut(Policy, Back, usize) -> Result<Best, String>,
+        mut solve: impl FnMut((Policy, Cycle), Back, usize) -> Result<Best, String>,
     ) -> Result<Plans, String> {
         let more = prices[prices.len() - 1] - prices[0];
         let mut best: Vec<Best> = Vec::new();
         // Every cost of a new start is between those of a craft where all bases cost as much as the
         // cheapest one, and as much as the last one.
         let mut known = earlier.map_or(vec![], |e| e.best);
-        let last = known.pop().map_or_else(|| first.clone(), |b| b.policy);
+        let last = known.pop();
+        let last = last.map_or_else(|| first.clone(), |b| (b.policy, b.cycle));
         for (i, b) in known.into_iter().enumerate() {
             let back = if i == 0 {
                 Back::Same(0.0)
             } else {
                 Back::Cost(b.back)
             };
-            best.push(solve(b.policy, back, i + 1)?);
+            best.push(solve((b.policy, b.cycle), back, i + 1)?);
         }
         if best.is_empty() {
             best.push(solve(first, Back::Same(0.0), 1)?);
@@ -258,7 +259,7 @@ impl Plans {
                 .min_by(|a, b| (a.back - back).abs().total_cmp(&(b.back - back).abs()))
                 .expect("a plan");
             best.push(solve(
-                near.policy.clone(),
+                (near.policy.clone(), near.cycle.clone()),
                 Back::Cost(back),
                 best.len() + 1,
             )?);

@@ -17,7 +17,7 @@ use crate::model::{
 };
 use crate::prices::PriceSet;
 use crate::rising::{Plans, Rising};
-use crate::solve::{Back, Control, Mdp, Policy};
+use crate::solve::{Back, Control, Cycle, Mdp, Policy, Progress};
 use crate::tr;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -743,6 +743,14 @@ pub struct Problem {
 
 /// Part of the key of solutions that only count similar mods. Older ones tell them apart.
 pub const SIMILAR_RULE: &str = "similar mods are counted\n";
+/// The same for `Tuning::split_by_side`.
+pub const SIDE_RULE: &str = "catalysts split unwanted mods by side\n";
+/// The same for `Detail::Fine` with `PREFIX_SETS`.
+pub const SETS_RULE: &str = "sets of unwanted prefixes\n";
+/// More sets change the cost by about 0.02%, and need many times the states.
+const PREFIX_SETS: usize = 4;
+/// With more combinations of mods than this (`Model::mod_kinds`), there are fewer sets.
+const MAX_KINDS: usize = 3000;
 
 /// Modelling choices that follow from the problem. Tests change them to repeat older results.
 #[derive(Clone, Debug)]
@@ -756,6 +764,12 @@ pub struct Tuning {
     /// Only count similar mods of a line, although their weights differ, until there are at most this
     /// many combinations of wanted mods.
     pub max_kinds: Option<usize>,
+    /// See `ModelOptions::split_by_side`.
+    pub split_by_side: bool,
+    /// See `ModelOptions::prefix_sets`.
+    pub prefix_sets: Option<usize>,
+    /// Leave out actions that cost more than giving up the item. The result is the same.
+    pub skip_expensive: bool,
     /// Use only these essences.
     pub only_essences: Option<Vec<&'static str>>,
 }
@@ -809,7 +823,7 @@ impl Problem {
         prices.dedup();
         // Of the base item only the affix limits and the rarity matter, and with catalysts the maximum quality.
         let quality = match self.max_quality(class)? {
-            q if q != NORMAL_QUALITY && !self.catalysts(class).is_empty() => {
+            q if q != NORMAL_QUALITY && !self.catalysts(data, class).is_empty() => {
                 format!("maximum quality {q}\n")
             }
             _ => String::new(),
@@ -859,6 +873,12 @@ impl Problem {
             .is_empty()
         {
             rules += SIMILAR_RULE;
+        }
+        if !self.catalysts(data, class).is_empty() {
+            rules += SIDE_RULE;
+        }
+        if self.detail == Detail::Fine {
+            rules += SETS_RULE;
         }
         // Older solutions only know what to do with a bought fractured item if they could make one.
         let fractured = if self.makes_fractured(class) {
@@ -1495,11 +1515,15 @@ impl Problem {
         Tuning {
             lump_prefix: self.detail == Detail::Fast && unwanted(Side::Prefix) > 2,
             lump_suffix: unwanted(Side::Suffix) > 2,
-            all_families: self.detail == Detail::Fine,
+            // It changes the cost by about 0.001%.
+            all_families: false,
             max_kinds: Some(match self.detail {
                 Detail::Fast => 400,
                 Detail::Fine => 3000,
             }),
+            split_by_side: true,
+            prefix_sets: Some(PREFIX_SETS),
+            skip_expensive: true,
             refine_picks: true,
             only_essences: None,
         }
@@ -1567,7 +1591,7 @@ impl Problem {
             .flat_map(|l| &l.mods)
             .any(|w| w.group == g.name);
         let useful = self.methods.essences
-            && !self.catalysts(class).is_empty()
+            && !self.catalysts(data, class).is_empty()
             && self.max_quality(class)? < QUALITY_CAP
             && !wanted
             && needed < self.max_affixes(class)?[g.side as usize]
@@ -1596,7 +1620,7 @@ impl Problem {
         qualities.retain(|&q| q <= top);
         qualities.sort_unstable();
         qualities.dedup();
-        let catalysts = self.catalysts(class);
+        let catalysts = self.catalysts(data, class);
         let all = catalysts.iter().flat_map(|c| {
             qualities.iter().map(|&quality| {
                 let use_of = Catalyst {
@@ -1610,19 +1634,31 @@ impl Problem {
         Ok(all.collect())
     }
 
-    /// Catalysts worth offering: those that enhance a wanted mod.
-    pub fn catalysts<'a>(&self, class: &'a ItemClass) -> Vec<&'a CatalystInfo> {
-        let mut out: Vec<_> = class.catalysts.iter().collect();
-        out.retain(|c| {
-            let enhanced = |w: &Wanted| {
-                let groups = class.pool.groups.iter();
-                groups
-                    .filter(|g| g.name == w.group && g.source == Source::Normal)
-                    .any(|g| g.tiers.iter().any(|t| t.tags.contains(&c.tag)))
-            };
-            self.methods.catalysts && self.lines.iter().flat_map(|l| &l.mods).any(enhanced)
-        });
-        out
+    /// Catalysts worth offering: those that enhance a wanted mod. If several enhance the same ones,
+    /// only the cheapest. The unwanted mods that they enhance differ, but that matters little, and
+    /// each catalyst splits the unwanted mods further.
+    pub fn catalysts<'a>(&self, data: &GameData, class: &'a ItemClass) -> Vec<&'a CatalystInfo> {
+        if !self.methods.catalysts {
+            return Vec::new();
+        }
+        let wanted = |g: &&Group| {
+            let mut mods = self.lines.iter().flat_map(|l| &l.mods);
+            g.source == Source::Normal && mods.any(|w| w.group == g.name)
+        };
+        let groups = class.pool.groups.iter().filter(wanted);
+        let tiers: Vec<&Tier> = groups.flat_map(|g| &g.tiers).collect();
+        let price = |c: &CatalystInfo| data.prices.get(&c.name).unwrap_or(f64::INFINITY);
+        let mut out: Vec<(Vec<bool>, &CatalystInfo)> = Vec::new();
+        for c in &class.catalysts {
+            let enhanced: Vec<bool> = tiers.iter().map(|t| t.tags.contains(&c.tag)).collect();
+            match out.iter_mut().find(|x| x.0 == enhanced) {
+                _ if !enhanced.contains(&true) => {}
+                Some(same) if price(c) < price(same.1) => same.1 = c,
+                Some(_) => {}
+                None => out.push((enhanced, c)),
+            }
+        }
+        out.into_iter().map(|x| x.1).collect()
     }
 
     /// The wanted mods for the model, and which of them it doesn't tell apart.
@@ -1670,7 +1706,7 @@ impl Problem {
                     .iter()
                     .copied()
                     .filter(|&b| {
-                        self.interchangeable(class, &pool, &targets[a], &targets[b])
+                        self.interchangeable(data, class, &pool, &targets[a], &targets[b])
                             && same_essences(
                                 &essences,
                                 &data.prices,
@@ -1766,7 +1802,7 @@ impl Problem {
                 || tuning.all_families && class.exclusives.iter().any(blocks)
         };
         let line = |i: usize| requirements.iter().find(|r| r.members.contains(&i));
-        let catalysts = self.catalysts(class);
+        let catalysts = self.catalysts(data, class);
         let enhanced = |i: usize| -> Vec<bool> {
             let any = |c: &&CatalystInfo| group(i).tiers.iter().any(|t| t.tags.contains(&c.tag));
             catalysts.iter().map(any).collect()
@@ -1836,6 +1872,21 @@ impl Problem {
     }
 
     pub fn build_model(&self, data: &GameData, tuning: &Tuning) -> Result<Model, String> {
+        let mut tuning = tuning.clone();
+        loop {
+            let model = self.build_exactly(data, &tuning)?;
+            // Tell fewer unwanted prefixes apart if there would be too many states.
+            match tuning.prefix_sets {
+                Some(n) if n > 1 && !tuning.lump_prefix && model.mod_kinds() > MAX_KINDS => {
+                    tuning.prefix_sets = Some(n - 1);
+                }
+                _ => return Ok(model),
+            }
+        }
+    }
+
+    /// `build_model`, however many states it leads to.
+    fn build_exactly(&self, data: &GameData, tuning: &Tuning) -> Result<Model, String> {
         let class = data.class(&self.class)?;
         let TargetSetup {
             pool,
@@ -1887,6 +1938,8 @@ impl Problem {
             catalysts: (self.catalyst_uses(data, class)?.into_iter())
                 .map(|c| c.1)
                 .collect(),
+            split_by_side: tuning.split_by_side,
+            prefix_sets: tuning.prefix_sets,
             max_quality: self.max_quality(class)?,
             max_affixes: self.max_affixes(class)?,
             jewel: class.is_jewel(),
@@ -1941,13 +1994,14 @@ impl Problem {
     /// differ by up to 2 (fire 48, cold 50), which is a tiny approximation (0.5% on the boots).
     fn interchangeable(
         &self,
+        data: &GameData,
         class: &ItemClass,
         pool: &ModPool,
         a: &TargetMod,
         b: &TargetMod,
     ) -> bool {
         let (ta, tb) = (&pool.groups[a.group].tiers, &pool.groups[b.group].tiers);
-        let catalysts = self.catalysts(class);
+        let catalysts = self.catalysts(data, class);
         let enhanced = |t: &Tier| -> Vec<bool> {
             let tags = catalysts.iter().map(|c| t.tags.contains(&c.tag));
             tags.collect()
@@ -2639,6 +2693,12 @@ impl Solved {
     pub fn cost(&self) -> f64 {
         self.values[self.mdp.start]
     }
+
+    /// What giving up the item and starting over costs at most.
+    fn give_up(&self) -> f64 {
+        let last = |p: &Plans| p.best.iter().map(|b| b.back).fold(0.0, f64::max);
+        self.problem.base_price + self.plans.as_ref().map_or(self.cost(), last)
+    }
 }
 
 pub fn solve(data: &GameData, problem: &Problem, control: Arc<Control>) -> Result<Solved, String> {
@@ -2657,6 +2717,62 @@ pub fn solve_with(
     control: Arc<Control>,
 ) -> Result<Solved, String> {
     problem.check(data)?;
+    // Giving up an item and making the next one never costs more than this, so an action with a
+    // higher price is never worth it. The estimate is only a guess, but the result proves it.
+    let mut most = f64::INFINITY;
+    if tuning.skip_expensive {
+        if let Some(cost) = estimate(data, problem, control.clone())? {
+            most = MARGIN * cost;
+        }
+        control.update(|p| *p = Progress::default());
+    }
+    loop {
+        let solved = solve_below(data, problem, tuning, most, control.clone())?;
+        let give_up = solved.give_up();
+        let missing = |r: &Recipe| r.action.cost > most && r.action.cost < give_up;
+        if !solved.recipes.iter().any(missing) {
+            return Ok(solved);
+        }
+        most = give_up;
+    }
+}
+
+/// Room for the errors of a simpler model.
+const MARGIN: f64 = 1.05;
+
+/// About what giving up an item costs at most, from a quick solve without the methods that need many
+/// states. `None` if they are needed.
+fn estimate(
+    data: &GameData,
+    problem: &Problem,
+    control: Arc<Control>,
+) -> Result<Option<f64>, String> {
+    let mut simple = problem.clone();
+    simple.detail = Detail::Fast;
+    let m = &mut simple.methods;
+    (m.forgemarks, m.fracturing, m.catalysts, m.lock) = (false, false, false, false);
+    let last = |r: &Rising| r.prices(problem.base_price).last().copied();
+    if let Some(price) = problem.rising.as_ref().and_then(last) {
+        (simple.base_price, simple.rising) = (price, None);
+    }
+    let tuning = Tuning {
+        max_kinds: Some(100),
+        refine_picks: false,
+        ..simple.tuning(data.class(&problem.class)?)
+    };
+    let solved = solve_below(data, &simple, &tuning, f64::INFINITY, control.clone());
+    control.check()?;
+    Ok(solved.ok().map(|s| s.give_up()))
+}
+
+/// `solve_with`, without the actions that cost more than `most`.
+fn solve_below(
+    data: &GameData,
+    problem: &Problem,
+    tuning: &Tuning,
+    most: f64,
+    control: Arc<Control>,
+) -> Result<Solved, String> {
     let problem = problem.normalized();
     let mut model = problem.build_model(data, tuning)?;
     let recipes = problem.recipes_with(data, tuning)?;
@@ -2667,24 +2783,27 @@ pub fn solve_with(
     let bought = (0..model.targets.len()).filter(useful);
     let bought = bought.filter_map(|i| model.fractured_start(i, [0, 0]));
     let bought: Vec<State> = bought.flatten().map(|(s, _)| s).collect();
-    let mut mdp = Mdp::build_from(&model, &actions, &bought, control.clone())?;
+    let mut mdp = Mdp::build_from(&model, &actions, most, &bought, control.clone())?;
     control.update(|p| {
         (p.states, p.queued, p.transitions) = (mdp.states.len(), 0, mdp.n_transitions());
         p.phase = tr!("progress.plan_phase").into();
         p.round = 1;
     });
     let lock = LockRule::new(&actions);
-    let optimize_from = |mdp: &mut Mdp, model: &Model, init: Policy, back: Back| match &lock {
-        Some(rule) => mdp.optimize_with_lock(init, rule, model, back),
-        None => mdp.optimize_from(init, back),
+    let optimize_from = |mdp: &mut Mdp,
+                         model: &Model,
+                         init: Policy,
+                         guess: Option<Cycle>,
+                         back: Back| match &lock {
+        Some(rule) => mdp.optimize_with_lock(init, guess, rule, model, back),
+        None => mdp.optimize_from(init, guess, back),
     };
-    let optimize = |mdp: &mut Mdp, model: &Model, init: Policy| {
-        let best = optimize_from(mdp, model, init, Back::Same(0.0))?;
-        let finish = best.cycle.y.iter().map(|y| 1.0 - y).collect();
-        Ok::<_, String>((best.policy, best.values, finish))
+    let optimize = |mdp: &mut Mdp, model: &Model, init: Policy, guess: Option<Cycle>| {
+        let best = optimize_from(mdp, model, init, guess, Back::Same(0.0))?;
+        Ok::<_, String>((best.policy, best.values, best.cycle))
     };
     let init = initial_policy(&model, &mdp, &actions)?;
-    let (mut policy, mut values, mut finish) = optimize(&mut mdp, &model, init)?;
+    let (mut policy, mut values, mut cycle) = optimize(&mut mdp, &model, init, None)?;
     let mut rounds = vec![values[mdp.start]];
     // Let reveals pick the option with the lowest remaining cost and solve again, until the cost
     // stops changing (policy iteration over the picks).
@@ -2705,7 +2824,7 @@ pub fn solve_with(
                     .collect(),
             );
             mdp.refresh(&model, &actions, |a| matches!(a.op, Op::Desecrate { .. }))?;
-            (policy, values, finish) = optimize(&mut mdp, &model, policy)?;
+            (policy, values, cycle) = optimize(&mut mdp, &model, policy, Some(cycle))?;
             rounds.push(values[mdp.start]);
             let n = rounds.len();
             if (rounds[n - 2] - rounds[n - 1]).abs() < 1e-6 * rounds[n - 1] {
@@ -2713,20 +2832,21 @@ pub fn solve_with(
             }
         }
     }
+    let mut finish = cycle.y.iter().map(|y| 1.0 - y).collect();
     let mut plans = None;
     if let Some(rising) = &problem.rising {
         let prices = rising.prices(problem.base_price);
         loop {
             let found = Plans::find(
                 &prices,
-                policy.clone(),
+                (policy.clone(), cycle.clone()),
                 plans.take(),
                 mdp.start,
-                |init, back, n| {
+                |(init, guess), back, n| {
                     control.update(|p| {
                         p.phase = tr!("progress.rising_phase", number = n);
                     });
-                    optimize_from(&mut mdp, &model, init, back)
+                    optimize_from(&mut mdp, &model, init, Some(guess), back)
                 },
             )?;
             (policy, values, finish) = found.first(&mdp);

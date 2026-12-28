@@ -391,6 +391,9 @@ fn exact_bench(p: &Problem) -> Bench {
         lump_suffix: false,
         all_families: true,
         max_kinds: None,
+        split_by_side: false,
+        prefix_sets: None,
+        skip_expensive: true,
         refine_picks: false,
         only_essences: None,
     };

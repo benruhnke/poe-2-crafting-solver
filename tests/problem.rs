@@ -8,6 +8,7 @@ use poe_calc::moddata::{ModData, repo_db};
 use poe_calc::model::{Markable, Op};
 use poe_calc::prices::PriceSet;
 use poe_calc::problem::*;
+use poe_calc::rising::Rising;
 use poe_calc::solve::Control;
 use std::path::Path;
 use std::sync::Arc;
@@ -137,6 +138,9 @@ fn xbow_tuning(lump_prefix: bool) -> Tuning {
         lump_suffix: true,
         all_families: true,
         max_kinds: None,
+        split_by_side: false,
+        prefix_sets: None,
+        skip_expensive: true,
         refine_picks: false,
         only_essences: Some(vec!["Greater Essence of Haste"]),
     }
@@ -147,6 +151,9 @@ fn boots_tuning() -> Tuning {
         lump_suffix: true,
         all_families: false,
         max_kinds: None,
+        split_by_side: false,
+        prefix_sets: None,
+        skip_expensive: true,
         refine_picks: true,
         only_essences: None,
     }
@@ -519,6 +526,119 @@ fn similar_mods_are_counted() {
     let p = amulet((3, 9), (3, 8), NONE);
     let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
     assert!(s.mdp.states.len() < 5000);
+}
+
+/// A ring with life and other mods, which many methods can make.
+fn ring(others: &[(&str, u32)], methods: Methods, detail: Detail) -> Problem {
+    let life = ("IncreasedLife", 54);
+    Problem {
+        class: "ring".into(),
+        ilvl: 75,
+        base: None,
+        base_price: 15.0,
+        rising: None,
+        lines: std::iter::once(&life)
+            .chain(others)
+            .map(|&f| line(1, &[f]))
+            .collect(),
+        methods,
+        detail,
+    }
+}
+
+/// Leaving out currency that costs more than giving up the item doesn't change the result.
+#[test]
+fn expensive_actions_are_never_worth_it() {
+    let d = data("");
+    let methods = Methods {
+        essences: true,
+        desecration: true,
+        forgemarks: true,
+        fracturing: true,
+        catalysts: true,
+        ..NONE
+    };
+    let mut p = ring(&[], methods, Detail::Fast);
+    for rising in [
+        None,
+        Some(Rising {
+            market: 1400,
+            later: 22.0,
+        }),
+    ] {
+        p.rising = rising;
+        let tuning = p.tuning(d.class("ring").unwrap());
+        let all = Tuning {
+            skip_expensive: false,
+            ..tuning.clone()
+        };
+        let run = |t: &Tuning| solve_with(&d, &p, t, Arc::new(Control::default())).unwrap();
+        let (a, b) = (run(&tuning), run(&all));
+        assert!(a.mdp.n_transitions() < b.mdp.n_transitions());
+        assert!((a.cost() / b.cost() - 1.0).abs() < 1e-8);
+        for (state, cost) in a.mdp.states.iter().zip(&a.values) {
+            let other = b.values[b.mdp.index[state]];
+            assert!((cost - other).abs() <= 1e-6 * other.max(1.0));
+        }
+    }
+}
+
+/// "All Elemental Resistances" has the tags of three catalysts.
+#[test]
+fn only_the_cheapest_of_equal_catalysts() {
+    let d = data("");
+    let methods = Methods {
+        catalysts: true,
+        ..NONE
+    };
+    let names = |others: &[(&str, u32)]| -> Vec<String> {
+        let p = ring(others, methods, Detail::Fast);
+        let class = d.class("ring").unwrap();
+        let all = p.catalysts(&d, class).into_iter();
+        all.map(|c| c.name.clone()).collect()
+    };
+    let price = |name: &str| d.prices.get(name).unwrap();
+    let elemental = ["Esh's Catalyst", "Tul's Catalyst", "Xoph's Catalyst"];
+    let mut found = names(&[("AllResistances", 68)]);
+    found.retain(|c| c != "Flesh Catalyst");
+    assert_eq!(found.len(), 1);
+    assert!(elemental.iter().all(|c| price(&found[0]) <= price(c)));
+    // They are not equal if one of the resistances is wanted, too.
+    let found = names(&[("AllResistances", 68), ("FireResistance", 60)]);
+    assert!(found.contains(&"Xoph's Catalyst".to_string()));
+    assert_eq!(found.len(), 3);
+}
+
+/// Simplifications that hardly change the result.
+#[test]
+fn unwanted_mods_in_fewer_sets() {
+    let d = data("");
+    let catalysts = Methods {
+        catalysts: true,
+        ..NONE
+    };
+    let bones = Methods {
+        desecration: true,
+        ..NONE
+    };
+    let resistance = [("AllResistances", 68)];
+    for (p, most) in [
+        (ring(&resistance, catalysts, Detail::Fast), 0.002),
+        (ring(&resistance, bones, Detail::Fine), 0.002),
+    ] {
+        let tuning = p.tuning(d.class("ring").unwrap());
+        let exact = Tuning {
+            split_by_side: false,
+            prefix_sets: None,
+            ..tuning.clone()
+        };
+        let run = |t: &Tuning| solve_with(&d, &p, t, Arc::new(Control::default())).unwrap();
+        let (a, b) = (run(&tuning), run(&exact));
+        assert!(a.mdp.states.len() < b.mdp.states.len());
+        let error = a.cost() / b.cost() - 1.0;
+        println!("{:?}: {:.3}%", p.detail, 100.0 * error);
+        assert!(error.abs() < most, "{} vs {}", a.cost(), b.cost());
+    }
 }
 
 /// If all mods of a line are needed, or if there are few combinations, every mod is told apart.
@@ -1051,7 +1171,11 @@ fn maximum_quality() {
     ];
     let cost = |base, essences| {
         let p = problem(&mana, Some(base), essences);
-        let s = solve(&d, &p, Arc::new(Control::default())).unwrap();
+        let tuning = Tuning {
+            split_by_side: false,
+            ..p.tuning(&class)
+        };
+        let s = solve_with(&d, &p, &tuning, Arc::new(Control::default())).unwrap();
         s.cost().round()
     };
     let all = [

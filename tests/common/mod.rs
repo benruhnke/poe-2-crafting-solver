@@ -49,6 +49,8 @@ pub fn options(prefix: [usize; 3], suffix: [usize; 3], cuts: &[u32]) -> ModelOpt
         exclusive_weight: 1000.0,
         level_cuts: cuts.to_vec(),
         catalysts: vec![],
+        split_by_side: false,
+        prefix_sets: None,
         max_quality: 20,
         max_affixes: NORMAL_AFFIXES,
         jewel: false,
