@@ -57,6 +57,27 @@ struct Slot {
     bloodmark: Vec<usize>,
 }
 
+impl Slot {
+    /// `k`: how many of the `count` new mods are known.
+    fn question(&self, k: usize, count: usize) -> String {
+        let nth = if count > 1 {
+            tr!("question.nth", number = k + 1, count = count)
+        } else {
+            String::new()
+        };
+        let what = self.side.map_or(tr!("question.any_mod"), side_name);
+        if self.reveal.is_some() {
+            tr!("question.revealed").to_string()
+        } else if !self.bloodmark.is_empty() {
+            tr!("question.bloodmark", nth = nth)
+        } else if self.fractured {
+            tr!("question.fractured", what = what, nth = nth)
+        } else {
+            tr!("question.new", what = what, nth = nth)
+        }
+    }
+}
+
 impl Bench {
     /// Can the action be used on this item?
     pub fn usable(&self, it: &Item, action: usize) -> bool {
@@ -79,25 +100,62 @@ impl Bench {
         if let Some((question, from)) = self.pick_step(it, op, &ans.picked) {
             return Step::Pick { question, from };
         }
+        if let Some(done) = self.without_new_mods(it, op, &ans.picked) {
+            return Step::Done(done);
+        }
+        let mut cur = self.before_new_mods(it, op, &ans.picked);
+        // 2. Mods that are certain, or one of two.
+        if let Some((question, options)) = self.fixed_options(&cur, op) {
+            let chosen = ans.added.first().copied();
+            let Some(new) = chosen.or_else(|| (options.len() == 1).then(|| options[0])) else {
+                let chance = Some(1.0 / options.len() as f64);
+                let options = options.into_iter();
+                return Step::Add {
+                    question,
+                    options: options.map(|new| Candidate { new, chance }).collect(),
+                    reveal: None,
+                };
+            };
+            cur.mods.push(new);
+            return Step::Done(cur);
+        }
+        // 3. Mods that the player has to name, one after another.
+        let slots = self.new_slots(it, &cur, op, &ans.picked);
+        for (k, slot) in slots.iter().enumerate() {
+            if let Some(new) = ans.added.get(k) {
+                cur.mods.push(*new);
+                continue;
+            }
+            let options = self.candidates(&cur, slot);
+            if options.is_empty() {
+                break; // nothing can be added, e.g. no room
+            }
+            let reveal = slot.reveal.map(|lich| Reveal {
+                reroll_above: self.reroll_above(it, &cur, op, slot, lich),
+            });
+            return Step::Add {
+                question: slot.question(k, slots.len()),
+                options,
+                reveal,
+            };
+        }
+        Step::Done(cur)
+    }
+
+    /// The new item after an action that adds no mods. `None` for the others.
+    fn without_new_mods(&self, it: &Item, op: &Op, picked: &[usize]) -> Option<Item> {
         let mut cur = it.clone();
         cur.foresight = matches!(op, Op::Lock);
         match op {
-            Op::Lock | Op::ClearForesight => return Step::Done(cur),
-            Op::Restart => return Step::Done(Item::base()),
-            Op::CraftedRune => {
-                cur.rune = true;
-                return Step::Done(cur);
-            }
-            Op::PoolRune | Op::SuffixRune | Op::AldurRune => {
-                cur.runes |= match op {
-                    Op::PoolRune => POOL_RUNE,
-                    Op::SuffixRune => SUFFIX_RUNE,
-                    _ => ALDUR_RUNE,
-                };
-                return Step::Done(cur);
-            }
+            Op::Lock | Op::ClearForesight => {}
+            Op::Restart => cur = Item::base(),
+            Op::CraftedRune => cur.rune = true,
+            Op::PoolRune => cur.runes |= POOL_RUNE,
+            Op::SuffixRune => cur.runes |= SUFFIX_RUNE,
+            Op::AldurRune => cur.runes |= ALDUR_RUNE,
+            Op::Fracture => cur.mods[picked[0]].fractured = true,
             Op::Flux { conversions, .. } => {
-                let changed = &mut cur.mods[ans.picked[0]];
+                let changed = &mut cur.mods[picked[0]];
                 let from = match changed.kind {
                     Kind::Regular { group, tier } => Some((group, tier)),
                     kind => self.group(kind).map(|group| (group, 0)),
@@ -109,11 +167,6 @@ impl Bench {
                     group: c.to,
                     tier: c.tiers[tier],
                 };
-                return Step::Done(cur);
-            }
-            Op::Fracture => {
-                cur.mods[ans.picked[0]].fractured = true;
-                return Step::Done(cur);
             }
             Op::Forgemark { on, min_level } => {
                 let grade = MARK_GRADES.iter().position(|x| x == min_level);
@@ -121,86 +174,81 @@ impl Bench {
                     let side = self.side(it.mods[i].kind).into();
                     cur.mods[i] = ItemMod::new(Kind::Forgemark(side, grade));
                 }
-                return Step::Done(cur);
             }
+            _ => return None,
+        }
+        Some(cur)
+    }
+
+    /// The item with its new rarity and without the mods that leave, before others are added.
+    fn before_new_mods(&self, it: &Item, op: &Op, picked: &[usize]) -> Item {
+        let mut cur = it.clone();
+        cur.foresight = false;
+        // The reforge also reveals the Forgemarks that are on the item already.
+        let reforge = matches!(op, Op::Reforge { .. });
+        let mut n = 0..;
+        cur.mods.retain(|m| {
+            let gone = picked.contains(&n.next().expect("no end"));
+            !gone && !(reforge && matches!(m.kind, Kind::Forgemark(..)))
+        });
+        match op {
             Op::Transmute(_) => cur.rarity = ItemRarity::Magic,
             Op::Regal(_) | Op::Essence { .. } => cur.rarity = ItemRarity::Rare,
             Op::Alchemy => {
                 cur.rarity = ItemRarity::Rare;
                 cur.mods.retain(|m| m.fractured);
             }
+            Op::Desecrate { .. } => cur.mods.retain(|m| !matches!(m.kind, Kind::Mark(_))),
             _ => {}
         }
-        let marked: [usize; 2] = [Side::Prefix, Side::Suffix].map(|s| {
-            ans.picked
-                .iter()
-                .filter(|&&i| self.side(it.mods[i].kind) == s)
-                .count()
-        });
-        let full = self.room(it, Side::Prefix) + self.room(it, Side::Suffix) == 0;
-        let mark = it
-            .mods
-            .iter()
-            .find(|m| matches!(m.kind, Kind::Mark(_)))
-            .map(|m| self.side(m.kind));
-        let mut gone = ans.picked.clone();
-        // The reforge also reveals the Forgemarks that are on the item already.
-        let mut waiting: Vec<(Side, usize)> = Vec::new();
-        if let Op::Reforge { .. } = op {
-            for (i, m) in it.mods.iter().enumerate() {
-                if let Kind::Forgemark(side, grade) = m.kind {
-                    waiting.push((side.into(), grade));
-                    gone.push(i);
-                }
-            }
-            waiting.sort_by_key(|x| x.1);
-        }
-        gone.sort_unstable();
-        for &i in gone.iter().rev() {
-            cur.mods.remove(i);
-        }
-        let desecrate = matches!(op, Op::Desecrate { .. });
-        if desecrate {
-            cur.mods.retain(|m| !matches!(m.kind, Kind::Mark(_)));
-        }
-        // 2. Mods that are certain, or one of two.
-        if let Op::Essence { group, level } | Op::PerfectEssence { group, level, .. } = op {
-            let crafted = |group: usize| {
-                let g = &self.class.pool.groups[group];
-                let tier = g.tiers.iter().position(|t| t.level == *level);
-                let tier = tier.expect("essences are matched to a tier");
-                ItemMod {
-                    crafted: true,
-                    fractured: g.always_fractured(),
-                    ..ItemMod::new(Kind::Regular { group, tier })
-                }
-            };
-            let mut options = vec![crafted(*group)];
-            if let Some(other) = other_group(op) {
-                options.push(crafted(other));
-                options.retain(|m| self.room(&cur, self.side(m.kind)) > 0);
-            }
-            let chosen = ans.added.first().copied();
-            let Some(new) = chosen.or_else(|| (options.len() == 1).then(|| options[0])) else {
-                let chance = Some(1.0 / options.len() as f64);
-                let options = options.into_iter();
-                return Step::Add {
-                    question: tr!("question.which_added").into(),
-                    options: options.map(|new| Candidate { new, chance }).collect(),
-                    reveal: None,
+        cur
+    }
+
+    /// For essences: a question, and the mods of which one is added, with equal odds. `cur` has lost
+    /// its old mods already.
+    fn fixed_options(&self, cur: &Item, op: &Op) -> Option<(String, Vec<ItemMod>)> {
+        match op {
+            Op::Essence { group, level } | Op::PerfectEssence { group, level, .. } => {
+                let crafted = |group: usize| {
+                    let g = &self.class.pool.groups[group];
+                    let tier = g.tiers.iter().position(|t| t.level == *level);
+                    let tier = tier.expect("essences are matched to a tier");
+                    ItemMod {
+                        crafted: true,
+                        fractured: g.always_fractured(),
+                        ..ItemMod::new(Kind::Regular { group, tier })
+                    }
                 };
-            };
-            cur.mods.push(new);
-            return Step::Done(cur);
-        }
-        // 3. Mods that the player has to name, one after another.
-        let open = |cur: &Item| {
-            if self.room(cur, Side::Prefix) > 0 {
-                Side::Prefix
-            } else {
-                Side::Suffix
+                let mut options = vec![crafted(*group)];
+                if let Some(other) = other_group(op) {
+                    options.push(crafted(other));
+                    options.retain(|m| self.room(cur, self.side(m.kind)) > 0);
+                }
+                Some((tr!("question.which_added").into(), options))
             }
-        };
+            Op::EssenceOfAbyss { .. } => {
+                let sides = [Side::Prefix, Side::Suffix].into_iter();
+                let mark = |s: Side| ItemMod {
+                    crafted: true,
+                    ..ItemMod::new(Kind::Mark(s.into()))
+                };
+                let options = sides.filter(|&s| self.room(cur, s) > 0).map(mark);
+                Some((tr!("question.mark_side").into(), options.collect()))
+            }
+            _ => None,
+        }
+    }
+
+    fn open_side(&self, it: &Item) -> Side {
+        if self.room(it, Side::Prefix) > 0 {
+            Side::Prefix
+        } else {
+            Side::Suffix
+        }
+    }
+
+    /// What the action adds to `cur`, which was `it` before mods left.
+    fn new_slots(&self, it: &Item, cur: &Item, op: &Op, picked: &[usize]) -> Vec<Slot> {
         let one = |side, filter: &LevelFilter| Slot {
             side,
             filter: *filter,
@@ -208,7 +256,7 @@ impl Bench {
             fractured: false,
             bloodmark: vec![],
         };
-        let slots: Vec<Slot> = match op {
+        match op {
             Op::Transmute(f) | Op::Augment(f) | Op::Regal(f) => vec![one(None, f)],
             Op::Alchemy => (cur.mods.len()..4)
                 .map(|_| one(None, &LevelFilter::NONE))
@@ -225,9 +273,12 @@ impl Bench {
                 lich,
                 ..
             } => {
+                let is_mark = |m: &&ItemMod| matches!(m.kind, Kind::Mark(_));
+                let mark = it.mods.iter().find(is_mark).map(|m| self.side(m.kind));
+                let full = self.room(it, Side::Prefix) + self.room(it, Side::Suffix) == 0;
                 let (side, min) = match mark {
                     Some(s) => (Some(s), (*min_level).max(self.model.mark_min_level())),
-                    None if full => (Some(open(&cur)), *min_level),
+                    None if full => (Some(self.open_side(cur)), *min_level),
                     None => (*side, *min_level),
                 };
                 vec![Slot {
@@ -250,6 +301,17 @@ impl Bench {
                     fractured: true,
                     bloodmark,
                 };
+                let marked = |side| {
+                    let sides = picked.iter().map(|&i| self.side(it.mods[i].kind));
+                    sides.filter(|&s| s == side).count()
+                };
+                let mut waiting: Vec<(Side, usize)> = (it.mods.iter())
+                    .filter_map(|m| match m.kind {
+                        Kind::Forgemark(side, grade) => Some((side.into(), grade)),
+                        _ => None,
+                    })
+                    .collect();
+                waiting.sort_by_key(|x| x.1);
                 let blood = usize::from(!bloodmark.is_empty());
                 let marks = |side, new: usize, min_level| {
                     let old = waiting.iter().filter(move |x| x.0 == side);
@@ -259,78 +321,13 @@ impl Bench {
                 };
                 let mut slots = Vec::new();
                 slots.extend((0..blood).map(|_| slot(Side::Suffix, 0, bloodmark.clone())));
-                slots.extend(marks(Side::Prefix, marked[0], prefix.min_level));
-                let suffixes = marked[1].saturating_sub(blood);
+                slots.extend(marks(Side::Prefix, marked(Side::Prefix), prefix.min_level));
+                let suffixes = marked(Side::Suffix).saturating_sub(blood);
                 slots.extend(marks(Side::Suffix, suffixes, suffix.min_level));
                 slots
             }
             _ => Vec::new(),
-        };
-        if let Op::EssenceOfAbyss { .. } = op {
-            let sides: Vec<Side> = [Side::Prefix, Side::Suffix]
-                .into_iter()
-                .filter(|&s| self.room(&cur, s) > 0)
-                .collect();
-            let chosen = ans.added.first().copied().or_else(|| {
-                (sides.len() == 1).then(|| ItemMod {
-                    crafted: true,
-                    ..ItemMod::new(Kind::Mark(sides[0].into()))
-                })
-            });
-            let Some(new) = chosen else {
-                let chance = Some(1.0 / sides.len() as f64);
-                let options = sides
-                    .iter()
-                    .map(|&s| Candidate {
-                        new: ItemMod {
-                            crafted: true,
-                            ..ItemMod::new(Kind::Mark(s.into()))
-                        },
-                        chance,
-                    })
-                    .collect();
-                return Step::Add {
-                    question: tr!("question.mark_side").into(),
-                    options,
-                    reveal: None,
-                };
-            };
-            cur.mods.push(new);
-            return Step::Done(cur);
         }
-        for (k, slot) in slots.iter().enumerate() {
-            if let Some(new) = ans.added.get(k) {
-                cur.mods.push(*new);
-                continue;
-            }
-            let options = self.candidates(&cur, slot);
-            if options.is_empty() {
-                break; // nothing can be added, e.g. no room
-            }
-            let nth = if slots.len() > 1 {
-                tr!("question.nth", number = k + 1, count = slots.len())
-            } else {
-                String::new()
-            };
-            let what = slot.side.map_or(tr!("question.any_mod"), side_name);
-            let question = match (&slot.reveal, slot.fractured) {
-                (Some(_), _) => tr!("question.revealed").to_string(),
-                _ if !slot.bloodmark.is_empty() => {
-                    tr!("question.bloodmark", nth = nth)
-                }
-                (_, true) => tr!("question.fractured", what = what, nth = nth),
-                _ => tr!("question.new", what = what, nth = nth),
-            };
-            let reveal = slot.reveal.map(|lich| Reveal {
-                reroll_above: self.reroll_above(it, &cur, op, slot, lich),
-            });
-            return Step::Add {
-                question,
-                options,
-                reveal,
-            };
-        }
-        Step::Done(cur)
     }
 
     /// Expected cost after one more reveal, per side: that is what the reroll of Abyssal Echoes gives.
