@@ -315,7 +315,7 @@ fn problems() -> Vec<Problem> {
                     1,
                     &[
                         ("Bloodforged: Grants Skill: Spellslinger", 1),
-                        ("IncreaseSocketedGemLevel", 41),
+                        ("IncreaseSocketedGemLevel: to Level of all Spell Skills", 41),
                     ],
                 ),
             ],

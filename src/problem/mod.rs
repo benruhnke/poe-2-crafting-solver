@@ -10,6 +10,7 @@ mod first_policy;
 mod game_data;
 mod key;
 mod offers;
+mod older;
 mod recipes;
 mod solve;
 mod special_mods;
@@ -21,14 +22,14 @@ pub use build::Tuning;
 pub use game_data::{
     Bloodvial, EssenceMod, GameData, ItemClass, is_alloy, sockets, takes_catalysts,
 };
-pub use key::{SETS_RULE, SIDE_RULE, SIMILAR_RULE, SOLVER_VERSION, fingerprint};
+pub use key::{BEST_TIER_RULE, SETS_RULE, SIDE_RULE, SIMILAR_RULE, SOLVER_VERSION, fingerprint};
 pub use offers::{FORGEMARK_MAX_ILVL, NORMAL_QUALITY, catalyst_count, catalyst_factor};
 pub use recipes::{
     BASE_ITEM, BUY_MAGIC, BUY_RARE, CLEAR_FORESIGHT, Consumed, LICH_OMENS, LOCK, MAGIC_BASE_ITEM,
     RARE_BASE_ITEM, Recipe, base_item,
 };
 pub use solve::{Solved, solve, solve_with};
-pub use texts::{group_label, is_mixed_group, label_with_side};
+pub use texts::{group_label, label_with_side};
 pub use transform::{ALDUR_RUNES, ELEMENTS, FLUXES, SUFFIX_RUNE_ITEM};
 
 use crate::moddata::BaseItem;

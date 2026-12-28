@@ -80,7 +80,7 @@ impl Model {
             .collect();
         (0..self.classes.len())
             .map(|ci| {
-                let most = self.classes[ci].groups.len();
+                let most = self.classes[ci].units.len();
                 filters
                     .iter()
                     .map(|&f| {
@@ -378,8 +378,8 @@ impl Model {
         let mut own: Vec<usize> = self
             .classes
             .iter()
-            .filter(|c| c.groups.len() == 1)
-            .map(|c| c.groups[0])
+            .filter(|c| c.units.len() == 1)
+            .flat_map(|c| c.groups())
             .collect();
         own.extend(clashes.iter().flat_map(|c| &c.groups));
         let m = Self::with_essences(self.pool, self.ilvl, self.targets, self.options, &own);

@@ -132,7 +132,7 @@ impl Oracle {
                 .map(|i| m.targets[i].group)
                 .collect(),
             suffix_rune: m.most_affixes(Side::Suffix) > m.options.max_affixes[1],
-            classes: m.classes.iter().map(|c| c.groups.clone()).collect(),
+            classes: m.classes.iter().map(|c| c.groups().collect()).collect(),
         }
     }
 
@@ -186,9 +186,10 @@ impl Oracle {
 
     /// Does the item have a mod of this regular group's family (regular or desecration-only)?
     fn has_family(&self, it: &Item, g: usize) -> bool {
+        let same = |x: usize| self.pool.groups[x].shares_family(&self.pool.groups[g].families);
         it.mods.iter().any(|m| {
-            matches!(m.kind, Kind::Regular(x, _) if self.pool.groups[x].shares_family(&self.pool.groups[g].families))
-                || matches!(m.kind, Kind::Exclusive(_, Some(x)) if x.0 == g || x.1 == g)
+            matches!(m.kind, Kind::Regular(x, _) if same(x))
+                || matches!(m.kind, Kind::Exclusive(_, Some(x)) if same(x.0) || same(x.1))
         })
     }
 
@@ -1067,7 +1068,7 @@ impl Oracle {
                 let c = m
                     .classes
                     .iter()
-                    .position(|c| c.groups.contains(&g))
+                    .position(|c| c.groups().any(|x| x == g))
                     .unwrap();
                 s.junk[c] += 1;
                 if x.crafted {

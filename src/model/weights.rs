@@ -157,8 +157,8 @@ impl Model {
         }
     }
 
-    /// Total filtered weight of the groups of junk class `ci` that are not on the item, when
-    /// `present` of its groups are on it.
+    /// Total filtered weight of the units of junk class `ci` that are not on the item, when
+    /// `present` of them are on it.
     ///
     /// Exact for a symmetric class (all groups have the same tiers). For a lumped class (groups
     /// differ) we do not know *which* groups are present; we use the expected remaining weight
@@ -166,17 +166,17 @@ impl Model {
     /// standard approximation of inclusion probabilities pi_i = 1 - exp(-lambda w_i),
     /// sum pi_i = present (successive-sampling approximation).
     pub(super) fn compute_free_weight(&self, ci: usize, f: LevelFilter, present: usize) -> f64 {
-        let g = &self.classes[ci].groups;
+        let g = &self.classes[ci].units;
         // If all share a family, only one of them fits on an item.
-        let families = |g: usize| &self.pool.groups[g].families;
-        if present > 0 && g.len() > 1 && g.iter().all(|&x| families(x) == families(g[0])) {
+        let families = |unit: &[usize]| &self.pool.groups[unit[0]].families;
+        if present > 0 && g.len() > 1 && g.iter().all(|x| families(x) == families(&g[0])) {
             return 0.0;
         }
-        let fw: Vec<f64> = g.iter().map(|&gi| self.split_weight(gi, f, 0).0).collect();
-        let bw: Vec<f64> = g
-            .iter()
-            .map(|&gi| self.split_weight(gi, LevelFilter::NONE, 0).0)
-            .collect();
+        let weight = |unit: &Vec<usize>, f: LevelFilter| -> f64 {
+            unit.iter().map(|&gi| self.split_weight(gi, f, 0).0).sum()
+        };
+        let fw: Vec<f64> = g.iter().map(|x| weight(x, f)).collect();
+        let bw: Vec<f64> = g.iter().map(|x| weight(x, LevelFilter::NONE)).collect();
         let free = g.len() - present;
         let symmetric = bw.iter().all(|&w| w == bw[0]) && fw.iter().all(|&w| w == fw[0]);
         if symmetric || present == 0 {

@@ -71,7 +71,7 @@ mod tests {
         let m = model();
         // B and C have identical signatures -> one class of size 2; S its own class.
         assert_eq!(m.classes.len(), 2);
-        assert_eq!(m.classes.iter().map(|c| c.groups.len()).max(), Some(2));
+        assert_eq!(m.classes.iter().map(|c| c.units.len()).max(), Some(2));
     }
 
     #[test]
@@ -102,7 +102,7 @@ mod tests {
         let mut s = m.start();
         s.rarity = Rarity::Rare;
         s.tgt[0] = GOOD;
-        let bc = m.classes.iter().position(|c| c.groups.len() == 2).unwrap();
+        let bc = m.classes.iter().position(|c| c.units.len() == 2).unwrap();
         s.junk[bc] = 2;
         s.hist[0] = 2; // levels not tracked: hist = removable junk per side
         let d = m.remove_dist(&s, None, false);
@@ -120,8 +120,8 @@ mod tests {
         let mut s = m.start();
         s.rarity = Rarity::Rare;
         s.tgt[0] = GOOD;
-        let bc = m.classes.iter().position(|c| c.groups.len() == 2).unwrap();
-        let sc = m.classes.iter().position(|c| c.groups.len() == 1).unwrap();
+        let bc = m.classes.iter().position(|c| c.units.len() == 2).unwrap();
+        let sc = m.classes.iter().position(|c| c.units.len() == 1).unwrap();
         s.junk[bc] = 2;
         s.junk[sc] = 1;
         s.hist = vec![2, 1].into();
@@ -182,7 +182,7 @@ mod tests {
         let m = model();
         let mut s = m.start();
         s.rarity = Rarity::Rare;
-        let bc = m.classes.iter().position(|c| c.groups.len() == 2).unwrap();
+        let bc = m.classes.iter().position(|c| c.units.len() == 2).unwrap();
         s.junk[bc] = 2;
         s.abyss = m.encode_abyss(Abyss::Mark(Side::Prefix));
         assert_eq!(m.count(&s, Side::Prefix), 3);
@@ -224,8 +224,8 @@ mod tests {
         let mut s = m.start();
         s.rarity = Rarity::Rare;
         s.tgt[0] = GOOD;
-        let bc = m.classes.iter().position(|c| c.groups.len() == 2).unwrap();
-        let sc = m.classes.iter().position(|c| c.groups.len() == 1).unwrap();
+        let bc = m.classes.iter().position(|c| c.units.len() == 2).unwrap();
+        let sc = m.classes.iter().position(|c| c.units.len() == 1).unwrap();
         s.junk[bc] = 2;
         s.junk[sc] = 1;
         s.abyss = m.encode_abyss(Abyss::Target(0));
@@ -249,7 +249,7 @@ mod tests {
             d.iter()
                 .all(|(x, _)| m.count(x, Side::Prefix) == 2 && m.count(x, Side::Suffix) == 0)
         );
-        let bc = m.classes.iter().position(|c| c.groups.len() == 2).unwrap();
+        let bc = m.classes.iter().position(|c| c.units.len() == 2).unwrap();
         s.junk[bc] = 2;
         assert!(m.apply(&s, &op).is_none());
     }
@@ -435,8 +435,8 @@ mod tests {
     fn rare_with_junk(m: &Model) -> (State, usize, usize) {
         let mut s = m.start();
         s.rarity = Rarity::Rare;
-        let bc = m.classes.iter().position(|c| c.groups.len() == 2).unwrap();
-        let sc = m.classes.iter().position(|c| c.groups.len() == 1).unwrap();
+        let bc = m.classes.iter().position(|c| c.units.len() == 2).unwrap();
+        let sc = m.classes.iter().position(|c| c.units.len() == 1).unwrap();
         s.junk[bc] = 2;
         s.junk[sc] = 1;
         s.hist = vec![2, 1].into();

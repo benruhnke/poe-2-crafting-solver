@@ -903,3 +903,46 @@ fn runes() {
         println!("{} comparisons", compare_items(&m, &items, &ops));
     }
 }
+
+/// Different mods of one family, on one side: one of them wanted, two of them, or none. The others
+/// are counted as one.
+#[test]
+fn mods_of_one_family() {
+    let mut p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200)]),
+        ("prefix", "X1", &[(1, 70), (60, 20)]),
+        ("prefix", "X2", &[(1, 90), (45, 30)]),
+        ("prefix", "X3", &[(20, 40)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "T", &[(1, 120)]),
+        ("suffix", "Y1", &[(1, 60), (72, 25)]),
+        ("suffix", "Y2", &[(1, 80), (55, 35)]),
+    ]);
+    for g in &mut p.groups {
+        g.families = vec![g.name.trim_end_matches(['1', '2', '3']).to_string()];
+    }
+    let mut compared = 0;
+    for (targets, classes) in [
+        (&["A", "S"][..], 4), // B, X, T, Y
+        (&["X1", "S"], 5),    // A, B, X, T, Y
+        (&["X1", "X3", "Y2"], 6),
+        (&["X1", "X2", "X3", "T"], 4),
+    ] {
+        let wanted: Vec<_> = targets.iter().map(|&t| (t, 1)).collect();
+        let m = model(p.clone(), &wanted, options([1, 0, 1], [1, 1, 0], &[]));
+        assert_eq!(m.classes.len(), classes, "{targets:?}");
+        let family = |x: &common::oracle::Mod| match x.kind {
+            common::oracle::Kind::Regular(g, _) => p.groups[g].families[0].as_str(),
+            _ => "",
+        };
+        let real = |it: &Item| {
+            let families = || it.mods.iter().map(family).filter(|f| !f.is_empty());
+            families().all(|f| families().filter(|x| *x == f).count() == 1)
+        };
+        let items = Oracle::new(&m).all_items().into_iter().filter(real);
+        let items: Vec<Item> = items.step_by(23).collect();
+        compared += compare_items(&m, &items, &all_ops(&m, false));
+    }
+    println!("{compared} comparisons");
+}

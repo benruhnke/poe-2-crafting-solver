@@ -26,6 +26,9 @@ pub const SIDE_RULE: &str = "catalysts split unwanted mods by side\n";
 /// The same for `Detail::Fine` with `PREFIX_SETS`.
 pub const SETS_RULE: &str = "sets of unwanted prefixes\n";
 
+/// See `ItemClass::had_no_best_tier`.
+pub const BEST_TIER_RULE: &str = "every mod has a best tier\n";
+
 impl Problem {
     /// Same problem, same text: lines and mods in a fixed order.
     pub fn normalized(&self) -> Problem {
@@ -146,6 +149,9 @@ impl Problem {
         {
             rules += "crafting with Forgemarks on the item\n";
         }
+        if class.had_no_best_tier(self.ilvl) {
+            rules += BEST_TIER_RULE;
+        }
         if self.methods.lock {
             rules += "Chaos shows one new mod\n";
         }
@@ -197,8 +203,15 @@ impl Problem {
         // And for what turns into what.
         let methods = self.normalized().methods;
         if methods.fluxes || methods.aldur {
-            let text = format!("{:?}", class.conversions);
-            runes += &format!("conversions {:016x}\n", fingerprint(&text));
+            let (merged, apart) = class.conversions_by_merged_groups();
+            runes += &format!("conversions {:016x}\n", fingerprint(&format!("{merged:?}")));
+            if apart
+                .iter()
+                .any(|c| self.wanted(&class.pool.groups[c.to].name))
+            {
+                let text = format!("{apart:?}");
+                runes += &format!("of one family {:016x}\n", fingerprint(&text));
+            }
         }
         bloodmarks + &runes
     }

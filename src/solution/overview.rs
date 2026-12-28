@@ -430,7 +430,7 @@ pub fn describe(m: &Model, s: &State) -> String {
         let wanted = (0..m.targets.len())
             .filter(|&i| s.tgt[i] != 0 && m.target_side(i) == side)
             .count();
-        let raises = |c: usize| m.pool.groups[m.classes[c].groups[0]].max_quality;
+        let raises = |c: usize| m.pool.groups[m.classes[c].units[0][0]].max_quality;
         let quality = (0..m.classes.len())
             .find(|&c| m.classes[c].side == side && s.junk[c] > 0 && raises(c) > 0);
         if let Some(c) = quality {

@@ -161,7 +161,6 @@ ilvl = "ilvl: {level}"
 also_from = ", also from {item}"
 or_better = " or better"
 choose_tier = "Choose a tier"
-mixed_group = "This group contains different mods. Any of them counts."
 
 # League and prices at the bottom of the page "Target".
 [prices]

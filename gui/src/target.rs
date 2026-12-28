@@ -90,8 +90,10 @@ impl TargetScreen {
     }
 
     /// Show another target.
-    pub fn show(&mut self, problem: Problem) {
-        self.problem = problem;
+    pub fn show(&mut self, problem: Problem, data: &GameData) {
+        self.problem = data
+            .class(&problem.class)
+            .map_or(problem.clone(), |c| problem.with_mods_apart(c));
         self.notes.clear();
         self.paste_error = None;
     }
@@ -99,7 +101,7 @@ impl TargetScreen {
     fn paste(&mut self, text: &str, data: &GameData) {
         match read_target(text, data, &self.problem) {
             Ok((target, notes)) => {
-                self.show(target);
+                self.show(target, data);
                 self.notes = notes;
             }
             Err(e) => self.paste_error = Some(e),

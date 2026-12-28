@@ -2,7 +2,7 @@
 
 use super::file::load_header;
 use super::{Header, Solution};
-use crate::problem::{GameData, Problem, SETS_RULE, SIDE_RULE, SIMILAR_RULE};
+use crate::problem::{BEST_TIER_RULE, GameData, Problem, SETS_RULE, SIDE_RULE, SIMILAR_RULE};
 use std::path::PathBuf;
 
 const EXTENSION: &str = "solution";
@@ -108,7 +108,16 @@ impl Cache {
                 // An older solution that tells more mods apart is as good.
                 let same = |d: &GameData| {
                     let plain = |k: &str| {
-                        let rules = [SIMILAR_RULE, SIDE_RULE, SETS_RULE];
+                        let mut rules = vec![SIMILAR_RULE, SIDE_RULE, SETS_RULE];
+                        // These orbs are slightly worse than was known, which doesn't matter
+                        // to a plan without them.
+                        let perfect = ["Transmutation", "Augmentation"];
+                        let mut bought = header.overview.shopping.iter().map(|x| &x.item);
+                        if !bought
+                            .any(|i| perfect.iter().any(|p| *i == format!("Perfect Orb of {p}")))
+                        {
+                            rules.push(BEST_TIER_RULE);
+                        }
                         rules.iter().fold(k.to_string(), |k, r| k.replace(r, ""))
                     };
                     let key = header.problem.key(d);

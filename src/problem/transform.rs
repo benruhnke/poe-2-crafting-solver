@@ -25,13 +25,17 @@ pub const ALDUR_RUNES: [&str; 4] = [
 ];
 
 /// Groups of the normal mods that a rune of Aldur can make.
-pub(super) const ELEMENTAL: [&str; 6] = [
+pub(super) const ELEMENTAL: [&str; 10] = [
     "FireDamage",
     "ColdDamage",
     "LightningDamage",
     "IgniteChanceIncrease",
     "FreezeDamageIncrease",
     "ShockChanceIncrease",
+    "IncreaseSocketedGemLevel: to Level of all Fire Spell Skills",
+    "IncreaseSocketedGemLevel: to Level of all Cold Spell Skills",
+    "IncreaseSocketedGemLevel: to Level of all Lightning Spell Skills",
+    "IncreaseSocketedGemLevel: to Level of all Chaos Spell Skills",
 ];
 
 /// Start of the names of groups with `Source::Transformed`.

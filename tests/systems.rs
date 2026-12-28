@@ -583,11 +583,11 @@ fn s3_essence_for_a_junk_mod() {
     (lumped.lump_prefix_junk, lumped.lump_suffix_junk) = (true, true);
     for o in [shared.options.clone(), lumped] {
         let m = Model::with_essences(shared.pool.clone(), 82, shared.targets.clone(), o, &[b]);
-        let own = m.classes.iter().position(|c| c.groups == [b]).unwrap();
+        let own = m.classes.iter().position(|c| c.groups().eq([b])).unwrap();
         let other = m
             .classes
             .iter()
-            .position(|c| c.side == Side::Prefix && c.groups != [b])
+            .position(|c| c.side == Side::Prefix && !c.groups().eq([b]))
             .unwrap();
         let magic = |class: usize| {
             let mut s = m.start();

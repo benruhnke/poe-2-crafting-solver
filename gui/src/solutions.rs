@@ -442,6 +442,7 @@ fn wanted_mods(data: &GameData, p: &Problem) -> WantedLines {
             name: group_label(g),
         })
     };
+    let p = p.with_mods_apart(class);
     let lines = p.lines.iter();
     let mut lines: WantedLines = lines
         .map(|l| (l.count, l.mods.iter().filter_map(wanted).collect()))

@@ -52,7 +52,7 @@ pub enum Source {
 pub struct Group {
     pub name: String,
     /// Mods that share a family can't be on the same item. The groups of the normal pool have one
-    /// family: their name.
+    /// family. It is their name, unless different mods share it.
     pub families: Vec<String>,
     pub source: Source,
     pub side: Side,
@@ -93,7 +93,7 @@ pub struct ModRow {
     pub section: String,
     /// prefix, suffix or implicit.
     pub side: String,
-    /// As on PoE2DB: several families are joined with '+'. In the normal pool also the group.
+    /// As on PoE2DB: several families are joined with '+'.
     pub family: String,
     pub level: u32,
     pub weight: f64,
@@ -126,14 +126,37 @@ impl ModRow {
     }
 }
 
+/// Text without its numbers: "+(41—45)% to Fire Resistance" gives "to Fire Resistance".
+pub(crate) fn without_numbers(stat: &str) -> String {
+    let text: String = stat
+        .chars()
+        .filter(|c| !(c.is_ascii_digit() || "()—–-+%.".contains(*c)))
+        .collect();
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Are these tiers of one mod? "Loads an additional bolt" and "Loads 2 additional bolts" are.
+pub(crate) fn same_mod(a: &str, b: &str) -> bool {
+    let words = |stat: &str| -> Vec<String> {
+        let text = without_numbers(stat);
+        let words = text.split(' ').filter(|w| *w != "an");
+        words.map(|w| w.trim_end_matches('s').into()).collect()
+    };
+    words(a) == words(b)
+}
+
 impl ModPool {
     /// The normal pool: all rows of the section `normal`, in the given order.
     pub fn from_rows(rows: &[ModRow]) -> Result<Self, String> {
         let mut pool = ModPool::default();
-        let mut index: HashMap<&str, usize> = HashMap::new();
+        // Per family, its groups.
+        let mut index: HashMap<&str, Vec<usize>> = HashMap::new();
         for r in rows.iter().filter(|r| r.section == "normal") {
             let side = r.side()?;
-            let gi = *index.entry(&r.family).or_insert_with(|| {
+            let groups = index.entry(&r.family).or_default();
+            let own = |g: &&usize| same_mod(&pool.groups[**g].tiers[0].stat, &r.stat);
+            let gi = groups.iter().find(own).copied().unwrap_or_else(|| {
+                groups.push(pool.groups.len());
                 pool.groups.push(Group {
                     name: r.family.clone(),
                     families: vec![r.family.clone()],
@@ -160,6 +183,10 @@ impl ModPool {
                 stat: r.stat.clone(),
                 tags: r.tags.clone(),
             });
+        }
+        for &g in index.values().filter(|x| x.len() > 1).flatten() {
+            let g = &mut pool.groups[g];
+            g.name = format!("{}: {}", g.name, without_numbers(&g.tiers[0].stat));
         }
         for g in &mut pool.groups {
             g.tiers.sort_by_key(|t| t.level);

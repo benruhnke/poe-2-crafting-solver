@@ -1,10 +1,13 @@
 //! The mods of an item class that an ordinary orb can't add. Each becomes a group of its own, after the
 //! normal ones.
 
-use super::texts::{numbers, plain, without_numbers};
+use super::texts::{numbers, plain};
 use super::transform::{Changes, TRANSFORMED};
 use super::{Bloodvial, EssenceMod, is_alloy};
-use crate::data::{Exclusive, Group, ModPool, ModRow, Side, Source, Tier, UNKNOWN_WEIGHT};
+use crate::data::{
+    Exclusive, Group, ModPool, ModRow, Side, Source, Tier, UNKNOWN_WEIGHT, same_mod,
+    without_numbers,
+};
 use crate::model::EXCLUSIVE_LEVEL;
 
 fn special(
@@ -73,9 +76,11 @@ pub(super) fn add_essences(
             continue;
         }
         // The same stat can have another modifier level than when it rolls.
-        let known = pool.groups[..normal]
-            .iter()
-            .position(|g| g.name == r.family);
+        let known = pool.groups[..normal].iter().position(|g| {
+            // Several mods can share the family. (Those of jewels have their numbers in the name.)
+            let shared = || format!("{}: {}", r.family, without_numbers(&g.tiers[0].stat));
+            g.name == r.family || same_mod(&g.tiers[0].stat, &r.stat) && g.name == shared()
+        });
         let tier_like = |g: usize| {
             let tiers = &pool.groups[g].tiers;
             let same = |t: &Tier| numbers(&t.stat) == numbers(&r.stat);
