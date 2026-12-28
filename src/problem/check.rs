@@ -185,6 +185,35 @@ impl Problem {
         Ok(all.first().copied().filter(|_| offered))
     }
 
+    /// A line that makes a mod impossible: no item has the mod and what this line asks for. `own`: the
+    /// line for which the mod is meant.
+    pub fn clash(&self, class: &ItemClass, own: Option<usize>, w: &Wanted) -> Option<&Line> {
+        let g = class.pool.groups.iter().find(|g| g.name == w.group)?;
+        let crafted = if class.is_jewel() { 1 } else { 6 };
+        let mut others = self.lines.iter().enumerate();
+        let found = others.find(|&(i, other)| {
+            let related = |w: &Wanted| {
+                let o = class.pool.groups.iter().find(|g| g.name == w.group);
+                o.is_some_and(|o| o.source != Source::Normal || o.shares_family(&g.families))
+            };
+            if Some(i) == own || !(class.is_jewel() || other.mods.iter().any(related)) {
+                return false;
+            }
+            let both = Problem {
+                lines: vec![
+                    other.clone(),
+                    Line {
+                        count: 1,
+                        mods: vec![w.clone()],
+                    },
+                ],
+                ..self.clone()
+            };
+            both.can_exist(class, 1, crafted, 1) == Ok(false)
+        });
+        found.map(|(_, l)| l)
+    }
+
     /// Can Potent Liquid Contempt make room for one more mod on the side `full`?
     fn check_contempt(
         &self,

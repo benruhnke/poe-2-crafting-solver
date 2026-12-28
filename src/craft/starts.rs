@@ -3,7 +3,7 @@
 use super::{Bench, Item, ItemMod, ItemRarity, Kind};
 use crate::data::{Side, Source};
 use crate::model::State;
-use crate::problem::{Line, group_label};
+use crate::problem::Line;
 use crate::tr;
 
 /// A Magic item to buy instead of starting from a Normal base. See `Bench::magic_starts`.
@@ -135,7 +135,7 @@ impl Bench {
                 continue;
             };
             let n = g.tiers.len() - tier;
-            let mut name = group_label(g);
+            let mut name = m.targets[target].label.clone();
             if !self.class.is_jewel() {
                 name += &format!(" T{n}{}", if n > 1 { "+" } else { "" });
             }
