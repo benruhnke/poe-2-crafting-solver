@@ -3,7 +3,9 @@
 use super::targets::TargetSetup;
 use super::{Detail, GameData, ItemClass, Problem};
 use crate::data::{Exclusive, Group, Side, Source};
+use crate::moddata::BaseItem;
 use crate::model::{Conversion, Model, ModelOptions};
+use crate::tr;
 
 /// More sets change the cost by about 0.02%, and need many times the states.
 const PREFIX_SETS: usize = 4;
@@ -34,6 +36,19 @@ pub struct Tuning {
 }
 
 impl Problem {
+    /// The base item; `None` for any ordinary one.
+    pub(super) fn base_item<'a>(
+        &self,
+        class: &'a ItemClass,
+    ) -> Result<Option<&'a BaseItem>, String> {
+        let Some(name) = &self.base else {
+            return Ok(None);
+        };
+        let base = class.bases.iter().find(|b| b.name == *name);
+        base.map(Some)
+            .ok_or_else(|| tr!("error.unknown_base", class = class.name, name = name))
+    }
+
     pub fn tuning(&self, class: &ItemClass) -> Tuning {
         // With one or two unwanted families on a side, counting them together saves nothing.
         let lines = self.with_equivalents(class).unwrap_or_default();

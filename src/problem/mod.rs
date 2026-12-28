@@ -8,6 +8,7 @@ mod build;
 mod check;
 mod game_data;
 mod key;
+mod offers;
 mod recipes;
 mod solve;
 mod targets;
@@ -19,10 +20,10 @@ pub use game_data::{
     Bloodvial, EssenceMod, GameData, ItemClass, is_alloy, sockets, takes_catalysts,
 };
 pub use key::{SETS_RULE, SIDE_RULE, SIMILAR_RULE, SOLVER_VERSION, fingerprint};
+pub use offers::{FORGEMARK_MAX_ILVL, NORMAL_QUALITY, catalyst_count, catalyst_factor};
 pub use recipes::{
-    BASE_ITEM, BUY_MAGIC, BUY_RARE, CLEAR_FORESIGHT, Consumed, FORGEMARK_MAX_ILVL, LICH_OMENS,
-    LOCK, MAGIC_BASE_ITEM, NORMAL_QUALITY, RARE_BASE_ITEM, Recipe, base_item, catalyst_count,
-    catalyst_factor,
+    BASE_ITEM, BUY_MAGIC, BUY_RARE, CLEAR_FORESIGHT, Consumed, LICH_OMENS, LOCK, MAGIC_BASE_ITEM,
+    RARE_BASE_ITEM, Recipe, base_item,
 };
 pub use solve::{Solved, solve, solve_with};
 pub use texts::{group_label, is_mixed_group};
