@@ -1,6 +1,5 @@
 //! A typical craft as a table.
 
-use super::wrapped;
 use crate::style::{self, money, muted, percent};
 use eframe::egui::{RichText, Ui};
 use poe_calc::solution::Header;
@@ -28,10 +27,10 @@ pub fn example(ui: &mut Ui, h: &Header) {
                 ui.end_row();
                 for (i, s) in h.overview.example.iter().enumerate() {
                     muted(ui, format!("{}", i + 1));
-                    wrapped(ui, &s.item, 0.6 * w);
+                    style::wrapped(ui, &s.item, 0.6 * w);
                     ui.scope(|ui| {
                         ui.visuals_mut().override_text_color = Some(style::GOLD);
-                        wrapped(ui, style::action_name(&s.action), 0.4 * w);
+                        style::wrapped(ui, style::action_name(&s.action), 0.4 * w);
                     });
                     ui.label(percent(s.chance));
                     ui.label(money(s.remaining, h.divine));

@@ -78,6 +78,15 @@ fn controls<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     r
 }
 
+/// Text that wraps inside a table cell of this width.
+pub fn wrapped(ui: &mut Ui, text: impl Into<egui::WidgetText>, width: f32) -> egui::Response {
+    ui.scope(|ui| {
+        ui.set_width(width);
+        ui.add(egui::Label::new(text).wrap())
+    })
+    .inner
+}
+
 /// Things at the right end of a line, the last one first.
 pub fn from_right<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let layout = egui::Layout::right_to_left(egui::Align::Center);
@@ -296,6 +305,15 @@ pub fn number(x: f64) -> String {
         format!("{x:.1}")
     } else {
         format!("{x:.2}")
+    }
+}
+
+/// A whole number, short if it is large.
+pub fn number_int(n: usize) -> String {
+    if n < 1000 {
+        n.to_string()
+    } else {
+        number(n as f64)
     }
 }
 

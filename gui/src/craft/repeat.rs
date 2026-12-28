@@ -1,8 +1,11 @@
 //! Craft along: enter many uses of one currency in a single step. See `poe_calc::repeat`.
 
-use super::{AddOption, CraftScreen, mod_rows, number_int};
+use super::{
+    CraftScreen,
+    mods::{AddOption, mod_rows},
+};
 use crate::icons;
-use crate::style::{self, muted, percent};
+use crate::style::{self, muted, number_int, percent};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::{Answers, ItemMod};
 use poe_calc::repeat::{End, Repeat};
@@ -58,18 +61,10 @@ impl CraftScreen {
             style::title(ui, tr!("repeat.which_one"));
             let options = end.new.iter().find(|n| n.1.len() > 1);
             let options: Vec<AddOption> = (options.iter())
-                .flat_map(|n| n.1.iter().map(|m| (*m, None, None)))
+                .flat_map(|n| n.1.iter().map(|&m| m.into()))
                 .collect();
-            let mut chosen = None;
-            let (b, divine) = (&self.bench, self.divine);
-            mod_rows(
-                ui,
-                b,
-                divine,
-                tr!("repeat.new_mod"),
-                options.iter(),
-                &mut chosen,
-            );
+            let id = tr!("repeat.new_mod");
+            let chosen = mod_rows(ui, &self.bench, self.divine, id, options.iter());
             choice = chosen.map(Choice::Mod);
         } else {
             style::row(ui, |ui| {
