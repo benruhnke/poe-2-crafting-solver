@@ -10,6 +10,7 @@ mod icons;
 mod market;
 mod overview;
 mod paste;
+mod plan;
 mod style;
 mod target;
 

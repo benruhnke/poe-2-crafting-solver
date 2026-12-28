@@ -11,6 +11,7 @@ pub const LOW: Color32 = Color32::from_rgb(222, 168, 88);
 pub const BAD: Color32 = Color32::from_rgb(224, 108, 96);
 pub const MUTED: Color32 = Color32::from_rgb(160, 156, 150);
 pub const MAGIC: Color32 = Color32::from_rgb(136, 144, 255);
+pub const RARE: Color32 = Color32::from_rgb(240, 226, 110);
 const CARD: Color32 = Color32::from_rgb(36, 34, 33);
 const EDGE: Color32 = Color32::from_rgb(66, 61, 55);
 /// Backgrounds of mods, by side.
@@ -162,6 +163,21 @@ pub fn mod_row(ui: &mut Ui, side: Side, tier: Option<&str>, item: Option<&str>, 
                 ui.add(egui::Label::new(RichText::new(name).size(13.0)).wrap());
             });
         });
+}
+
+/// The name of a mod in a line of text, on the background for its side.
+pub fn mod_tag(ui: &mut Ui, side: Side, text: RichText) {
+    // A button moves to the next line as a whole if there is no room; a frame doesn't.
+    let fill = if side == Side::Prefix { PREFIX } else { SUFFIX };
+    let tag = egui::Button::new(text)
+        .fill(fill)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(3))
+        .sense(egui::Sense::hover())
+        .min_size(egui::vec2(0.0, 20.0));
+    let before = std::mem::replace(&mut ui.spacing_mut().button_padding, egui::vec2(6.0, 1.0));
+    ui.add(tag);
+    ui.spacing_mut().button_padding = before;
 }
 
 /// A box around things that belong together, with a small heading.
