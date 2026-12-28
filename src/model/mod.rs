@@ -18,6 +18,7 @@
 mod action;
 mod apply;
 mod build;
+mod classes;
 mod describe;
 mod kernels;
 mod levels;

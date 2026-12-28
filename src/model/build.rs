@@ -1,52 +1,14 @@
 //! Making a model: which mods it tells apart, and which rules it follows.
 
+use super::classes::PoolRules;
 use super::weights::{N_FILTERS, Similar, average_absent};
 use super::{
-    Conversion, FamilyClash, Fractured, JunkClass, LevelFilter, Model, ModelOptions, PickValues,
-    Rarity, Requirement, Slot, State, TargetMod,
+    Conversion, FamilyClash, Fractured, LevelFilter, Model, ModelOptions, PickValues, Rarity,
+    Requirement, Slot, State, TargetMod,
 };
-use crate::data::{Exclusive, Group, ModPool, Side, Source, Tier};
+use crate::data::{Exclusive, ModPool, Side, Source};
 use std::collections::HashMap;
 use std::sync::Arc;
-
-/// Splits numbers into at most `sets` sets of similar ones, with the lowest sum of squared distances
-/// from the averages. Returns the lowest number of each set.
-pub(super) fn first_of_sets(mut numbers: Vec<f64>, sets: usize) -> Vec<f64> {
-    numbers.sort_by(f64::total_cmp);
-    let n = numbers.len();
-    let loss = |from: usize, to: usize| {
-        let part = &numbers[from..to];
-        let average = part.iter().sum::<f64>() / part.len() as f64;
-        part.iter().map(|x| (x - average).powi(2)).sum::<f64>()
-    };
-    // Best split of the first `i` numbers: loss and starts.
-    let mut best: Vec<(f64, Vec<usize>)> = (0..=n)
-        .map(|i| {
-            if i == 0 {
-                (0.0, vec![])
-            } else {
-                (loss(0, i), vec![0])
-            }
-        })
-        .collect();
-    for _ in 1..sets {
-        best = (0..=n)
-            .map(|i| {
-                let split = |k: usize| {
-                    let starts = [best[k].1.clone(), vec![k]].concat();
-                    (best[k].0 + loss(k, i), starts)
-                };
-                let split = (1..i).map(split).chain([best[i].clone()]);
-                split
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .expect("at least one")
-            })
-            .collect();
-    }
-    let mut starts: Vec<f64> = best[n].1.iter().map(|&i| numbers[i]).collect();
-    starts.dedup();
-    starts
-}
 
 impl Model {
     pub fn new(pool: ModPool, ilvl: u32, targets: Vec<TargetMod>, options: ModelOptions) -> Self {
@@ -64,169 +26,18 @@ impl Model {
         options: ModelOptions,
         essence_groups: &[usize],
     ) -> Self {
-        let mut classes: Vec<JunkClass> = Vec::new();
-        // Key per class; None = class of a single essence group, never shared.
-        let mut sigs: Vec<Option<(Side, Vec<(u32, u64, Vec<bool>)>)>> = Vec::new();
-        let mut slot_of_group = Vec::with_capacity(pool.groups.len());
-        let is_target = |g: usize| targets.iter().any(|t| t.group == g);
-        let special_target = |g: usize| pool.groups[g].source != Source::Normal && is_target(g);
-        // Unwanted bloodforged mods only matter if a Bloodmark can give a wanted one.
-        let bloodmarks = targets
-            .iter()
-            .any(|t| pool.groups[t.group].source == Source::Bloodforged);
-        let bloodforged = |g: usize| bloodmarks && pool.groups[g].source == Source::Bloodforged;
-        // The same for the mods of the rune in use, which join the pool together.
-        let rune = targets
-            .iter()
-            .find_map(|t| match pool.groups[t.group].source {
-                Source::Rune(r) => Some(r),
-                _ => None,
-            });
-        let from_rune = |g: usize| rune.is_some_and(|r| pool.groups[g].source == Source::Rune(r));
-        let can_exist = |g: usize| {
-            pool.groups[g].source == Source::Normal
-                || is_target(g)
-                || bloodforged(g)
-                || from_rune(g)
-        };
-        let lumped = |g: usize| match pool.groups[g].side {
-            Side::Suffix => options.lump_suffix_junk,
-            Side::Prefix => options.lump_prefix_junk || options.prefix_sets.is_some(),
-        };
-        // Mods of jewels can share a family without being tiers of one mod. If neither is wanted
-        // and they are only counted, this is left out.
-        let normal_clash = |a: usize, b: usize| {
-            let normal = |g: usize| pool.groups[g].source == Source::Normal;
-            normal(a) && normal(b) && (is_target(a) || is_target(b) || !lumped(a) && !lumped(b))
-        };
-        let conflicts: Vec<(usize, Vec<usize>)> = (0..pool.groups.len())
-            .map(|a| {
-                let clash = |b: usize| {
-                    a != b
-                        && (normal_clash(a, b)
-                            || special_target(a)
-                            || special_target(b)
-                            || bloodforged(a)
-                            || bloodforged(b)
-                            || from_rune(a)
-                            || from_rune(b))
-                        // An item has at most one of them.
-                        && !(bloodforged(a) && bloodforged(b))
-                        && can_exist(a)
-                        && can_exist(b)
-                        && pool.groups[a].shares_family(&pool.groups[b].families)
-                };
-                (a, (0..pool.groups.len()).filter(|&b| clash(b)).collect())
-            })
-            .filter(|x: &(usize, Vec<usize>)| !x.1.is_empty())
+        let rules = PoolRules::new(&pool, ilvl, &targets, &options, essence_groups);
+        let conflicts = rules.conflicts();
+        let (classes, slot_of_group) = rules.classes(&conflicts);
+        let rune_groups = (0..pool.groups.len())
+            .filter(|&g| rules.from_rune(g))
             .collect();
-        let family_id = |gi: usize| {
-            let same = |g: &Group| g.families == pool.groups[gi].families;
-            pool.groups.iter().position(same).unwrap() as u64
-        };
-        // Rune mods that are the only ones of their family.
-        let alone = |gi: usize| {
-            let clash = |b: usize| {
-                b != gi && can_exist(b) && pool.groups[b].shares_family(&pool.groups[gi].families)
-            };
-            !(0..pool.groups.len()).any(clash)
-        };
-        // Total weight, and where the sets of similar weights start if there may be several.
-        let weight = |gi: usize| -> f64 {
-            let tiers = pool.groups[gi].tiers.iter();
-            tiers.filter(|t| t.level <= ilvl).map(|t| t.weight).sum()
-        };
-        let starts = match options.prefix_sets {
-            Some(sets) if !options.lump_prefix_junk => {
-                let unwanted = |&g: &usize| {
-                    let side = pool.groups[g].side;
-                    side == Side::Prefix && lumped(g) && can_exist(g) && !is_target(g)
-                };
-                let groups = (0..pool.groups.len()).filter(unwanted);
-                first_of_sets(groups.map(weight).collect(), sets)
-            }
-            _ => Vec::new(),
-        };
-        let set_of = |g: usize| starts.iter().filter(|&&w| w <= weight(g)).count() as u32;
-        for (gi, g) in pool.groups.iter().enumerate() {
-            if let Some(ti) = targets.iter().position(|t| t.group == gi) {
-                slot_of_group.push(Slot::Target(ti));
-                continue;
-            }
-            // Catalysts that enhance the tier.
-            let enhanced = |t: &Tier| -> Vec<bool> {
-                options.catalysts.iter().map(|c| c.enhances(t)).collect()
-            };
-            let sig: Vec<(u32, u64, Vec<bool>)> = g
-                .tiers
-                .iter()
-                // An essence gives its mod at any item level.
-                .filter(|t| t.level <= ilvl || essence_groups.contains(&gi))
-                .map(|t| (t.level, t.weight.to_bits(), enhanced(t)))
-                .collect();
-            let used = can_exist(gi) || essence_groups.contains(&gi);
-            if sig.is_empty() || !used {
-                // Cannot roll at this item level, or an unwanted special mod; never appears.
-                slot_of_group.push(Slot::Class(usize::MAX));
-                continue;
-            }
-            // With lumping, every junk group of a side that the same catalysts enhance gets the same
-            // key. Catalysts for wanted mods of the other side hardly matter.
-            let for_side = |c: usize| {
-                let on_side = |t: &&TargetMod| pool.groups[t.group].side == g.side;
-                let mut tiers =
-                    (targets.iter().filter(on_side)).flat_map(|t| &pool.groups[t.group].tiers);
-                tiers.any(|t| options.catalysts[c].enhances(t))
-            };
-            let any_tier = (0..options.catalysts.len())
-                .map(|c| (!options.split_by_side || for_side(c)) && sig.iter().any(|t| t.2[c]))
-                .collect();
-            let lump = lumped(gi);
-            let key = if from_rune(gi) && alone(gi) {
-                // Together, but apart from the normal groups, because they need the rune.
-                let mut key = vec![(u32::MAX, 0, vec![])];
-                if !lump {
-                    key.extend(sig);
-                }
-                Some((g.side, key))
-            } else if from_rune(gi) && !essence_groups.contains(&gi) {
-                // One class per family: at most one of its mods is on the item.
-                Some((g.side, vec![(u32::MAX, 1 + family_id(gi), vec![])]))
-            } else if essence_groups.contains(&gi) || conflicts.iter().any(|c| c.0 == gi) {
-                None
-            } else if bloodforged(gi) {
-                // All in one class: they only take a slot.
-                Some((g.side, vec![(u32::MAX, 0, vec![])]))
-            } else if lump {
-                let set = match g.side {
-                    Side::Prefix => set_of(gi),
-                    Side::Suffix => 0,
-                };
-                Some((g.side, vec![(set, 0, any_tier)]))
-            } else {
-                Some((g.side, sig))
-            };
-            let ci = match sigs.iter().position(|s| key.is_some() && *s == key) {
-                Some(ci) => ci,
-                None => {
-                    sigs.push(key);
-                    classes.push(JunkClass {
-                        side: g.side,
-                        groups: Vec::new(),
-                    });
-                    classes.len() - 1
-                }
-            };
-            classes[ci].groups.push(gi);
-            slot_of_group.push(Slot::Class(ci));
-        }
         let requirements = (0..targets.len())
             .map(|i| Requirement {
                 members: vec![i],
                 count: 1,
             })
             .collect();
-        let rune_groups = (0..pool.groups.len()).filter(|&g| from_rune(g)).collect();
         let gives_room = |&g: &usize| pool.groups[g].more_affixes != [0, 0];
         let can_be_there = |g: &usize| !matches!(slot_of_group[*g], Slot::Class(usize::MAX));
         let room_groups = (0..pool.groups.len())
@@ -258,18 +69,24 @@ impl Model {
             slot_of_group,
             free_weights: Vec::new(),
         };
-        let filters: Vec<LevelFilter> = (0..(1 + m.options.catalysts.len()) * N_FILTERS)
-            .map(|k| m.filter_at(k))
+        m.free_weights = m.all_free_weights();
+        m
+    }
+
+    /// `free_weights`: per class, filter and number of its groups on the item.
+    fn all_free_weights(&self) -> Vec<Vec<[f64; 6]>> {
+        let filters: Vec<LevelFilter> = (0..(1 + self.options.catalysts.len()) * N_FILTERS)
+            .map(|k| self.filter_at(k))
             .collect();
-        m.free_weights = (0..m.classes.len())
+        (0..self.classes.len())
             .map(|ci| {
-                let most = m.classes[ci].groups.len();
+                let most = self.classes[ci].groups.len();
                 filters
                     .iter()
                     .map(|&f| {
                         [0, 1, 2, 3, 4, 5].map(|k| {
                             if k <= most {
-                                m.compute_free_weight(ci, f, k)
+                                self.compute_free_weight(ci, f, k)
                             } else {
                                 0.0
                             }
@@ -277,8 +94,7 @@ impl Model {
                     })
                     .collect()
             })
-            .collect();
-        m
+            .collect()
     }
 
     /// Replace the default "all targets" goal, e.g. by "any 2 of 3".
@@ -625,21 +441,5 @@ impl Model {
     /// Like `set_pick_values`, with any lookup.
     pub fn set_pick_lookup(&mut self, lookup: PickValues) {
         self.pick_values = Some(lookup);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::first_of_sets;
-
-    #[test]
-    fn sets_of_similar_numbers() {
-        let numbers = vec![12.0, 3.0, 3.9, 9.0, 3.0, 8.0];
-        assert_eq!(first_of_sets(numbers.clone(), 1), [3.0]);
-        assert_eq!(first_of_sets(numbers.clone(), 2), [3.0, 8.0]);
-        assert_eq!(first_of_sets(numbers.clone(), 3), [3.0, 8.0, 12.0]);
-        // Never more sets than different numbers.
-        assert_eq!(first_of_sets(numbers, 9), [3.0, 3.9, 8.0, 9.0, 12.0]);
-        assert!(first_of_sets(vec![], 4).is_empty());
     }
 }
