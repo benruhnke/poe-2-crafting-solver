@@ -3,10 +3,12 @@
 use crate::Market;
 use crate::icons::{self, labelled};
 use crate::overview::trade_button;
+use crate::paste;
 use crate::style::{self, money, muted, number};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::craft::side_name;
 use poe_calc::data::{Group, Side, Source};
+use poe_calc::import::read_target;
 use poe_calc::model::Rarity;
 use poe_calc::prices::MIN_AGE;
 use poe_calc::problem::{
@@ -31,6 +33,10 @@ pub struct TargetScreen {
     base_currency: Currency,
     /// The last values, for when the option is turned on again.
     rising: Option<Rising>,
+    /// What to check about the pasted item.
+    notes: Vec<String>,
+    /// Why the last text could not be pasted.
+    paste_error: Option<String>,
 }
 
 /// In what the player enters the price of the base. The solver counts in Exalted Orbs.
@@ -88,6 +94,53 @@ impl TargetScreen {
                 rate: 1.0,
             },
             rising: None,
+            notes: Vec::new(),
+            paste_error: None,
+        }
+    }
+
+    /// Show another target.
+    pub fn show(&mut self, problem: Problem) {
+        self.problem = problem;
+        self.notes.clear();
+        self.paste_error = None;
+    }
+
+    fn paste(&mut self, text: &str, data: &GameData) {
+        match read_target(text, data, &self.problem) {
+            Ok((target, notes)) => {
+                self.show(target);
+                self.notes = notes;
+            }
+            Err(e) => self.paste_error = Some(e),
+        }
+    }
+
+    /// What came of the last pasted text.
+    fn paste_notes(&mut self, ui: &mut Ui) {
+        if self.notes.is_empty() && self.paste_error.is_none() {
+            return;
+        }
+        let mut hide = false;
+        style::card(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                hide = style::cross(ui)
+                    .on_hover_text(tr!("target.hide_notes"))
+                    .clicked();
+                ui.vertical(|ui| {
+                    ui.add_space(5.0); // next to the middle of the button
+                    if let Some(e) = &self.paste_error {
+                        ui.label(RichText::new(e).color(style::BAD));
+                    }
+                    for note in &self.notes {
+                        ui.label(RichText::new(note).color(style::LOW));
+                    }
+                });
+            });
+        });
+        if hide {
+            self.notes.clear();
+            self.paste_error = None;
         }
     }
 
@@ -119,11 +172,15 @@ impl TargetScreen {
         // Always allowed, also for targets from when that was a choice.
         self.problem.methods.essences = true;
         self.problem.methods.desecration = true;
+        if let Some(text) = paste::pasted(ui) {
+            self.paste(&text, data);
+        }
         self.check(data, cache);
         let mut request = None;
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
+                self.paste_notes(ui);
                 style::card(ui, |ui| self.base(ui, data, &market.set.league));
                 let Ok(class) = data.class(&self.problem.class) else {
                     return;
@@ -155,7 +212,12 @@ impl TargetScreen {
     }
 
     fn base(&mut self, ui: &mut Ui, data: &GameData, league: &str) {
-        style::title(ui, tr!("target.base_item"));
+        style::row(ui, |ui| {
+            style::title(ui, tr!("target.base_item"));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                paste::button(ui, tr!("target.paste_item_tip"));
+            });
+        });
         style::row_wrapped(ui, |ui| {
             if let Some(class) = class_picker(ui, data, &self.problem.class) {
                 self.problem.class = class;
@@ -168,6 +230,7 @@ impl TargetScreen {
                 }
                 self.problem.base = None;
                 self.problem.lines.clear();
+                self.notes.clear();
             }
             if let Ok(class) = data.class(&self.problem.class)
                 && !class.bases.is_empty()

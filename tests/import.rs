@@ -2,7 +2,7 @@
 
 use poe_calc::craft::{ItemMod, ItemRarity, Kind, SideRef};
 use poe_calc::data::{Side, Source};
-use poe_calc::import::{Imported, read_item};
+use poe_calc::import::{Imported, read_item, read_target};
 use poe_calc::moddata::repo_db;
 use poe_calc::prices::PriceSet;
 use poe_calc::problem::{Detail, GameData, ItemClass, Line, Methods, Problem, Wanted};
@@ -279,4 +279,127 @@ fn differences_from_the_plan() {
     let low = read("crossbow", &CROSSBOW.replace("Level: 81", "Level: 20")).unwrap();
     let low = low.differences(&plan(82, 37), class).unwrap();
     assert!(low[0].contains("need"), "{low:?}");
+}
+
+/// A target that has nothing in common with the items below.
+fn other_plan() -> Problem {
+    Problem {
+        class: "quiver".into(),
+        ilvl: 70,
+        base: None,
+        base_price: 3.0,
+        rising: None,
+        lines: vec![Line {
+            count: 2,
+            mods: vec![Wanted {
+                group: "PhysicalDamage".into(),
+                min_level: 1,
+            }],
+        }],
+        methods: Methods {
+            essences: true,
+            desecration: true,
+            ..Methods::default()
+        },
+        detail: Detail::Fine,
+    }
+}
+
+/// The wanted mods, each as the lowest tier that is good enough.
+fn wanted(p: &Problem) -> Vec<String> {
+    let pool = &data().class(&p.class).unwrap().pool;
+    let mods = p.lines.iter().map(|l| {
+        assert!(l.count == 1 && l.mods.len() == 1);
+        let g = &pool.groups[pool.group_index(&l.mods[0].group).unwrap()];
+        let tier = g.tiers.iter().find(|t| t.level >= l.mods[0].min_level);
+        tier.unwrap().stat.clone()
+    });
+    mods.collect()
+}
+
+#[test]
+fn an_item_as_the_target() {
+    let plan = other_plan();
+    let (p, notes) = read_target(CROSSBOW, data(), &plan).unwrap();
+    assert_eq!(notes, [""; 0]);
+    assert_eq!(p.class, "crossbow");
+    assert_eq!(p.base.as_deref(), Some("Siege Crossbow"));
+    // The made-up item has a tier that needs level 82.
+    assert_eq!((p.ilvl, p.base_price, p.detail), (82, 3.0, Detail::Fine));
+    let mods = [
+        "(170—179)% increased Physical Damage",
+        "(75—79)% increased Physical Damage, +(175—200) to Accuracy Rating",
+        "(8—10)% increased Attack Speed",
+        "Loads an additional bolt",
+    ];
+    assert_eq!(wanted(&p), mods);
+    p.check(data()).unwrap();
+
+    // An item to copy can be one that can't be crafted on.
+    let corrupted = CROSSBOW.replace("Fractured Item", "Corrupted");
+    let (same, _) = read_target(&corrupted, data(), &plan).unwrap();
+    assert_eq!(same, p);
+    // Without the details, and without an item level.
+    let plain: String = CROSSBOW
+        .lines()
+        .filter(|l| !l.starts_with(['{', '(']) && !l.starts_with("and then"))
+        .filter(|l| !l.starts_with("Item Level") && !l.starts_with("Grenade"))
+        .map(|l| match l.split_once('(') {
+            Some((roll, rest)) if rest.contains(")%") || rest.contains(") to") => {
+                format!("{roll}{}\n", rest.split_once(')').unwrap().1)
+            }
+            _ => format!("{l}\n"),
+        })
+        .collect();
+    let (same, notes) = read_target(&plain, data(), &plan).unwrap();
+    assert_eq!(wanted(&same), mods);
+    assert_eq!(same.ilvl, same.min_ilvl(data().class("crossbow").unwrap()));
+    assert_eq!(notes.len(), 1); // says that it is not sure
+
+    // What is not in the database is left out.
+    let new = CROSSBOW.replace("Loads an additional bolt", "12(10-20)% increased Cake");
+    let (p, notes) = read_target(&new, data(), &plan).unwrap();
+    assert_eq!(wanted(&p), mods[..3]);
+    assert!(notes.len() == 1 && notes[0].contains("Cake"));
+
+    let error = |text: &str| read_target(text, data(), &plan).unwrap_err();
+    assert!(error("hello").contains("Ctrl+Alt+C"));
+    assert!(error(&CROSSBOW.replace("Siege Crossbow", "Cake")).contains("Cake"));
+}
+
+/// The base alone says what kind of item it is. Of bases with the same name, the implicits decide.
+#[test]
+fn every_base_is_recognised() {
+    let mut wrong = Vec::new();
+    for class in &data().classes {
+        for b in &class.bases {
+            let name = b.name.split(" (").next().unwrap();
+            let implicits: String = b
+                .implicits
+                .iter()
+                .map(|i| format!("{i} (implicit)\n"))
+                .collect();
+            let text = format!("Rarity: Normal\n{name}\n--------\n{implicits}--------\n");
+            let (p, notes) = read_target(&text, data(), &other_plan()).unwrap();
+            assert!(notes.is_empty() && p.lines.is_empty());
+            let base = (!class.is_jewel()).then(|| b.name.clone());
+            if (&p.class, &p.base) != (&class.id, &base) {
+                wrong.push(format!("{}: {:?}", b.name, p.base));
+            }
+        }
+    }
+    // Bases that only differ in their level.
+    assert!(wrong.len() <= 4, "{wrong:#?}");
+}
+
+/// Two mods from essences need Astrid's Creativity.
+#[test]
+fn a_target_with_two_essences() {
+    let text = "Rarity: Rare\nTest Subject\nSiege Crossbow\n--------\nItem Level: 82\n--------\n\
+        { Crafted Suffix Modifier \"\" }\n+3 to Level of all Attack Skills\n\
+        { Crafted Suffix Modifier \"\" }\n22(20-25)% chance to gain Onslaught on Killing Hits with this Weapon\n";
+    let (p, notes) = read_target(text, data(), &other_plan()).unwrap();
+    assert_eq!((notes.len(), p.lines.len()), (0, 2), "{notes:?}");
+    assert!(p.methods.rune);
+    p.check(data()).unwrap();
 }
