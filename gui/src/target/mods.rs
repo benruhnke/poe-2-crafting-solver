@@ -7,13 +7,15 @@ use eframe::egui::{self, Color32, RichText, Ui};
 use poe_calc::craft::side_name;
 use poe_calc::data::{Group, Side, Source};
 use poe_calc::problem::{
-    ItemClass, Line, SUFFIX_RUNE_ITEM, Wanted, group_label, is_mixed_group, sockets,
+    ItemClass, Line, Problem, SUFFIX_RUNE_ITEM, Wanted, group_label, is_mixed_group, sockets,
 };
 use poe_calc::tr;
 
 /// What the lists of one side need to know.
 struct Offer<'a> {
     class: &'a ItemClass,
+    /// The target as it was at the start of the frame.
+    problem: Problem,
     side: Side,
     ilvl: u32,
     /// Groups that are wanted already.
@@ -25,15 +27,27 @@ struct Offer<'a> {
 }
 
 impl Offer<'_> {
-    /// A normal mod that is not wanted yet.
-    fn new_mod(&self) -> Option<Wanted> {
+    /// A normal mod that is not wanted yet and fits the other lines. `line`: where it goes, if that is
+    /// not a new line.
+    fn new_mod(&self, line: Option<usize>) -> Option<Wanted> {
+        let class = self.class;
         let free = |g: &Group| {
             g.side == self.side && g.source == Source::Normal && !self.used.contains(&g.name)
         };
-        let mut groups = self.class.pool.groups.iter().enumerate();
-        let (gi, g) =
-            groups.find(|(i, g)| free(g) && !self.class.tiers(*i, self.ilvl).is_empty())?;
-        Some(best_tier(self.class, gi, g, self.ilvl))
+        let groups = class.pool.groups.iter().enumerate();
+        groups
+            .filter(|(i, g)| free(g) && !class.tiers(*i, self.ilvl).is_empty())
+            .map(|(i, g)| best_tier(class, i, g, self.ilvl))
+            .find(|w| self.problem.clash(class, line, w).is_none())
+    }
+
+    /// The wanted mods that rule this one out, if there are any.
+    fn clash(&self, line: usize, w: &Wanted) -> Option<String> {
+        let other = self.problem.clash(self.class, Some(line), w)?;
+        let groups = &self.class.pool.groups;
+        let name = |w: &Wanted| Some(group_label(groups.iter().find(|g| g.name == w.group)?));
+        let names: Vec<String> = other.mods.iter().filter_map(name).collect();
+        Some(names.join(" / "))
     }
 }
 
@@ -57,6 +71,7 @@ impl TargetScreen {
         let mods = self.problem.lines.iter().flat_map(|l| &l.mods);
         let offer = Offer {
             class,
+            problem: self.problem.clone(),
             side,
             ilvl: self.problem.ilvl,
             used: mods.map(|w| w.group.clone()).collect(),
@@ -83,7 +98,13 @@ impl TargetScreen {
             if on_side(l) {
                 ui.push_id(li, |ui| {
                     ui.separator();
-                    line(ui, &offer, l, most_per_line.get(li).copied().unwrap_or(1));
+                    line(
+                        ui,
+                        &offer,
+                        li,
+                        l,
+                        most_per_line.get(li).copied().unwrap_or(1),
+                    );
                 });
             }
         }
@@ -97,7 +118,7 @@ impl TargetScreen {
                 .horizontal(|ui| ui.button(tr!("target.add", side = side_name(side))))
                 .inner
                 .clicked()
-            && let Some(w) = offer.new_mod()
+            && let Some(w) = offer.new_mod(None)
         {
             self.problem.lines.push(Line {
                 count: 1,
@@ -107,8 +128,8 @@ impl TargetScreen {
     }
 }
 
-/// "At least 1 of these mods". `most`: how many of them can be wanted.
-fn line(ui: &mut Ui, offer: &Offer, line: &mut Line, most: usize) {
+/// "At least 1 of these mods". `li`: number of the line, `most`: how many of them can be wanted.
+fn line(ui: &mut Ui, offer: &Offer, li: usize, line: &mut Line, most: usize) {
     if line.mods.len() > 1 || most > 1 {
         style::row(ui, |ui| {
             ui.label(tr!("target.at_least"));
@@ -129,7 +150,7 @@ fn line(ui: &mut Ui, offer: &Offer, line: &mut Line, most: usize) {
                 let width = (ui.available_width() - style::CONTROL - 9.0).floor();
                 ui.scope(|ui| {
                     ui.set_max_width(width);
-                    mod_picker(ui, offer, w);
+                    mod_picker(ui, offer, li, w);
                 });
                 if style::cross(ui)
                     .on_hover_text(tr!("target.remove_mod"))
@@ -150,7 +171,7 @@ fn line(ui: &mut Ui, offer: &Offer, line: &mut Line, most: usize) {
         .inner
         .on_hover_text(tr!("target.or_another_tip"))
         .clicked()
-        && let Some(w) = offer.new_mod()
+        && let Some(w) = offer.new_mod(Some(li))
     {
         line.mods.push(w);
     }
@@ -204,7 +225,7 @@ fn given_by(class: &ItemClass, group: usize) -> Option<String> {
     essence.or_else(vials)
 }
 
-fn mod_picker(ui: &mut Ui, offer: &Offer, w: &mut Wanted) {
+fn mod_picker(ui: &mut Ui, offer: &Offer, li: usize, w: &mut Wanted) {
     let groups = &offer.class.pool.groups;
     let current = groups.iter().find(|g| g.name == w.group);
     egui::ComboBox::from_id_salt("mod")
@@ -212,11 +233,12 @@ fn mod_picker(ui: &mut Ui, offer: &Offer, w: &mut Wanted) {
         .width(ui.available_width())
         .height(460.0)
         .truncate()
-        .show_ui(ui, |ui| mod_list(ui, offer, w));
+        .show_ui(ui, |ui| mod_list(ui, offer, li, w));
 }
 
-/// All mods of a side, by where they come from.
-fn mod_list(ui: &mut Ui, offer: &Offer, w: &mut Wanted) {
+/// All mods of a side, by where they come from. Those that can't be on one item with another line are
+/// crossed out.
+fn mod_list(ui: &mut Ui, offer: &Offer, li: usize, w: &mut Wanted) {
     let class = offer.class;
     let groups = class.pool.groups.iter().enumerate();
     let mut groups: Vec<(usize, &Group)> = groups.filter(|(_, g)| g.side == offer.side).collect();
@@ -242,13 +264,23 @@ fn mod_list(ui: &mut Ui, offer: &Offer, w: &mut Wanted) {
                 }
             });
         }
-        let text = labelled(ui, icons::mod_item(class, gi), group_label(g));
-        let mut r = ui.selectable_label(g.name == w.group, text);
+        let new = best_tier(class, gi, g, offer.ilvl);
+        let clash = offer.clash(li, &new);
+        let mut name = RichText::new(group_label(g));
+        if clash.is_some() {
+            name = name.strikethrough();
+        }
+        let text = labelled(ui, icons::mod_item(class, gi), name);
+        let entry = egui::Button::selectable(g.name == w.group, text);
+        let mut r = ui.add_enabled(clash.is_none(), entry);
+        if let Some(other) = clash {
+            r = r.on_disabled_hover_text(tr!("target.clash_tip", mod = other));
+        }
         if let Some(item) = given_by(class, gi) {
             r = r.on_hover_text(item);
         }
         if r.clicked() && g.name != w.group {
-            *w = best_tier(class, gi, g, offer.ilvl);
+            *w = new;
         }
     }
 }

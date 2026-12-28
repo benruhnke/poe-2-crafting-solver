@@ -1,7 +1,9 @@
 //! Reading the texts of mods.
 
 use super::transform::TRANSFORMED;
+use crate::craft::side_name;
 use crate::data::{Group, Source};
+use crate::tr;
 
 /// Text without its numbers: "+(41—45)% to Fire Resistance" gives "to Fire Resistance".
 pub(super) fn without_numbers(stat: &str) -> String {
@@ -63,6 +65,11 @@ pub fn group_label(g: &Group) -> String {
             })
             .collect();
     parts.join(", ").replace(" ,", ",")
+}
+
+/// The same with its side. Some mods exist as a prefix and as a suffix, like item rarity on rings.
+pub fn label_with_side(g: &Group) -> String {
+    tr!("common.with_side", mod = group_label(g), side = side_name(g.side))
 }
 
 /// Does the group contain different mods (e.g. ignite, chill and shock duration)?

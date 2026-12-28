@@ -5,7 +5,7 @@ use crate::style::{self, money, muted, number};
 use eframe::egui::{self, Color32, RichText, Ui};
 
 use poe_calc::data::Side;
-use poe_calc::problem::{Consumed, ItemClass, Recipe, group_label};
+use poe_calc::problem::{Consumed, ItemClass, Problem, Recipe, group_label, label_with_side};
 use poe_calc::solution::{Header, Situation, Stage};
 use poe_calc::tr;
 
@@ -252,8 +252,7 @@ impl<'a> Table<'a> {
 /// The whole card.
 pub fn ui(ui: &mut Ui, h: &Header, recipes: &[Recipe], class: Option<&ItemClass>) {
     let o = &h.overview;
-    let groups = class.iter().flat_map(|c| &c.pool.groups);
-    let names: Vec<(String, Side)> = groups.map(|g| (group_label(g), g.side)).collect();
+    let names = class.map_or(Vec::new(), |c| names(c, &h.problem));
     style::card(ui, |ui| {
         style::title_info(ui, tr!("overview.progress"), tr!("overview.progress_tip"));
         for s in &o.stages {
@@ -272,6 +271,21 @@ pub fn ui(ui: &mut Ui, h: &Header, recipes: &[Recipe], class: Option<&ItemClass>
                 .show(ui, |ui| stage(ui, h, recipes, s, &Table::new(s, &names)));
         }
     });
+}
+
+/// All mods of a class. Some exist as a prefix and as a suffix with one name, so the wanted ones come
+/// first: the first mod with the name counts.
+fn names(class: &ItemClass, target: &Problem) -> Vec<(String, Side)> {
+    let wanted = |name: &str| {
+        let mut mods = target.lines.iter().flat_map(|l| &l.mods);
+        mods.any(|w| w.group == name)
+    };
+    let mut groups: Vec<_> = class.pool.groups.iter().collect();
+    groups.sort_by_key(|g| !wanted(&g.name));
+    let names = groups.iter().map(|g| (group_label(g), g.side));
+    // As they are called if both are wanted.
+    let with_side = groups.iter().map(|g| (label_with_side(g), g.side));
+    names.chain(with_side).collect()
 }
 
 fn stage(ui: &mut Ui, h: &Header, recipes: &[Recipe], s: &Stage, table: &Table) {
@@ -353,19 +367,26 @@ fn stage(ui: &mut Ui, h: &Header, recipes: &[Recipe], s: &Stage, table: &Table) 
 
 /// What to do, with pictures of what it uses. `pictures`: room for them, `width`: for the name.
 fn step(ui: &mut Ui, items: &[Consumed], pictures: f32, width: f32, name: RichText) {
-    ui.horizontal(|ui| {
+    // With the height of the whole text from the start, everything is centred on it.
+    let text = egui::WidgetText::from(name).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        width,
+        egui::TextStyle::Body,
+    );
+    let height = text.size().y.max(icons::SMALL);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let size = egui::vec2(pictures + 6.0 + text.size().x, height);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_min_height(height);
         ui.spacing_mut().item_spacing.x = 6.0;
-        let layout = egui::Layout::left_to_right(egui::Align::Center);
         ui.allocate_ui_with_layout(egui::vec2(pictures, icons::SMALL), layout, |ui| {
             ui.set_min_width(pictures);
             // Next to the name.
             ui.add_space(pictures - items.len() as f32 * PICTURE);
             icons::items(ui, items, icons::SMALL);
         });
-        ui.scope(|ui| {
-            ui.set_max_width(width);
-            ui.add(egui::Label::new(name).wrap());
-        });
+        ui.label(text);
     });
 }
 

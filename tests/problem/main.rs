@@ -9,6 +9,7 @@ mod keys;
 mod recipes;
 mod runes;
 mod samples;
+mod sides;
 mod size;
 
 use poe_calc::data::{ModPool, Prices, Source};
