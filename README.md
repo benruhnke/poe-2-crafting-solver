@@ -63,4 +63,4 @@ cargo test --release --test problem -- --ignored    # sample costs, some minutes
 cargo test --release --lib -- --ignored             # asks poe.ninja
 ```
 
-Raise `SOLVER_VERSION` in `src/problem.rs` when a change to the model or the solver can change a result.
+Raise `SOLVER_VERSION` in `src/problem/key.rs` when a change to the model or the solver can change a result.

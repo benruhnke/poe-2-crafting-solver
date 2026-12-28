@@ -1,7 +1,7 @@
 //! A second, independent implementation of the rules in `03_systems.md`, used to check the modeler.
 //!
 //! It works on concrete items (named mods with tiers) and enumerates every outcome by brute force:
-//! no lumping, no projection, no code shared with `model.rs`. `project` maps a concrete item to the
+//! no lumping, no projection, no code shared with `model`. `project` maps a concrete item to the
 //! modeler's state, so the modeler is right exactly when
 //! `project(oracle.apply(item)) == model.apply(project(item))` for every item and operation.
 
