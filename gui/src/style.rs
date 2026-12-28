@@ -78,6 +78,12 @@ fn controls<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     r
 }
 
+/// Things at the right end of a line, the last one first.
+pub fn from_right<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let layout = egui::Layout::right_to_left(egui::Align::Center);
+    ui.with_layout(layout, add).inner
+}
+
 /// A grid whose rows are as high as their contents need: egui never makes a row lower again, so
 /// other contents or another width have to be another grid.
 pub fn table(

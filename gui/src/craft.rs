@@ -415,7 +415,8 @@ impl CraftScreen {
             ItemRarity::Magic => style::MAGIC,
             ItemRarity::Rare => style::RARE,
         };
-        let base = crate::base_name(&self.bench.class, &self.bench.solution.header.problem);
+        let base =
+            crate::solutions::base_name(&self.bench.class, &self.bench.solution.header.problem);
         style::row(ui, |ui| {
             ui.label(
                 RichText::new(
