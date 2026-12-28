@@ -420,7 +420,7 @@ impl CraftScreen {
         let color = match item.rarity {
             ItemRarity::Normal => Color32::WHITE,
             ItemRarity::Magic => style::MAGIC,
-            ItemRarity::Rare => Color32::from_rgb(240, 226, 110),
+            ItemRarity::Rare => style::RARE,
         };
         let base = crate::base_name(&self.bench.class, &self.bench.solution.header.problem);
         style::row(ui, |ui| {

@@ -9,6 +9,7 @@ mod finish;
 mod icons;
 mod market;
 mod overview;
+mod plan;
 mod style;
 mod target;
 

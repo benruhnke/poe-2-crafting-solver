@@ -3,6 +3,7 @@
 use crate::craft::{number_int, worth_buying};
 use crate::finish::FinishCard;
 use crate::icons;
+use crate::plan;
 use crate::style::{self, money, muted, number, percent};
 use crate::target::base_picker;
 use eframe::egui::{self, RichText, Ui};
@@ -31,6 +32,9 @@ pub struct Trade<'a> {
     /// What is typed into the search field for the bases.
     pub typed: &'a mut String,
 }
+
+/// Room for a price limit in the tables of items to buy.
+const LIMIT_WIDTH: f32 = 98.0;
 
 /// Returns an item if the player wants to start a craft with it.
 #[allow(clippy::too_many_arguments)]
@@ -156,57 +160,7 @@ pub fn ui(
                     discards(&mut cols[1]);
                 });
             }
-            style::card(ui, |ui| {
-                style::title_info(ui, tr!("overview.progress"), tr!("overview.progress_tip"));
-                let total = o.stages.len();
-                for s in &o.stages {
-                    let share = 100.0 * s.spend / o.expected;
-                    let head = tr!(
-                        "overview.progress_stage",
-                        done = s.done,
-                        total = total,
-                        spent = money(s.spend, div),
-                        share = format!("{:.0}", share),
-                        discarded = number(s.discards)
-                    );
-                    egui::CollapsingHeader::new(RichText::new(head).strong())
-                        .id_salt(s.done)
-                        .default_open(share >= 25.0)
-                        .show(ui, |ui| {
-                            let w = ui.available_width() - 320.0;
-                            style::table(ui, ("stage", s.done), h.overview.expected.to_bits())
-                                .num_columns(5)
-                                .striped(true)
-                                .spacing([14.0, 5.0])
-                                .show(ui, |ui| {
-                                    for t in [
-                                        tr!("overview.progress_times"),
-                                        tr!("overview.item"),
-                                        "",
-                                        tr!("overview.do_this"),
-                                        tr!("overview.progress_spent"),
-                                    ] {
-                                        muted(ui, t);
-                                    }
-                                    ui.end_row();
-                                    for x in s.situations.iter().take(12) {
-                                        ui.label(number(x.uses));
-                                        wrapped(ui, &x.item, 0.6 * w);
-                                        let recipe =
-                                            recipes.iter().find(|r| r.action.name == x.action);
-                                        icons::items(
-                                            ui,
-                                            recipe.map_or(&[], |r| &r.items),
-                                            icons::SMALL,
-                                        );
-                                        wrapped(ui, style::action_name(&x.action), 0.4 * w);
-                                        icons::price(ui, "", x.spend, div, style::quiet);
-                                        ui.end_row();
-                                    }
-                                });
-                        });
-                }
-            });
+            plan::ui(ui, h, recipes, data.class(&h.problem.class).ok());
             lock_value(ui, h);
             finish.ui(ui, h, data);
             muted(
@@ -383,8 +337,7 @@ fn magic_starts(
                     for (unwanted, price) in prices.into_iter().enumerate() {
                         offer_cell(ui, cell, |ui| match price {
                             Some(x) if x >= 0.1 => {
-                                icons::price(ui, tr!("overview.below"), x, h.divine, |t| t);
-                                below_price(ui);
+                                limit(ui, x, h.divine);
                                 start_button(ui, &s.item, unwanted, start);
                                 let wanted = trade::Wanted {
                                     mods: &s.alternatives,
@@ -498,9 +451,8 @@ fn fractured_starts(
                                 return;
                             }
                             let step = style::action_name(&h.actions[o.action]);
-                            icons::price(ui, tr!("overview.below"), o.price, h.divine, |t| t)
+                            limit(ui, o.price, h.divine)
                                 .on_hover_text(tr!("overview.first_step", step = step));
-                            below_price(ui);
                             start_button(ui, &s.item, o.unwanted, start);
                             let wanted = trade::Wanted {
                                 mods: std::slice::from_ref(&s.alternatives),
@@ -539,10 +491,19 @@ fn offer_cell(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
     }
 }
 
-fn below_price(ui: &mut Ui) {
+/// Up to which price an item is worth buying. As wide in every row, so that the buttons after it line
+/// up.
+fn limit(ui: &mut Ui, price: f64, divine: f64) -> egui::Response {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    let size = egui::vec2(LIMIT_WIDTH, style::LINE);
+    let r = ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_min_width(LIMIT_WIDTH);
+        icons::price(ui, tr!("overview.below"), price, divine, |t| t)
+    });
     if ui.layout().main_wrap() {
         ui.end_row();
     }
+    r.inner
 }
 
 fn start_button(ui: &mut Ui, item: &Item, unwanted: usize, start: &mut Option<Start>) {
