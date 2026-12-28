@@ -73,7 +73,35 @@ impl Problem {
             .collect();
         prices.sort();
         prices.dedup();
-        // Of the base item only the affix limits and the rarity matter, and with catalysts the maximum quality.
+        let base = self.base_key(data, class)?;
+        // Solutions from before this limit was known are out of date.
+        let limit =
+            if self.methods.forgemarks && class.forgemarks.len() > self.forgemarks(class).len() {
+                "no normal Forgemarks\n"
+            } else {
+                ""
+            };
+        let rules = self.rules_key(data, class, &used)?;
+        // Older solutions only know what to do with a bought fractured item if they could make one.
+        let fractured = if self.makes_fractured(class) {
+            ""
+        } else {
+            "fractured starts\n"
+        };
+        let special = self.special_mods_key(class);
+        let mut problem = self.normalized();
+        problem.base = None;
+        let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
+        Ok(format!(
+            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{base}{limit}{rules}{fractured}{special}{}",
+            class.fingerprint,
+            prices.join("\n")
+        ))
+    }
+
+    /// Of the base item only these matter: the affix limits, the rarity, and with catalysts the maximum
+    /// quality.
+    fn base_key(&self, data: &GameData, class: &ItemClass) -> Result<String, String> {
         let quality = match self.max_quality(class)? {
             q if q != NORMAL_QUALITY && !self.catalysts(data, class).is_empty() => {
                 format!("maximum quality {q}\n")
@@ -91,14 +119,16 @@ impl Problem {
             Rarity::Magic => "Magic base\n",
             Rarity::Rare => "Rare base\n",
         };
-        // Solutions from before this limit was known are out of date.
-        let limit =
-            if self.methods.forgemarks && class.forgemarks.len() > self.forgemarks(class).len() {
-                "no normal Forgemarks\n"
-            } else {
-                ""
-            };
-        // Solutions from before these rules were known.
+        Ok(format!("{quality}{affixes}{start}"))
+    }
+
+    /// Rules that solutions from before they were known don't follow.
+    fn rules_key(
+        &self,
+        data: &GameData,
+        class: &ItemClass,
+        used: &[Recipe],
+    ) -> Result<String, String> {
         let mut rules = String::new();
         let two_mods = |r: &Recipe| matches!(r.action.op, Op::Exalt { count: 2, .. });
         if used.iter().any(two_mods) {
@@ -132,13 +162,11 @@ impl Problem {
         if self.detail == Detail::Fine {
             rules += SETS_RULE;
         }
-        // Older solutions only know what to do with a bought fractured item if they could make one.
-        let fractured = if self.makes_fractured(class) {
-            ""
-        } else {
-            "fractured starts\n"
-        };
-        // The fingerprint leaves these out, so that adding them kept all other solutions valid.
+        Ok(rules)
+    }
+
+    /// Mods that the fingerprint leaves out, so that adding them kept all other solutions valid.
+    fn special_mods_key(&self, class: &ItemClass) -> String {
         let bloodmarks: String = self
             .bloodvials(class)
             .iter()
@@ -167,19 +195,12 @@ impl Problem {
             );
         }
         // And for what turns into what.
-        let normalized = self.normalized();
-        if normalized.methods.fluxes || normalized.methods.aldur {
+        let methods = self.normalized().methods;
+        if methods.fluxes || methods.aldur {
             let text = format!("{:?}", class.conversions);
             runes += &format!("conversions {:016x}\n", fingerprint(&text));
         }
-        let mut problem = normalized;
-        problem.base = None;
-        let problem = serde_json::to_string(&problem).map_err(|e| e.to_string())?;
-        Ok(format!(
-            "solver {SOLVER_VERSION}\nmods {:016x}\n{problem}\n{quality}{affixes}{start}{limit}{rules}{fractured}{bloodmarks}{runes}{}",
-            class.fingerprint,
-            prices.join("\n")
-        ))
+        bloodmarks + &runes
     }
 
     /// Can the allowed methods lead to an item with any one mod fractured?

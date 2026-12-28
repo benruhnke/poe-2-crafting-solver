@@ -50,44 +50,18 @@ impl Problem {
                 });
             }
             let members: Vec<usize> = (first..targets.len()).collect();
-            let mut left = members.clone();
-            while let Some(a) = left.first().copied() {
-                let same: Vec<usize> = left
-                    .iter()
-                    .copied()
-                    .filter(|&b| {
-                        self.interchangeable(data, class, &pool, &targets[a], &targets[b])
-                            && same_essences(
-                                &essences,
-                                &data.prices,
-                                targets[a].group,
-                                targets[b].group,
-                            )
-                            && before_aldur.contains(&a) == before_aldur.contains(&b)
-                            && same_flux(&fluxes, &data.prices, targets[a].group, targets[b].group)
-                    })
-                    .collect();
-                left.retain(|x| !same.contains(x));
-                if same.len() > 1 {
-                    // Give all of them the lowest level of each tier.
-                    for k in 0..pool.groups[targets[a].group].tiers.len() {
-                        let level = same
-                            .iter()
-                            .map(|&i| pool.groups[targets[i].group].tiers[k].level)
-                            .min()
-                            .unwrap();
-                        same.iter()
-                            .for_each(|&i| pool.groups[targets[i].group].tiers[k].level = level);
-                    }
-                    let min_level = same
-                        .iter()
-                        .map(|&i| lowest_good_level(&class.pool, &targets[i]))
-                        .min()
-                        .unwrap();
-                    same.iter().for_each(|&i| targets[i].min_level = min_level);
-                    twins.push(same);
-                }
+            // Do essences and fluxes treat both the same?
+            let same = |a: usize, b: usize| {
+                let [x, y] = [a, b].map(|i| targets[i].group);
+                same_essences(&essences, &data.prices, x, y)
+                    && before_aldur.contains(&a) == before_aldur.contains(&b)
+                    && same_flux(&fluxes, &data.prices, x, y)
+            };
+            let sets = self.twins(data, class, &pool, &targets, &members, same);
+            for set in &sets {
+                use_lowest_levels(&mut pool, &mut targets, set, &class.pool);
             }
+            twins.extend(sets);
             if k < wanted_lines {
                 requirements.push(Requirement {
                     members,
@@ -123,6 +97,30 @@ impl Problem {
             self.merge_similar(data, class, tuning, &mut setup, most)?;
         }
         Ok(setup)
+    }
+
+    /// Sets of at least two `members` that are the same up to their name.
+    fn twins(
+        &self,
+        data: &GameData,
+        class: &ItemClass,
+        pool: &ModPool,
+        targets: &[TargetMod],
+        members: &[usize],
+        same: impl Fn(usize, usize) -> bool,
+    ) -> Vec<Vec<usize>> {
+        let mut left = members.to_vec();
+        let mut sets = Vec::new();
+        while let Some(&a) = left.first() {
+            let twin = |&b: &usize| {
+                self.interchangeable(data, class, pool, &targets[a], &targets[b]) && same(a, b)
+            };
+            let set: Vec<usize> = left.iter().copied().filter(twin).collect();
+            left.retain(|x| !set.contains(x));
+            sets.push(set);
+        }
+        sets.retain(|set| set.len() > 1);
+        sets
     }
 
     /// Find the mods of a line that are similar enough to only be counted: merge sets of them until an
@@ -265,6 +263,30 @@ fn same_essences(essences: &[EssenceMod], prices: &Prices, a: usize, b: usize) -
             (Some(x), Some(y)) => (x - y).abs() <= 5.0,
             _ => false,
         })
+}
+
+/// Give all twins the lowest level of each tier. `original`: the pool with the real levels.
+fn use_lowest_levels(
+    pool: &mut ModPool,
+    targets: &mut [TargetMod],
+    twins: &[usize],
+    original: &ModPool,
+) {
+    let groups: Vec<usize> = twins.iter().map(|&i| targets[i].group).collect();
+    for k in 0..pool.groups[groups[0]].tiers.len() {
+        let levels = groups.iter().map(|&g| pool.groups[g].tiers[k].level);
+        let level = levels.min().expect("twins are at least two");
+        for &g in &groups {
+            pool.groups[g].tiers[k].level = level;
+        }
+    }
+    let levels = twins
+        .iter()
+        .map(|&i| lowest_good_level(original, &targets[i]));
+    let min_level = levels.min().expect("twins are at least two");
+    for &i in twins {
+        targets[i].min_level = min_level;
+    }
 }
 
 /// See `Problem::target_setup`.

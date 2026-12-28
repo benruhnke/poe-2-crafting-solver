@@ -43,49 +43,7 @@ impl Problem {
                 if seen.contains(&&w.group) {
                     return Err(tr!("error.used_twice", mod = group_label(g)));
                 }
-                let priced = |e: &EssenceMod| data.prices.get(&e.currency).is_ok();
-                let from_essence = g.source == Source::Essence || self.gives(class, w).any(priced);
-                if self.needs_essence(class, w) && !from_essence {
-                    return Err(tr!("error.needs_level", mod = group_label(g)));
-                }
-                match g.source {
-                    Source::Desecration(_) if !self.methods.desecration => {
-                        return Err(tr!("error.needs_desecration", mod = group_label(g)));
-                    }
-                    Source::Essence => {
-                        let e = &class
-                            .only_essence(class.pool.group_index(&w.group)?)
-                            .ok_or("unknown essence")?
-                            .currency;
-                        if !self.methods.essences {
-                            return Err(
-                                tr!("error.needs_essences", item = e, mod = group_label(g)),
-                            );
-                        }
-                        data.prices
-                            .get(e)
-                            .map_err(|_| tr!("error.no_price", item = e, mod = group_label(g)))?;
-                    }
-                    Source::Bloodforged => {
-                        let group = class.pool.group_index(&w.group)?;
-                        let mut vials = class.bloodvials_for(group);
-                        if !vials.any(|v| data.prices.get(&v.name).is_ok()) {
-                            return Err(tr!("error.no_price_bloodvial", mod = group_label(g)));
-                        }
-                    }
-                    Source::Rune(r) => {
-                        let rune = &class.pool_runes[r];
-                        data.prices.get(rune).map_err(
-                            |_| tr!("error.no_price_rune", rune = rune, mod = group_label(g)),
-                        )?;
-                    }
-                    Source::Transformed if self.aldur(class)? != Some(3) => {
-                        return Err(
-                            tr!("error.needs_aldur", rune = ALDUR_RUNES[3], mod = group_label(g)),
-                        );
-                    }
-                    _ => {}
-                }
+                self.check_source(data, class, w, g)?;
                 seen.push(&w.group);
             }
             needed[class.pool.groups[first].side as usize] += l.count;
@@ -118,6 +76,61 @@ impl Problem {
                 sockets = sockets
             ));
         }
+        self.check_combinations(data, class)
+    }
+
+    /// Can the mod be made with the allowed methods, at known prices?
+    fn check_source(
+        &self,
+        data: &GameData,
+        class: &ItemClass,
+        w: &Wanted,
+        g: &Group,
+    ) -> Result<(), String> {
+        let priced = |e: &EssenceMod| data.prices.get(&e.currency).is_ok();
+        let from_essence = g.source == Source::Essence || self.gives(class, w).any(priced);
+        if self.needs_essence(class, w) && !from_essence {
+            return Err(tr!("error.needs_level", mod = group_label(g)));
+        }
+        match g.source {
+            Source::Desecration(_) if !self.methods.desecration => {
+                return Err(tr!("error.needs_desecration", mod = group_label(g)));
+            }
+            Source::Essence => {
+                let e = &class
+                    .only_essence(class.pool.group_index(&w.group)?)
+                    .ok_or("unknown essence")?
+                    .currency;
+                if !self.methods.essences {
+                    return Err(tr!("error.needs_essences", item = e, mod = group_label(g)));
+                }
+                data.prices
+                    .get(e)
+                    .map_err(|_| tr!("error.no_price", item = e, mod = group_label(g)))?;
+            }
+            Source::Bloodforged => {
+                let group = class.pool.group_index(&w.group)?;
+                let mut vials = class.bloodvials_for(group);
+                if !vials.any(|v| data.prices.get(&v.name).is_ok()) {
+                    return Err(tr!("error.no_price_bloodvial", mod = group_label(g)));
+                }
+            }
+            Source::Rune(r) => {
+                let rune = &class.pool_runes[r];
+                data.prices
+                    .get(rune)
+                    .map_err(|_| tr!("error.no_price_rune", rune = rune, mod = group_label(g)))?;
+            }
+            Source::Transformed if self.aldur(class)? != Some(3) => {
+                return Err(tr!("error.needs_aldur", rune = ALDUR_RUNES[3], mod = group_label(g)));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Can one item have enough of the wanted mods, by family and by what makes them?
+    fn check_combinations(&self, data: &GameData, class: &ItemClass) -> Result<(), String> {
         if !self.can_exist(class, 6, 6, 6)? {
             return Err(tr!("error.family").into());
         }
