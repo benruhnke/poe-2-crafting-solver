@@ -99,10 +99,13 @@ fn against_every_base() {
         let last = prices[prices.len() - 1];
         // Backwards from the last base.
         let policy = plans.best[plans.best.len() - 1].policy.clone();
-        let mut best = (s.mdp.optimize_from(policy, Back::Same(last - 1.0))).unwrap();
+        let mut best = (s.mdp.optimize_from(policy, None, Back::Same(last - 1.0))).unwrap();
         for k in (1..prices.len()).rev() {
             let back = prices[k] - 1.0 + best.values[s.mdp.start];
-            best = s.mdp.optimize_from(best.policy, Back::Cost(back)).unwrap();
+            best = s
+                .mdp
+                .optimize_from(best.policy, None, Back::Cost(back))
+                .unwrap();
         }
         let exact = best.values[s.mdp.start];
         println!(

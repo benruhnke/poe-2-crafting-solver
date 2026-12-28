@@ -215,6 +215,8 @@ fn build_model(sc: &Scenario) -> Result<Model, String> {
         exclusive_weight: 1000.0,
         level_cuts: vec![],
         catalysts: vec![],
+        split_by_side: false,
+        prefix_sets: None,
         max_quality: 20,
         max_affixes: NORMAL_AFFIXES,
         jewel: false,

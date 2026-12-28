@@ -386,6 +386,12 @@ pub struct ModelOptions {
     pub level_cuts: Vec<u32>,
     /// Catalyst qualities that an Omen of Catalysing Exaltation can use up.
     pub catalysts: Vec<Catalyst>,
+    /// Approximate: merging junk classes only keeps apart what a catalyst for a wanted mod of the
+    /// same side enhances, not what any catalyst does.
+    pub split_by_side: bool,
+    /// Approximate: tell unwanted prefixes apart only by total weight, in at most this many sets.
+    /// `lump_prefix_junk` means one set.
+    pub prefix_sets: Option<usize>,
     /// Maximum quality of the base item in percent.
     pub max_quality: u32,
     /// Prefixes and suffixes a Rare item of this base has room for: `NORMAL_AFFIXES`, or more or
@@ -483,6 +489,45 @@ struct Similar {
     /// Average (good, bad) weight of a member that is not on the item, by level filter and by the
     /// number of members on it at a good and at a bad tier.
     weights: Vec<Vec<Vec<(f64, f64)>>>,
+}
+
+/// Splits numbers into at most `sets` sets of similar ones, with the lowest sum of squared distances
+/// from the averages. Returns the lowest number of each set.
+fn first_of_sets(mut numbers: Vec<f64>, sets: usize) -> Vec<f64> {
+    numbers.sort_by(f64::total_cmp);
+    let n = numbers.len();
+    let loss = |from: usize, to: usize| {
+        let part = &numbers[from..to];
+        let average = part.iter().sum::<f64>() / part.len() as f64;
+        part.iter().map(|x| (x - average).powi(2)).sum::<f64>()
+    };
+    // Best split of the first `i` numbers: loss and starts.
+    let mut best: Vec<(f64, Vec<usize>)> = (0..=n)
+        .map(|i| {
+            if i == 0 {
+                (0.0, vec![])
+            } else {
+                (loss(0, i), vec![0])
+            }
+        })
+        .collect();
+    for _ in 1..sets {
+        best = (0..=n)
+            .map(|i| {
+                let split = |k: usize| {
+                    let starts = [best[k].1.clone(), vec![k]].concat();
+                    (best[k].0 + loss(k, i), starts)
+                };
+                let split = (1..i).map(split).chain([best[i].clone()]);
+                split
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .expect("at least one")
+            })
+            .collect();
+    }
+    let mut starts: Vec<f64> = best[n].1.iter().map(|&i| numbers[i]).collect();
+    starts.dedup();
+    starts
 }
 
 /// Averages over the members of a `Similar` set that are not on an item with `good` + `bad` of
@@ -591,7 +636,7 @@ impl Model {
         };
         let lumped = |g: usize| match pool.groups[g].side {
             Side::Suffix => options.lump_suffix_junk,
-            Side::Prefix => options.lump_prefix_junk,
+            Side::Prefix => options.lump_prefix_junk || options.prefix_sets.is_some(),
         };
         // Mods of jewels can share a family without being tiers of one mod. If neither is wanted
         // and they are only counted, this is left out.
@@ -631,6 +676,23 @@ impl Model {
             };
             !(0..pool.groups.len()).any(clash)
         };
+        // Total weight, and where the sets of similar weights start if there may be several.
+        let weight = |gi: usize| -> f64 {
+            let tiers = pool.groups[gi].tiers.iter();
+            tiers.filter(|t| t.level <= ilvl).map(|t| t.weight).sum()
+        };
+        let starts = match options.prefix_sets {
+            Some(sets) if !options.lump_prefix_junk => {
+                let unwanted = |&g: &usize| {
+                    let side = pool.groups[g].side;
+                    side == Side::Prefix && lumped(g) && can_exist(g) && !is_target(g)
+                };
+                let groups = (0..pool.groups.len()).filter(unwanted);
+                first_of_sets(groups.map(weight).collect(), sets)
+            }
+            _ => Vec::new(),
+        };
+        let set_of = |g: usize| starts.iter().filter(|&&w| w <= weight(g)).count() as u32;
         for (gi, g) in pool.groups.iter().enumerate() {
             if let Some(ti) = targets.iter().position(|t| t.group == gi) {
                 slot_of_group.push(Slot::Target(ti));
@@ -653,10 +715,16 @@ impl Model {
                 slot_of_group.push(Slot::Class(usize::MAX));
                 continue;
             }
-            // With suffix lumping, every suffix junk group that the same catalysts enhance gets
-            // the same key.
+            // With lumping, every junk group of a side that the same catalysts enhance gets the same
+            // key. Catalysts for wanted mods of the other side hardly matter.
+            let for_side = |c: usize| {
+                let on_side = |t: &&TargetMod| pool.groups[t.group].side == g.side;
+                let mut tiers =
+                    (targets.iter().filter(on_side)).flat_map(|t| &pool.groups[t.group].tiers);
+                tiers.any(|t| options.catalysts[c].enhances(t))
+            };
             let any_tier = (0..options.catalysts.len())
-                .map(|c| sig.iter().any(|t| t.2[c]))
+                .map(|c| (!options.split_by_side || for_side(c)) && sig.iter().any(|t| t.2[c]))
                 .collect();
             let lump = lumped(gi);
             let key = if from_rune(gi) && alone(gi) {
@@ -675,7 +743,11 @@ impl Model {
                 // All in one class: they only take a slot.
                 Some((g.side, vec![(u32::MAX, 0, vec![])]))
             } else if lump {
-                Some((g.side, vec![(0, 0, any_tier)]))
+                let set = match g.side {
+                    Side::Prefix => set_of(gi),
+                    Side::Suffix => 0,
+                };
+                Some((g.side, vec![(set, 0, any_tier)]))
             } else {
                 Some((g.side, sig))
             };
@@ -1632,6 +1704,35 @@ impl Model {
     pub fn most_affixes(&self, side: Side) -> usize {
         let more = side == Side::Suffix && self.suffix_rune;
         self.options.max_affixes[side as usize] + usize::from(more)
+    }
+
+    /// Combinations of mods that a Rare item can have, wanted ones at a good or at a too low tier.
+    /// The number of states grows with it.
+    pub fn mod_kinds(&self) -> usize {
+        let side = |side: Side| {
+            // By number of mods.
+            let mut kinds = vec![0; self.most_affixes(side) + 1];
+            kinds[0] = 1;
+            let mut add = |size: usize, each: fn(usize) -> usize| {
+                let old = kinds.clone();
+                for (n, k) in kinds.iter_mut().enumerate() {
+                    *k = (0..=n.min(size)).map(|x| each(x) * old[n - x]).sum();
+                }
+            };
+            let counted = |i: &usize| self.interchangeable.iter().any(|x| x.contains(i));
+            let single = (0..self.targets.len()).filter(|i| !counted(i));
+            let sets = self.interchangeable.iter().cloned();
+            for set in sets.chain(single.map(|i| vec![i])) {
+                if self.target_side(set[0]) == side {
+                    add(set.len(), |x| x + 1);
+                }
+            }
+            for c in self.classes.iter().filter(|c| c.side == side) {
+                add(c.groups.len(), |_| 1);
+            }
+            kinds.iter().sum::<usize>()
+        };
+        side(Side::Prefix) * side(Side::Suffix)
     }
 
     /// Affix slots on a side of this item.
@@ -3358,7 +3459,18 @@ fn merge(d: Dist) -> Dist {
 
 #[cfg(test)]
 mod tests {
-    use super::average_absent;
+    use super::{average_absent, first_of_sets};
+
+    #[test]
+    fn sets_of_similar_numbers() {
+        let numbers = vec![12.0, 3.0, 3.9, 9.0, 3.0, 8.0];
+        assert_eq!(first_of_sets(numbers.clone(), 1), [3.0]);
+        assert_eq!(first_of_sets(numbers.clone(), 2), [3.0, 8.0]);
+        assert_eq!(first_of_sets(numbers.clone(), 3), [3.0, 8.0, 12.0]);
+        // Never more sets than different numbers.
+        assert_eq!(first_of_sets(numbers, 9), [3.0, 3.9, 8.0, 9.0, 12.0]);
+        assert!(first_of_sets(vec![], 4).is_empty());
+    }
 
     #[test]
     fn averages_of_similar_mods() {

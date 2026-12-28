@@ -354,7 +354,7 @@ fn compare_costs(m: &Model, more: &[Action]) {
         let init = simple_policy(m, &mdp);
         let rule = LockRule::new(&acts).unwrap();
         let best = mdp
-            .optimize_with_lock(init, &rule, m, Back::Same(0.0))
+            .optimize_with_lock(init, None, &rule, m, Back::Same(0.0))
             .unwrap();
         let (pol, v) = (best.policy, best.values);
         let w = value_iteration(m, &mdp, &acts);
@@ -398,7 +398,7 @@ fn the_price_limit_is_sharp() {
         let init = simple_policy(&m, &mdp);
         let rule = LockRule::new(&acts).unwrap();
         let v = mdp
-            .optimize_with_lock(init, &rule, &m, Back::Same(0.0))
+            .optimize_with_lock(init, None, &rule, &m, Back::Same(0.0))
             .unwrap()
             .values;
         (v[mdp.start], v[s])
