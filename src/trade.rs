@@ -561,6 +561,7 @@ mod tests {
             ilvl: 82,
             base_price: 1.0,
             rising: None,
+            open: [0; 2],
             lines,
             methods: Methods::default(),
             detail: Detail::Fast,

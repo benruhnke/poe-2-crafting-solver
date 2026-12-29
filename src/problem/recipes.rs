@@ -413,11 +413,7 @@ impl Problem {
     ) -> Result<(), String> {
         // One grade per side. A new mod is fractured, so it has to hit the target once the side
         // has no slot to spare; more than 3 such hits at once are hopeless.
-        let mut needed = [0usize; 2];
-        for l in &self.lines {
-            needed[class.pool.groups[class.pool.group_index(&l.mods[0].group)?].side as usize] +=
-                l.count;
-        }
+        let needed = self.needed(class)?;
         let mut max = self.max_affixes(class)?;
         max[1] += usize::from(self.suffix_rune(class)?);
         let contempt = self.contempt(class)?.is_some();

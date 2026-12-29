@@ -127,6 +127,7 @@ fn main() -> Result<(), String> {
             base: None,
             base_price: 1.0,
             rising: None,
+            open: [0; 2],
             lines,
             methods,
             detail: Detail::Fast,

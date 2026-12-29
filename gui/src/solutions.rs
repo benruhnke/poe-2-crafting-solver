@@ -447,6 +447,24 @@ fn wanted_mods(data: &GameData, p: &Problem) -> WantedLines {
     let mut lines: WantedLines = lines
         .map(|l| (l.count, l.mods.iter().filter_map(wanted).collect()))
         .collect();
+    for (side, open) in [Side::Prefix, Side::Suffix].into_iter().zip(p.open) {
+        if open > 0 {
+            let name = match side {
+                Side::Prefix => tr!("app.open_prefixes", count = open),
+                Side::Suffix => tr!("app.open_suffixes", count = open),
+            };
+            let (tier, item) = (String::new(), None);
+            lines.push((
+                1,
+                vec![WantedMod {
+                    side,
+                    tier,
+                    item,
+                    name,
+                }],
+            ));
+        }
+    }
     lines.sort_by_key(|(_, mods)| mods.first().is_some_and(|m| m.side == Side::Suffix));
     lines
 }

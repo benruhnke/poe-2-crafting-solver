@@ -291,7 +291,13 @@ fn what_happens(solved: &Solved, sim: &Runs) -> (Vec<Stage>, Vec<(String, f64)>)
     let model = &solved.model;
     let start = first_rarity(solved);
     let total = model.requirements.iter().map(|r| r.count).sum::<usize>();
-    let mut stages: Vec<Stage> = (0..total)
+    // With slots that must stay open, an item can have all wanted mods and still be unfinished.
+    let last = if model.open == [0; 2] {
+        total - 1
+    } else {
+        total
+    };
+    let mut stages: Vec<Stage> = (0..=last)
         .map(|done| Stage {
             done,
             spend: 0.0,
@@ -305,7 +311,7 @@ fn what_happens(solved: &Solved, sim: &Runs) -> (Vec<Stage>, Vec<(String, f64)>)
         let (state, visits) = (&solved.mdp.states[d.state], d.visits);
         let action = action(solved, d.state, d.choice);
         // Complete but for a rune of Aldur counts as the last stage.
-        let stage = &mut stages[done_count(model, state).min(total - 1)];
+        let stage = &mut stages[done_count(model, state).min(last)];
         stage.spend += d.spent;
         if matches!(action.op, Op::Restart) {
             stage.discards += visits;
@@ -330,6 +336,9 @@ fn what_happens(solved: &Solved, sim: &Runs) -> (Vec<Stage>, Vec<(String, f64)>)
             spend,
             remaining: value / uses,
         });
+    }
+    if stages.len() > total && stages[total].situations.is_empty() {
+        stages.pop();
     }
     for s in &mut stages {
         s.situations.sort_by(|a, b| b.spend.total_cmp(&a.spend));

@@ -90,6 +90,7 @@ fn impossible_special_targets_are_explained() {
             base: None,
             base_price: 1.0,
             rising: None,
+            open: [0; 2],
             lines,
             methods,
             detail: Detail::Fast,

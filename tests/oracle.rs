@@ -87,6 +87,26 @@ fn mixed_pool() {
     println!("{} comparisons", compare(&m, false, 19));
 }
 
+/// With slots that must stay open, a fractured junk mod spoils the item sooner, and an item with all
+/// wanted mods can still have too many others.
+#[test]
+fn open_slots() {
+    let p = pool(&[
+        ("prefix", "A", &[(1, 100), (50, 60)]),
+        ("prefix", "B", &[(1, 200), (45, 70)]),
+        ("prefix", "C", &[(1, 200)]),
+        ("suffix", "S", &[(1, 300), (46, 80)]),
+        ("suffix", "U", &[(1, 250)]),
+        ("suffix", "V", &[(1, 250)]),
+        ("suffix", "W", &[(1, 250)]),
+    ]);
+    for open in [[1, 0], [2, 1]] {
+        let options = options([1, 1, 1], [1, 1, 1], &[]);
+        let m = model(p.clone(), &[("A", 50), ("S", 46)], options).with_open(open);
+        println!("{} comparisons", compare(&m, false, 7));
+    }
+}
+
 /// Essences for every mod of the pool, including junk mods with the same tiers.
 #[test]
 fn essences_for_junk_mods() {

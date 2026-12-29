@@ -56,6 +56,7 @@ fn empty() -> Problem {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines: Vec::new(),
         methods: Methods {
             essences: true,

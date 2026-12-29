@@ -175,12 +175,17 @@ impl Model {
 
     /// Affix slots on a side of this item.
     pub fn slots(&self, s: &State, side: Side) -> usize {
+        self.slots_of(s, s.rarity, side)
+    }
+
+    /// The same if the item had this rarity.
+    fn slots_of(&self, s: &State, rarity: Rarity, side: Side) -> usize {
         let present = self
             .room_groups
             .iter()
             .filter(|&&g| self.group_present(s, g));
         let more = present.map(|&g| self.pool.groups[g].more_affixes[side as usize]);
-        self.capacity_with(s.rarity, side, s.runes) + more.sum::<usize>()
+        self.capacity_with(rarity, side, s.runes) + more.sum::<usize>()
     }
 
     /// The most affix slots that a side of this item can ever have. A mod that makes room is
@@ -211,7 +216,7 @@ impl Model {
         }
         let locked = |i: usize, tier: u8| s.tgt[i] == tier && self.target_locked(s, i);
         // Per side: slots needed by the requirements, slots wasted on useless fractured mods.
-        let (mut needed, mut wasted) = ([0; 2], [0; 2]);
+        let (mut needed, mut wasted) = (self.open, [0; 2]);
         for r in &self.requirements {
             let side = self.target_side(r.members[0]) as usize;
             // A rune of Aldur does not transform fractured mods.
@@ -321,7 +326,20 @@ impl Model {
 
     pub fn is_success(&self, s: &State) -> bool {
         let ready = |i: usize| s.tgt[i] == GOOD && !self.before_aldur.contains(&i);
-        s.runes & ALDUR_RUNE != 0 || self.all_met(ready)
+        s.runes & ALDUR_RUNE != 0 || self.all_met(ready) && self.enough_open(s)
+    }
+
+    /// Are the slots empty that must stay open? A Magic item counts as the Rare one it can become.
+    fn enough_open(&self, s: &State) -> bool {
+        [Side::Prefix, Side::Suffix]
+            .into_iter()
+            .all(|x| self.fits_open(s, x))
+    }
+
+    /// The same for one side.
+    pub fn fits_open(&self, s: &State, side: Side) -> bool {
+        let open = self.open[side as usize];
+        open == 0 || self.count(s, side) + open <= self.slots_of(s, Rarity::Rare, side)
     }
 
     /// Would a rune of Aldur finish the item now? It transforms every mod that is not fractured.
@@ -334,7 +352,10 @@ impl Model {
                     !self.lost_to_aldur.contains(&i)
                 }
         };
-        s.rarity == Rarity::Rare && !self.before_aldur.is_empty() && self.all_met(ready)
+        s.rarity == Rarity::Rare
+            && !self.before_aldur.is_empty()
+            && self.all_met(ready)
+            && self.enough_open(s)
     }
 
     fn all_met(&self, ready: impl Fn(usize) -> bool) -> bool {

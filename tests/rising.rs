@@ -28,6 +28,7 @@ fn problem(rising: Option<Rising>) -> Problem {
         base: None,
         base_price: 1.0,
         rising,
+        open: [0; 2],
         lines: ["CriticalStrikeMultiplier", "EnergyShieldPercent"]
             .map(line)
             .to_vec(),

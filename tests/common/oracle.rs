@@ -50,6 +50,8 @@ type Families = Option<(usize, usize)>;
 type Dist = Vec<(Item, f64)>;
 
 pub struct Oracle {
+    /// Prefixes and suffixes that must stay open.
+    open: [usize; 2],
     catalysts: Vec<Catalyst>,
     max_quality: u32,
     /// Prefixes and suffixes of a Rare item.
@@ -127,6 +129,7 @@ impl Oracle {
             ilvl: m.ilvl,
             targets: m.targets.iter().map(|t| (t.group, t.min_level)).collect(),
             exclusive,
+            open: m.open,
             helpers: (0..m.targets.len())
                 .filter(|&i| m.is_helper(i))
                 .map(|i| m.targets[i].group)
@@ -480,7 +483,8 @@ impl Oracle {
                 });
                 let possible = (0..self.pool.groups.len()).map(bonus).max().unwrap();
                 let more = usize::from(self.suffix_rune && !p) + present.unwrap_or(possible);
-                junk > 0 && needed + junk > self.cap(Rarity::Rare, p) + more
+                let open = self.open[usize::from(!p)];
+                !locked.is_empty() && needed + open + junk > self.cap(Rarity::Rare, p) + more
             })
     }
 

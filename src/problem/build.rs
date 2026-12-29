@@ -183,7 +183,7 @@ impl Problem {
         if self.suffix_rune(class)? {
             model = model.with_suffix_rune();
         }
-        model = model.with_requirements(requirements)?;
+        model = model.with_requirements(requirements)?.with_open(self.open);
         model = model.with_aldur_rune(before_aldur, lost);
         for set in twins {
             model = model.with_interchangeable(set)?;

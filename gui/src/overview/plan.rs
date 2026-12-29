@@ -255,12 +255,13 @@ pub fn ui(ui: &mut Ui, h: &Header, recipes: &[Recipe], class: Option<&ItemClass>
     let names = class.map_or(Vec::new(), |c| names(c, &h.problem));
     style::card(ui, |ui| {
         style::title_info(ui, tr!("overview.progress"), tr!("overview.progress_tip"));
+        let total: usize = h.problem.lines.iter().map(|l| l.count).sum();
         for s in &o.stages {
             let share = 100.0 * s.spend / o.expected;
             let head = tr!(
                 "overview.progress_stage",
                 done = s.done,
-                total = o.stages.len(),
+                total = total,
                 spent = money(s.spend, h.divine),
                 share = format!("{:.0}", share),
                 discarded = number(s.discards)

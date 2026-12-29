@@ -203,6 +203,7 @@ pub fn read_target(
         class: class.id.clone(),
         base: Some(base.to_string()).filter(|_| !class.is_jewel()),
         lines,
+        open: [0; 2],
         ..plan.clone()
     };
     if !class.is_jewel() {

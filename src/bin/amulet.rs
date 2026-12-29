@@ -32,6 +32,7 @@ fn target(methods: Methods) -> Problem {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines: TARGETS.iter().map(line).collect(),
         methods,
         detail: Detail::Fast,

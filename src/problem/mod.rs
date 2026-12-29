@@ -107,8 +107,16 @@ pub struct Problem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rising: Option<Rising>,
     pub lines: Vec<Line>,
+    /// Prefixes and suffixes that the finished item must still have room for, at least.
+    #[serde(default, skip_serializing_if = "nothing_open")]
+    pub open: [usize; 2],
     pub methods: Methods,
     pub detail: Detail,
+}
+
+/// Leaves `Problem::open` out, so that older saved targets keep their keys.
+fn nothing_open(open: &[usize; 2]) -> bool {
+    *open == [0; 2]
 }
 
 impl Problem {

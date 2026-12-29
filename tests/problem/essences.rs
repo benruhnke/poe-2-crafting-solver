@@ -76,6 +76,7 @@ fn an_alternative_essence_does_not_block_the_needed_one() {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines: vec![
             line(1, &[(level, 1)]),
             line(1, &[(onslaught, 1), ("Dexterity", 1)]),
@@ -105,6 +106,7 @@ fn catalysts_for_amulets() {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines: vec![line(1, &[(family, 1)])],
         methods,
         detail: Detail::Fast,
