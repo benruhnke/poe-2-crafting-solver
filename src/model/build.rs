@@ -228,7 +228,7 @@ impl Model {
             let w: Vec<u64> = [0, (self.ilvl * 2).div_ceil(5), 35, 40, 44, 50, 70]
                 .iter()
                 .map(|&m| {
-                    self.split_weight(t.group, LevelFilter::min(m, true), 0)
+                    self.split_weight(t.group, LevelFilter::min(m), 0)
                         .0
                         .to_bits()
                 })

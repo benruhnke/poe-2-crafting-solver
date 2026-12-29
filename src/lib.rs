@@ -86,14 +86,14 @@ mod tests {
             .map(|(_, p)| p)
             .sum();
         assert!((p_good - 100.0 / 600.0).abs() < 1e-12);
-        // // Perfect-style filter keeps only the level-50 tier of A.
-        // let d = m.add_dist(
-        //     &s,
-        //     LevelFilter::min(50, true),
-        //     Some(super::data::Side::Prefix),
-        // );
-        // assert_eq!(d.len(), 1);
-        // assert!((d[0].1 - 1.0).abs() < 1e-12);
+        // A Perfect-style filter leaves out the lower tier of A. The only tiers of B and C stay.
+        let d = m.add_dist(&s, LevelFilter::min(50), Some(super::data::Side::Prefix));
+        let p = |tier: u8| {
+            let same = d.iter().filter(|(x, _)| x.tgt[0] == tier);
+            same.map(|(_, p)| p).sum::<f64>()
+        };
+        assert!((p(GOOD) - 100.0 / 500.0).abs() < 1e-12);
+        assert_eq!(p(BAD), 0.0);
     }
 
     #[test]
@@ -483,19 +483,23 @@ mod tests {
                 );
             }
         }
-        // A Perfect Forgemark (min level 50) leaves only the good tier of A.
-        // let d = m
-        //     .apply(
-        //         &s,
-        //         &Op::Reforge {
-        //             prefix: marks(1, 50),
-        //             suffix: Marks::NONE,
-        //             bloodmark: vec![],
-        //         },
-        //     )
-        //     .unwrap();
-        // assert_eq!(d.len(), 1);
-        // assert_eq!(d[0].0.tgt[0], GOOD);
+        // A Perfect Forgemark (min level 50) leaves the good tier of A and the only one of B or C.
+        let d = m
+            .apply(
+                &s,
+                &Op::Reforge {
+                    prefix: marks(1, 50),
+                    suffix: Marks::NONE,
+                    bloodmark: vec![],
+                },
+            )
+            .unwrap();
+        let p = |tier: u8| {
+            let same = d.iter().filter(|(x, _)| x.tgt[0] == tier);
+            same.map(|(_, p)| p).sum::<f64>()
+        };
+        assert!((p(GOOD) - 100.0 / 300.0).abs() < 1e-12);
+        assert_eq!(p(BAD), 0.0);
     }
 
     #[test]

@@ -22,7 +22,7 @@ pub use build::Tuning;
 pub use game_data::{
     Bloodvial, EssenceMod, GameData, ItemClass, is_alloy, sockets, takes_catalysts,
 };
-pub use key::{BEST_TIER_RULE, SETS_RULE, SIDE_RULE, SIMILAR_RULE, SOLVER_VERSION, fingerprint};
+pub use key::{SETS_RULE, SIDE_RULE, SIMILAR_RULE, SOLVER_VERSION, fingerprint};
 pub use offers::{FORGEMARK_MAX_ILVL, NORMAL_QUALITY, catalyst_count, catalyst_factor};
 pub use recipes::{
     BASE_ITEM, BUY_MAGIC, BUY_RARE, CLEAR_FORESIGHT, Consumed, LICH_OMENS, LOCK, MAGIC_BASE_ITEM,

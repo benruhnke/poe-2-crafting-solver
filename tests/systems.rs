@@ -217,7 +217,7 @@ fn s2_item_level_excludes_higher_tiers() {
 }
 
 #[test]
-fn s2_currency_filters_are_strict_and_bone_filters_keep_the_best_tier() {
+fn s2_level_filters_keep_the_best_tier() {
     let pl = pool(&[
         ("prefix", "X", &[(1, 1000), (30, 1000)]),
         ("prefix", "Y", &[(40, 1000)]),
@@ -226,15 +226,14 @@ fn s2_currency_filters_are_strict_and_bone_filters_keep_the_best_tier() {
     let m = model(pl, &[("X", 30)], options([1, 0, 0], [0; 3], &[]));
     let mut s = m.start();
     s.rarity = Rarity::Rare;
-    // Greater Exalt (35): X is out completely although level 30 is its best tier.
-    assert_close(prob(&m, &s, &exalt(35, None, 1), |x| x.tgt[0] == GOOD), 0.0);
-    // The minimum itself is allowed.
-    assert_close(
-        prob(&m, &s, &exalt(40, None, 1), |x| {
-            x.junk.iter().sum::<u8>() == 1
-        }),
-        1.0,
-    );
+    // Greater Exalt (35): X keeps its best tier (30), but not the one below. So three equal groups.
+    for level in [35, 40] {
+        let greater = exalt(level, None, 1);
+        assert_close(prob(&m, &s, &greater, |x| x.tgt[0] == GOOD), 1.0 / 3.0);
+        assert_close(prob(&m, &s, &greater, |x| x.tgt[0] == BAD), 0.0);
+    }
+    // The minimum itself is allowed: both tiers of X.
+    assert_close(prob(&m, &s, &exalt(1, None, 1), |x| x.tgt[0] == BAD), 0.25);
     // Ancient bone (40): X's best tier and Z's only tier stay, X's level 1 tier goes. Three equal
     // groups, two draws: P(X offered) = 2/3, and it is always the good tier.
     assert_close(
@@ -257,14 +256,14 @@ fn s3_transmute_augment_regal() {
         }),
         1.0,
     );
-    // Greater (44): A 100, S 500, W 500. Perfect (70): only W.
+    // Greater (44) and Perfect (70) only leave out the lower tier of A: 2900 of 3000 are left.
     assert_close(
         prob(&m, &normal, &Op::Transmute(min(44)), |x| x.tgt[A] == GOOD),
-        1.0 / 11.0,
+        100.0 / 2900.0,
     );
     assert_close(
         prob(&m, &normal, &Op::Transmute(min(70)), |x| x.junk[W] == 1),
-        1.0,
+        500.0 / 2900.0,
     );
     assert_close(
         prob(&m, &magic, &Op::Augment(min(0)), |x| {
@@ -274,7 +273,7 @@ fn s3_transmute_augment_regal() {
     );
     assert_close(
         prob(&m, &magic, &Op::Augment(min(44)), |x| x.tgt[S] == GOOD),
-        0.5,
+        0.25,
     );
     // Regal keeps the mods and can add to either side. 800 prefix + 2000 suffix weight left.
     assert_close(
@@ -285,7 +284,7 @@ fn s3_transmute_augment_regal() {
     );
     assert_close(
         prob(&m, &magic, &Op::Regal(min(50)), |x| x.junk[W] == 1),
-        1.0,
+        500.0 / 2800.0,
     );
     for s in [&magic, &full] {
         refused(&m, s, Op::Transmute(min(0)));
@@ -503,19 +502,19 @@ fn s3_whittling_removes_the_lowest_level() {
         Side::Prefix,
     );
     assert_close(removed(&tie, None, &|x| m.abyss(x) == Abyss::None), 0.5);
-    // The add uses the Chaos Orb's filter and can go to either side. S is removed; at level >= 36
-    // only D (prefix, 400) and S itself (500) can come.
+    // The add uses the Chaos Orb's filter and can go to either side. S is removed; the best
+    // tiers of all other mods can come: 800 prefix weight (D 400) and 1500 suffix weight (S 500).
     assert_close(
         prob(&m, &s, &chaos(36, None, true), |x| {
             x.junk[D] == 1 && x.tgt[S] == ABSENT
         }),
-        4.0 / 9.0,
+        400.0 / 2300.0,
     );
     assert_close(
         prob(&m, &s, &chaos(36, None, true), |x| {
             x.tgt.to_vec() == [GOOD, GOOD]
         }),
-        5.0 / 9.0,
+        500.0 / 2300.0,
     );
     // Without level cuts the omen is not available.
     let plain = with([1, 0, 0], [1, 0, 0], &[]);
@@ -1040,10 +1039,10 @@ fn s3_restart_is_always_possible() {
 #[test]
 fn undocumented_corner_cases() {
     let m = m();
-    // Chaos when nothing can be added after the removal: works, acts as an Annul.
+    // A level above all tiers: the best ones are still allowed, so a Chaos Orb always adds a mod.
     let s = rare(&m, [GOOD, GOOD], [0, 0, 0, 1]);
     assert_close(
-        prob(&m, &s, &chaos(72, None, false), |x| m.total_mods(x) == 2),
+        prob(&m, &s, &chaos(72, None, false), |x| m.total_mods(x) == 3),
         1.0,
     );
     // An essence is refused if its mod group is already on the item, or if its side is full
@@ -1075,11 +1074,12 @@ fn s3_reforge_rolls_a_fractured_mod_on_the_marked_side() {
         }),
         1.0,
     );
-    // Greater (>= 35) leaves A's good tier, Perfect (>= 50) too: D is on the item, B/C are level 1.
-    assert_close(
-        prob(&m, &s, &reforge((1, 35), (0, 0)), |x| x.tgt[A] == GOOD),
-        1.0,
-    );
+    // Greater (>= 35) and Perfect (>= 50) only leave out A's lower tier.
+    for level in [35, 50] {
+        let op = reforge((1, level), (0, 0));
+        assert_close(prob(&m, &s, &op, |x| x.tgt[A] == GOOD), 100.0 / 500.0);
+        assert_close(prob(&m, &s, &op, |x| x.tgt[A] == BAD), 0.0);
+    }
 }
 
 #[test]
@@ -1172,8 +1172,8 @@ fn s3_catalysing_exaltation_multiplies_weights_of_the_tag() {
     // Prefixes weigh 1500 + 500 + 500, the suffix keeps its 1000.
     assert_close(good(catalysed(0, None, 1, 0)), 500.0 / 4000.0);
     assert_close(good(catalysed(0, PRE, 1, 0)), 500.0 / 3000.0);
-    // The level filter comes first: only the top tier of A is left.
-    assert_close(good(catalysed(35, PRE, 1, 0)), 1.0);
+    // The level filter comes first: A loses its lower tier. 500 each for A, B and C are left.
+    assert_close(good(catalysed(35, PRE, 1, 0)), 500.0 / 1500.0);
     // Both mods of Greater Exaltation: A first, or B or C first.
     let p = 500.0 / 3000.0 + 500.0 / 3000.0 * 500.0 / 2500.0 + 500.0 / 3000.0 * 500.0 / 2500.0;
     assert_close(good(catalysed(0, PRE, 2, 0)), p);

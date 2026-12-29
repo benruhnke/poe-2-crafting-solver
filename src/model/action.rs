@@ -7,10 +7,9 @@ use crate::data::{Side, Tier};
 /// Catalysing Exaltation uses up.
 #[derive(Clone, Copy, Debug)]
 pub struct LevelFilter {
+    /// A group's best tier (at this item level) is allowed even when it is below this. That is the
+    /// default behavior of all currencies with a minimum modifier level.
     pub min_level: u32,
-    /// If true, a group's best tier (at this item level) is allowed even when it is below
-    /// `min_level`. Default behavior of all currencies with a minimum tier.
-    top_tier_exempt: bool,
     /// Index into `ModelOptions::catalysts`.
     pub catalyst: Option<usize>,
 }
@@ -18,20 +17,16 @@ pub struct LevelFilter {
 impl LevelFilter {
     pub const NONE: LevelFilter = LevelFilter {
         min_level: 0,
-        top_tier_exempt: true,
         catalyst: None,
     };
 
-    pub fn min(min_level: u32, _top_tier_exempt: bool) -> Self {
+    pub fn min(min_level: u32) -> Self {
         LevelFilter {
             min_level,
-            top_tier_exempt: true,
             catalyst: None,
         }
     }
-    pub fn top_tier_exempt(&self) -> bool {
-        self.top_tier_exempt
-    }
+
     /// The same with the weights of `ModelOptions::catalysts[catalyst]`.
     pub fn with_catalyst(self, catalyst: Option<usize>) -> Self {
         LevelFilter { catalyst, ..self }

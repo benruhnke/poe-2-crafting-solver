@@ -100,7 +100,7 @@ pub fn real_model(class: &str, targets: &[(&str, u32)]) -> Model {
 }
 
 pub fn min(level: u32) -> LevelFilter {
-    LevelFilter::min(level, false)
+    LevelFilter::min(level)
 }
 pub fn exalt(level: u32, side: Option<Side>, count: u8) -> Op {
     Op::Exalt {

@@ -6,8 +6,8 @@ use crate::data::{Side, Tier};
 /// Minimum levels of all implemented currencies and bones; the Abyssal Mark adds one per item level.
 const FILTER_LEVELS: [u32; 6] = [0, 35, 40, 44, 50, 70];
 
-/// Number of level filters: each level, and the Mark's, with and without the exemption.
-pub(super) const N_FILTERS: usize = 2 * (FILTER_LEVELS.len() + 1);
+/// Number of level filters: each level, and the Mark's.
+pub(super) const N_FILTERS: usize = FILTER_LEVELS.len() + 1;
 
 /// The members of a `Similar` set that are not on an item, seen from one of them.
 pub(super) struct Absent {
@@ -76,10 +76,9 @@ impl Model {
         let (catalyst, k) = ((k / N_FILTERS).checked_sub(1), k % N_FILTERS);
         LevelFilter::min(
             FILTER_LEVELS
-                .get(k / 2)
+                .get(k)
                 .copied()
                 .unwrap_or_else(|| self.mark_min_level()),
-            k % 2 == 1,
         )
         .with_catalyst(catalyst)
     }
@@ -90,7 +89,7 @@ impl Model {
             .position(|&l| l == f.min_level)
             .or((f.min_level == self.mark_min_level()).then_some(FILTER_LEVELS.len()))?;
         let catalyst = f.catalyst.map_or(0, |c| c + 1);
-        Some(catalyst * N_FILTERS + 2 * k + usize::from(f.top_tier_exempt()))
+        Some(catalyst * N_FILTERS + k)
     }
 
     /// For a member of a set that is only counted: the number of members that are not on the item,
@@ -117,11 +116,8 @@ impl Model {
         if t.level >= f.min_level {
             return true;
         }
-        if f.top_tier_exempt() {
-            let top = tiers.iter().rposition(|x| x.level <= self.ilvl);
-            return top == Some(tier);
-        }
-        false
+        let best = tiers.iter().rposition(|x| x.level <= self.ilvl);
+        best == Some(tier)
     }
 
     /// Weight of a tier, with the catalyst's factor if there is one.

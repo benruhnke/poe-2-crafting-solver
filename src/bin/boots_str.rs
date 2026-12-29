@@ -433,7 +433,7 @@ fn initial_policy(model: &Model, mdp: &Mdp) -> Result<Policy, String> {
 
 fn build_actions(model: &Model, prices: &Prices, sc: &Scenario) -> Result<Vec<Action>, String> {
     let p = |n: &str| prices.get(n);
-    let f = |lvl| LevelFilter::min(lvl, false);
+    let f = |lvl| LevelFilter::min(lvl);
     let mut a: Vec<Action> = Vec::new();
     let mut add = |name: String, op: Op, cost: f64| a.push(Action { name, op, cost });
     let sides = [None, Some(Side::Prefix), Some(Side::Suffix)];

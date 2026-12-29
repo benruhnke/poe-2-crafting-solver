@@ -283,7 +283,7 @@ impl Bench {
                 };
                 vec![Slot {
                     side,
-                    filter: LevelFilter::min(min, true),
+                    filter: LevelFilter::min(min),
                     reveal: Some(*lich),
                     fractured: false,
                     bloodmark: vec![],
@@ -296,7 +296,7 @@ impl Bench {
             } => {
                 let slot = |side, min_level, bloodmark| Slot {
                     side: Some(side),
-                    filter: LevelFilter::min(min_level, true),
+                    filter: LevelFilter::min(min_level),
                     reveal: None,
                     fractured: true,
                     bloodmark,
