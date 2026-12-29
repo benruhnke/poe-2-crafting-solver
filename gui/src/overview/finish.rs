@@ -1,8 +1,10 @@
 //! Card on the overview: gamble with the finished item, with or without Hinekora's Lock.
 
 use crate::icons;
+use crate::price_field::PriceField;
 use crate::style::{self, money, percent};
 use eframe::egui::{self, Ui};
+use poe_calc::data;
 use poe_calc::finish::{Gamble, VaalWish, sanctify_chance, vaal_adds_socket, vaal_chance};
 use poe_calc::problem::{CLEAR_FORESIGHT, GameData, ItemClass, LOCK};
 use poe_calc::solution::Header;
@@ -24,8 +26,10 @@ pub struct FinishCard {
     any_harmless: bool,
     mods: u32,
     factor: f64,
-    /// Cost of another finished item in Divine Orbs, if it is not the average cost.
+    /// Cost of another finished item in Exalted Orbs, if it is not the average cost.
     item: Option<f64>,
+    /// The currency of its field, once it was shown.
+    currency: Option<PriceField>,
 }
 
 impl Default for FinishCard {
@@ -38,6 +42,7 @@ impl Default for FinishCard {
             mods: 3,
             factor: 1.0,
             item: None,
+            currency: None,
         }
     }
 }
@@ -88,29 +93,30 @@ impl FinishCard {
                     price: prices.divine + prices.omen,
                 },
             };
-            let item = self.item_cost(ui, h.overview.expected / h.divine);
-            costs(ui, &gamble, item * prices.divine, &prices);
+            // At today's prices.
+            let average = h.overview.expected / h.divine * prices.divine;
+            let item = self.item_cost(ui, average, &data.prices);
+            costs(ui, &gamble, item, &prices);
         });
     }
 
-    /// The field for what another finished item costs, in Divine Orbs.
-    fn item_cost(&mut self, ui: &mut Ui, average: f64) -> f64 {
-        let mut item = self.item.unwrap_or(average);
+    /// The field for what another finished item costs, in Exalted Orbs.
+    fn item_cost(&mut self, ui: &mut Ui, average: f64, prices: &data::Prices) -> f64 {
+        let currency = &mut self.currency;
+        let currency = currency.get_or_insert_with(|| PriceField::divine(prices));
         style::row(ui, |ui| {
             ui.label(tr!("gamble.other_item_cost"));
-            let field = egui::DragValue::new(&mut item)
-                .range(0.0..=1e6)
-                .speed(1.0)
-                .max_decimals(1)
-                .suffix(tr!("common.div_suffix"));
-            if ui.add(field).changed() {
+            // The average stays the same in every currency.
+            let mut item = self.item.unwrap_or(average);
+            let changed = currency.ui(ui, "item", prices, &mut item).changed();
+            if changed || self.item.is_some() {
                 self.item = Some(item);
             }
             if self.item.is_some() && ui.button(tr!("gamble.use_average")).clicked() {
                 self.item = None;
             }
         });
-        item
+        self.item.unwrap_or(average)
     }
 
     /// The wish for a sanctified item. Returns its chance.
