@@ -372,7 +372,7 @@ impl Model {
             let pending = grades.map(move |(grade, min)| (s.marks(sd, grade), min));
             let all = pending.chain([(m.count, m.min_level)]);
             all.flat_map(move |(count, min)| {
-                let f = LevelFilter::min(min, false);
+                let f = LevelFilter::min(min, true);
                 (0..count).map(move |_| Some((sd, f)))
             })
         });

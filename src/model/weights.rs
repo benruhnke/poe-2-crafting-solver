@@ -90,7 +90,7 @@ impl Model {
             .position(|&l| l == f.min_level)
             .or((f.min_level == self.mark_min_level()).then_some(FILTER_LEVELS.len()))?;
         let catalyst = f.catalyst.map_or(0, |c| c + 1);
-        Some(catalyst * N_FILTERS + 2 * k + usize::from(f.top_tier_exempt))
+        Some(catalyst * N_FILTERS + 2 * k + usize::from(f.top_tier_exempt()))
     }
 
     /// For a member of a set that is only counted: the number of members that are not on the item,
@@ -117,7 +117,7 @@ impl Model {
         if t.level >= f.min_level {
             return true;
         }
-        if f.top_tier_exempt {
+        if f.top_tier_exempt() {
             let top = tiers.iter().rposition(|x| x.level <= self.ilvl);
             return top == Some(tier);
         }

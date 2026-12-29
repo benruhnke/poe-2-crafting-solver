@@ -224,7 +224,7 @@ impl Oracle {
                 .collect();
             for &t in &rollable {
                 let best = Some(&t) == rollable.last();
-                if group.tiers[t].level >= f.min_level || (f.top_tier_exempt && best) {
+                if group.tiers[t].level >= f.min_level || (f.top_tier_exempt() && best) {
                     let enhanced = f
                         .catalyst
                         .is_some_and(|c| group.tiers[t].tags.contains(&self.catalysts[c].tag));

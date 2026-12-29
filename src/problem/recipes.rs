@@ -97,19 +97,19 @@ impl Problem {
             if start == Rarity::Normal {
                 r.add(
                     format!("{pre}Transmute"),
-                    Op::Transmute(LevelFilter::min(t_lvl, false)),
+                    Op::Transmute(LevelFilter::min(t_lvl, true)),
                     one(&format!("{pre}Orb of Transmutation")),
                 )?;
             }
             if start != Rarity::Rare {
                 r.add(
                     format!("{pre}Augment"),
-                    Op::Augment(LevelFilter::min(t_lvl, false)),
+                    Op::Augment(LevelFilter::min(t_lvl, true)),
                     one(&format!("{pre}Orb of Augmentation")),
                 )?;
                 r.add(
                     format!("{pre}Regal"),
-                    Op::Regal(LevelFilter::min(r_lvl, false)),
+                    Op::Regal(LevelFilter::min(r_lvl, true)),
                     one(&format!("{pre}Regal Orb")),
                 )?;
             }
@@ -185,7 +185,7 @@ impl Problem {
                     r.add_omens(
                         &format!("{pre}{name}"),
                         Op::Exalt {
-                            filter: LevelFilter::min(r_lvl, false).with_catalyst(catalyst),
+                            filter: LevelFilter::min(r_lvl, true).with_catalyst(catalyst),
                             side,
                             count: count as u8,
                         },
@@ -197,7 +197,7 @@ impl Problem {
             r.add_omens(
                 &format!("{pre}Chaos"),
                 Op::Chaos {
-                    filter: LevelFilter::min(r_lvl, false),
+                    filter: LevelFilter::min(r_lvl, true),
                     side,
                     whittle: false,
                 },

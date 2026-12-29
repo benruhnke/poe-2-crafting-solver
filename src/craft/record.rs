@@ -296,7 +296,7 @@ impl Bench {
             } => {
                 let slot = |side, min_level, bloodmark| Slot {
                     side: Some(side),
-                    filter: LevelFilter::min(min_level, false),
+                    filter: LevelFilter::min(min_level, true),
                     reveal: None,
                     fractured: true,
                     bloodmark,
