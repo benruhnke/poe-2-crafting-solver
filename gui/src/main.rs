@@ -10,6 +10,7 @@ mod job;
 mod market;
 mod overview;
 mod paste;
+mod price_field;
 mod search;
 mod solutions;
 mod style;

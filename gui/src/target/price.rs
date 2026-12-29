@@ -1,78 +1,11 @@
-//! The price of the base: a number in a currency, or a curve that rises.
+//! Optional: how the price of the base rises.
 
 use super::TargetScreen;
-use crate::icons::{self, labelled};
 use crate::style::{self, money};
 use eframe::egui::{self, Ui};
 use poe_calc::problem::GameData;
 use poe_calc::rising::{LOOK_UP, Rising};
 use poe_calc::tr;
-
-/// In what the player enters the price of the base. The solver counts in Exalted Orbs.
-pub(super) struct Currency {
-    item: &'static str,
-    /// Its price in Exalted Orbs.
-    rate: f64,
-}
-
-impl Currency {
-    pub(super) fn new() -> Self {
-        Currency {
-            item: "Exalted Orb",
-            rate: 1.0,
-        }
-    }
-
-    fn set(&mut self, data: &GameData, item: &'static str, prices: [Option<&mut f64>; 2]) {
-        let rate = data.prices.get(item).unwrap_or(1.0);
-        if self.rate != rate {
-            let prices = prices.into_iter().flatten();
-            prices.for_each(|p| *p *= rate / self.rate);
-        }
-        (self.item, self.rate) = (item, rate);
-    }
-
-    /// With new prices, the player still means the same number of orbs.
-    pub(super) fn refresh(&mut self, data: &GameData, prices: [Option<&mut f64>; 2]) {
-        self.set(data, self.item, prices);
-    }
-
-    /// The field for a price, which is kept in Exalted Orbs.
-    pub(super) fn price(&self, ui: &mut Ui, price: &mut f64) {
-        let mut amount = *price / self.rate;
-        let field = egui::DragValue::new(&mut amount)
-            .range(0.0..=100_000.0)
-            .speed(0.1)
-            .max_decimals(2);
-        if ui.add(field).changed() {
-            *price = amount * self.rate;
-        }
-    }
-
-    /// The list of currencies. The numbers in the fields stay: "2" in another currency.
-    pub(super) fn choose(&mut self, ui: &mut Ui, data: &GameData, prices: [Option<&mut f64>; 2]) {
-        let mut new = self.item;
-        let name = if icons::exists(ui, self.item) {
-            ""
-        } else {
-            self.item
-        };
-        egui::ComboBox::from_id_salt("currency")
-            .selected_text(labelled(ui, Some(self.item), name))
-            .width(30.0)
-            .show_ui(ui, |ui| {
-                for item in ["Exalted Orb", "Chaos Orb", "Divine Orb"] {
-                    let text = labelled(ui, Some(item), item);
-                    if ui.selectable_label(self.item == item, text).clicked() {
-                        new = item;
-                    }
-                }
-            })
-            .response
-            .on_hover_text(self.item);
-        self.set(data, new, prices);
-    }
-}
 
 impl TargetScreen {
     /// Optional: how the base price rises.
@@ -89,6 +22,7 @@ impl TargetScreen {
                         market: 100,
                         later: 5.0 * first,
                     }));
+                    self.later_currency = self.base_currency.clone();
                 } else {
                     self.rising = p.rising.take();
                 }
@@ -108,11 +42,8 @@ impl TargetScreen {
                 } else {
                     tr!("target.rising_last_price").to_string()
                 });
-                self.base_currency.price(ui, &mut r.later);
-                let item = self.base_currency.item;
-                if icons::icon(ui, item, icons::SMALL).is_none() {
-                    ui.label(item);
-                }
+                self.later_currency
+                    .ui(ui, "later", &data.prices, &mut r.later);
             });
             if r.check(p.base_price).is_ok() {
                 let divine = data.prices.get("Divine Orb").unwrap_or(1.0);
