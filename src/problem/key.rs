@@ -8,7 +8,7 @@ use crate::data::Source;
 use crate::model::{NORMAL_AFFIXES, Op, Rarity};
 
 /// Goes into the cache key: increase it when a change to the model or solver changes results.
-pub const SOLVER_VERSION: u32 = 2;
+pub const SOLVER_VERSION: u32 = 3;
 
 /// FNV-1a, stable across Rust versions.
 pub fn fingerprint(text: &str) -> u64 {
@@ -25,9 +25,6 @@ pub const SIDE_RULE: &str = "catalysts split unwanted mods by side\n";
 
 /// The same for `Detail::Fine` with `PREFIX_SETS`.
 pub const SETS_RULE: &str = "sets of unwanted prefixes\n";
-
-/// See `ItemClass::had_no_best_tier`.
-pub const BEST_TIER_RULE: &str = "every mod has a best tier\n";
 
 impl Problem {
     /// Same problem, same text: lines and mods in a fixed order.
@@ -148,9 +145,6 @@ impl Problem {
             .any(|r| matches!(r.action.op, Op::Forgemark { .. }))
         {
             rules += "crafting with Forgemarks on the item\n";
-        }
-        if class.had_no_best_tier(self.ilvl) {
-            rules += BEST_TIER_RULE;
         }
         if self.methods.lock {
             rules += "Chaos shows one new mod\n";

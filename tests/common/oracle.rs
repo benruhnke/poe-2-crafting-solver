@@ -224,7 +224,7 @@ impl Oracle {
                 .collect();
             for &t in &rollable {
                 let best = Some(&t) == rollable.last();
-                if group.tiers[t].level >= f.min_level || (f.top_tier_exempt() && best) {
+                if group.tiers[t].level >= f.min_level || best {
                     let enhanced = f
                         .catalyst
                         .is_some_and(|c| group.tiers[t].tags.contains(&self.catalysts[c].tag));
@@ -763,7 +763,7 @@ impl Oracle {
                         )
                     }));
                 } else {
-                    let f = LevelFilter::min(min_level, true);
+                    let f = LevelFilter::min(min_level);
                     let open = [true, false]
                         .into_iter()
                         .filter(|&p| self.room(it, p) && side.is_none_or(|s| is(s, p)));
@@ -780,7 +780,7 @@ impl Oracle {
                 {
                     return None;
                 }
-                let f = LevelFilter::min(min_level, true);
+                let f = LevelFilter::min(min_level);
                 slots
                     .into_iter()
                     .flat_map(|(x, s, p)| {
@@ -945,7 +945,7 @@ impl Oracle {
                     for min_level in levels {
                         let mut next = Vec::new();
                         for (x, q) in d {
-                            let c = self.draws(&x, p, LevelFilter::min(min_level, false));
+                            let c = self.draws(&x, p, LevelFilter::min(min_level));
                             if c.is_empty() {
                                 return None;
                             }

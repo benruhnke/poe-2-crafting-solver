@@ -372,7 +372,7 @@ impl Model {
             let pending = grades.map(move |(grade, min)| (s.marks(sd, grade), min));
             let all = pending.chain([(m.count, m.min_level)]);
             all.flat_map(move |(count, min)| {
-                let f = LevelFilter::min(min, true);
+                let f = LevelFilter::min(min);
                 (0..count).map(move |_| Some((sd, f)))
             })
         });
@@ -484,7 +484,7 @@ impl Model {
         if slots.iter().any(|x| !self.lich_available(&x.0, x.1, lich)) {
             return None;
         }
-        let f = LevelFilter::min(min_level, true);
+        let f = LevelFilter::min(min_level);
         let mut d = Vec::new();
         for (base, side, p) in slots {
             for (pick, q) in self.reveal_picks(&base, side, f, echoes, lich) {
@@ -513,7 +513,7 @@ impl Model {
         open.retain(|&x| side.is_none_or(|side| side == x));
         // Ben: the side is chosen like an Exalt's, i.e. weighted by the total (filtered) weight of
         // each side's addable pool [GUESS].
-        let f = LevelFilter::min(min_level, true);
+        let f = LevelFilter::min(min_level);
         let weights: Vec<f64> = open
             .iter()
             .map(|&x| self.side_pool_weight(s, f, x))

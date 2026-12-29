@@ -5,9 +5,6 @@ use super::{ItemClass, Line, Problem, Wanted};
 use crate::data::{Group, Source};
 use crate::model::Conversion;
 
-/// Highest minimum modifier level of an orb.
-const PERFECT_LEVEL: u32 = 70;
-
 impl ItemClass {
     /// The groups as they were: each with its tiers, as (group, tier) of today.
     fn merged_groups(&self) -> Vec<Vec<(usize, usize)>> {
@@ -35,24 +32,6 @@ impl ItemClass {
             m.sort_by_key(|&(g, t)| groups[g].tiers[t].level);
         }
         merged
-    }
-
-    /// A Perfect Orb can always add the best tier of a mod, even if its level is lower than the orb's
-    /// minimum. Was this left out for one of the mods, because another one of its family has a
-    /// better tier?
-    pub(super) fn had_no_best_tier(&self, ilvl: u32) -> bool {
-        let level = |&(g, t): &(usize, usize)| self.pool.groups[g].tiers[t].level;
-        self.merged_groups().iter().any(|merged| {
-            let can_roll: Vec<_> = merged.iter().filter(|x| level(x) <= ilvl).collect();
-            let Some(best) = can_roll.last() else {
-                return false;
-            };
-            let mut others = merged.iter().map(|x| x.0).filter(|&g| g != best.0);
-            others.any(|g| {
-                let own = can_roll.iter().rfind(|x| x.0 == g);
-                own.is_some_and(|x| level(x) < PERFECT_LEVEL)
-            })
-        })
     }
 
     /// The conversions with the group numbers of that time, so that older solutions stay valid, and

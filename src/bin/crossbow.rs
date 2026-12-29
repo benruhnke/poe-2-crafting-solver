@@ -646,7 +646,7 @@ fn build_actions(
     rune: bool,
 ) -> Result<Vec<Action>, String> {
     let p = |n: &str| prices.get(n);
-    let f = |lvl: u32| LevelFilter::min(lvl, false);
+    let f = |lvl: u32| LevelFilter::min(lvl);
     let none = LevelFilter::NONE;
     let as_group = model.pool.group_index(AS)?;
     let mut a = vec![
@@ -985,7 +985,7 @@ mod tests {
 
     /// Every action with its operation (as debug text) and what it consumes, straight from 03_systems.md.
     fn expected(haste: usize) -> Vec<(Op, Vec<&'static str>)> {
-        let f = |l| LevelFilter::min(l, false);
+        let f = |l| LevelFilter::min(l);
         let sided = |side: Option<Side>, l: &'static str, r: &'static str| match side {
             None => vec![],
             Some(Side::Prefix) => vec![l],

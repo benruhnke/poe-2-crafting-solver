@@ -1,4 +1,7 @@
 //! The costs of the hand-written samples, and of targets of full size.
+//!
+//! The samples were written when a minimum modifier level could rule out a mod's best tier. Since
+//! 2026-12-29 the best tier is always allowed (Ben), which moved the costs by up to 1.2%.
 
 use super::*;
 
@@ -7,7 +10,7 @@ fn check(name: &str, prices: &str, p: Problem, sample: Tuning, expected: f64) {
     let t = std::time::Instant::now();
     let s = solve_with(&data(prices), &p, &sample, Arc::new(Control::default())).unwrap();
     println!(
-        "{name}: {:.1?} Ex, sample {expected}, {} states, {:.0?}",
+        "{name}: {:.1?} Ex, expected {expected}, {} states, {:.0?}",
         s.rounds,
         s.mdp.states.len(),
         t.elapsed()
@@ -60,14 +63,14 @@ fn repeats_the_small_samples() {
         XBOW_PRICES,
         crossbow(T3, NONE),
         xbow_tuning(false),
-        24117.7,
+        24119.7,
     );
     check(
         "boots H",
         BOOTS_PRICES,
         boots(NONE),
         boots_tuning(),
-        21535.1,
+        21800.1,
     );
 }
 
@@ -84,14 +87,14 @@ fn repeats_crossbow_desecration() {
         XBOW_PRICES,
         crossbow(T3, m),
         xbow_tuning(false),
-        19462.7,
+        19433.3,
     );
     check(
         "crossbow I",
         XBOW_PRICES,
         crossbow(T2, m),
         xbow_tuning(false),
-        81908.5,
+        82004.1,
     );
 }
 
@@ -109,14 +112,14 @@ fn repeats_crossbow_forgemarks() {
         XBOW_PRICES,
         crossbow(T3, m),
         xbow_tuning(true),
-        17454.6,
+        17451.8,
     );
     check(
         "crossbow Q",
         XBOW_PRICES,
         crossbow(T2, m),
         xbow_tuning(true),
-        82068.3,
+        82164.1,
     );
 }
 
@@ -131,7 +134,7 @@ fn repeats_boots() {
             ..NONE
         }),
         boots_tuning(),
-        9857.3,
+        9937.0,
     );
 }
 
@@ -147,7 +150,7 @@ fn repeats_boots_forgemarks() {
             ..NONE
         }),
         boots_tuning(),
-        7939.0,
+        8013.4,
     );
 }
 
@@ -175,7 +178,7 @@ fn forgemarks_allow_another_bone() {
     };
     let d = data("prices_poe_ninja_2026-12-23.tsv");
     let s = solve(&d, &crossbow(T3, methods), Arc::new(Control::default())).unwrap();
-    assert!((s.cost() / 12220.3 - 1.0).abs() < 1e-3, "{}", s.cost());
+    assert!((s.cost() / 12134.3 - 1.0).abs() < 1e-3, "{}", s.cost());
     let used = |s: &Solved, on: Markable| {
         let states = (0..s.mdp.states.len()).filter(|&i| !s.mdp.terminal[i]);
         let mut actions = states.map(|i| s.mdp.choices[i][s.policy[i]].action);
@@ -247,7 +250,7 @@ fn the_default_setup_solves_full_size_targets() {
 }
 
 /// The numbers in `research/amulet_sample.md`: T1 life, T1 % life and T1 Spirit. With 20 catalysts per
-/// 20% quality it was 73.4 Div instead of 71.9.
+/// 20% quality it was 73.4 Div instead of 71.9. Now 72.7, see above.
 #[test]
 fn amulet_sample() {
     let d = data("");
@@ -280,7 +283,7 @@ fn amulet_sample() {
         (s.cost() / 306.0 * 10.0).round() / 10.0
     };
     assert_eq!(cost(false, Detail::Fast), 114.1);
-    assert_eq!(cost(true, Detail::Fast), 71.8);
+    assert_eq!(cost(true, Detail::Fast), 72.7);
     // Mods for two attributes, whose families this setting tracks. Solving it takes minutes.
     let mut p = problem(true, Detail::Fine);
     p.lines.truncate(1);
