@@ -10,6 +10,7 @@ mod question;
 mod repeat;
 
 use crate::paste;
+use crate::price_field::PriceField;
 use crate::style::{self, money};
 use edit::Editor;
 use eframe::egui::{self, RichText, Ui};
@@ -17,6 +18,7 @@ use history::{Record, Session};
 use poe_calc::craft::{
     Advice, Answers, Bench, Foreseen, FracturedStart, Item, MagicStart, Outcome, Step,
 };
+use poe_calc::data::Prices;
 use poe_calc::import::read_item;
 use poe_calc::model::Op;
 use poe_calc::problem::{GameData, Recipe};
@@ -32,6 +34,8 @@ pub struct CraftScreen {
     bench: Bench,
     file: PathBuf,
     divine: f64,
+    /// Those of the plan.
+    prices: Prices,
     session: Session,
     view: View,
     /// The item being entered, instead of the current one.
@@ -140,6 +144,7 @@ impl CraftScreen {
             bench,
             file,
             divine: solution.header.divine,
+            prices: data.prices.clone(),
             session,
             view,
             editing: None,
@@ -178,11 +183,11 @@ impl CraftScreen {
         });
         match read {
             Ok((read, differences)) => {
-                let paid = match read.price {
-                    Some((n, c)) if c == "divine" => n * self.divine,
-                    Some((n, c)) if c == "exalted" => n,
-                    _ => 0.0,
-                };
+                let paid = read.price.and_then(|(amount, name)| {
+                    let field = PriceField::of_trade_site(&name, &self.prices)?;
+                    Some((field.worth(amount), field))
+                });
+                let paid = paid.unwrap_or((0.0, PriceField::exalted()));
                 let notes = [differences, read.notes].concat();
                 self.start_with_pasted(read.item, paid, notes);
             }

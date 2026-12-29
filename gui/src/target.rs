@@ -11,6 +11,7 @@ pub use base::base_picker;
 use crate::job::Job;
 use crate::market::Market;
 use crate::paste;
+use crate::price_field::PriceField;
 use crate::style::{self, money, muted, number};
 use eframe::egui::{self, RichText, Ui};
 use poe_calc::data::Side;
@@ -19,7 +20,6 @@ use poe_calc::problem::{Detail, GameData, Methods, Problem};
 use poe_calc::rising::Rising;
 use poe_calc::solution::Cache;
 use poe_calc::tr;
-use price::Currency;
 
 pub struct TargetScreen {
     pub problem: Problem,
@@ -30,7 +30,9 @@ pub struct TargetScreen {
     solved: bool,
     /// Text in the search field of the base list.
     base_search: String,
-    base_currency: Currency,
+    base_currency: PriceField,
+    /// For the price of a later base, if it rises.
+    later_currency: PriceField,
     /// The last values, for when the option is turned on again.
     rising: Option<Rising>,
     /// What to check about the pasted item.
@@ -83,7 +85,8 @@ impl TargetScreen {
             error: None,
             solved: false,
             base_search: String::new(),
-            base_currency: Currency::new(),
+            base_currency: PriceField::exalted(),
+            later_currency: PriceField::exalted(),
             rising: None,
             notes: Vec::new(),
             paste_error: None,

@@ -4,6 +4,7 @@ use super::{
     CraftScreen, Record,
     mods::{AddOption, mod_label, mod_rows},
 };
+use crate::price_field::PriceField;
 use crate::search;
 use crate::style;
 use eframe::egui::{self, RichText, Ui};
@@ -31,6 +32,7 @@ pub(super) struct Editor {
     goal: Goal,
     /// Its price, if it was bought.
     paid: f64,
+    currency: PriceField,
     /// What to check about it, if it was pasted.
     notes: Vec<String>,
     /// What it is worth, and for which item that was computed.
@@ -43,6 +45,7 @@ impl Editor {
             item,
             goal,
             paid: 0.0,
+            currency: PriceField::exalted(),
             notes: Vec::new(),
             worth: None,
         }
@@ -57,9 +60,15 @@ impl CraftScreen {
     }
 
     /// The same with an item copied from the game or the trade site.
-    pub(super) fn start_with_pasted(&mut self, item: Item, paid: f64, notes: Vec<String>) {
+    pub(super) fn start_with_pasted(
+        &mut self,
+        item: Item,
+        (paid, currency): (f64, PriceField),
+        notes: Vec<String>,
+    ) {
         self.open_editor(Editor {
             paid,
+            currency,
             notes,
             ..Editor::new(item, Goal::Start)
         });
@@ -113,14 +122,10 @@ impl CraftScreen {
         let problem = item_problem(&self.bench, &editor.item);
         style::row(ui, |ui| {
             ui.label(tr!("craft.bought_for"));
-            ui.add(
-                egui::DragValue::new(&mut editor.paid)
-                    .range(0.0..=1_000_000.0)
-                    .speed(0.5)
-                    .max_decimals(1)
-                    .suffix(tr!("common.ex_suffix")),
-            )
-            .on_hover_text(tr!("craft.bought_for_tip"));
+            editor
+                .currency
+                .ui(ui, "paid", &self.prices, &mut editor.paid)
+                .on_hover_text(tr!("craft.bought_for_tip"));
         });
         if problem.is_none() && editor.item.rarity != ItemRarity::Normal {
             self.compare(ui, &mut editor);

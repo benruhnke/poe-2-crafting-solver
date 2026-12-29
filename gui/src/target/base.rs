@@ -101,12 +101,8 @@ impl TargetScreen {
         let start = class.and_then(|c| self.problem.start_rarity(c).ok());
         let start = start.unwrap_or(Rarity::Normal);
         ui.label(tr!("target.base_price", rarity = format!("{:?}", start)));
-        let (p, currency) = (&mut self.problem, &mut self.base_currency);
-        let later = p.rising.as_mut().map(|r| &mut r.later);
-        currency.refresh(data, [Some(&mut p.base_price), later]);
-        currency.price(ui, &mut p.base_price);
-        let later = p.rising.as_mut().map(|r| &mut r.later);
-        currency.choose(ui, data, [Some(&mut p.base_price), later]);
+        self.base_currency
+            .ui(ui, "base", &data.prices, &mut self.problem.base_price);
         let special = match start {
             Rarity::Normal => "",
             Rarity::Magic => tr!("target.base_price_magic_tip"),
