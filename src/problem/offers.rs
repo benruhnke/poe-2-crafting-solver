@@ -99,7 +99,7 @@ impl Problem {
             return Ok(None);
         };
         let g = &class.pool.groups[e.group];
-        let mut needed = 0;
+        let mut needed = self.open[g.side as usize];
         for l in &self.lines {
             needed += match l.mods.first() {
                 Some(w) if class.pool.groups[class.pool.group_index(&w.group)?].side == g.side => {

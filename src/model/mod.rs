@@ -105,6 +105,8 @@ pub struct Model {
     pub options: ModelOptions,
     /// Success = every requirement is met. Default: each target on its own.
     pub requirements: Vec<Requirement>,
+    /// And the item has room for this many more prefixes and suffixes.
+    pub open: [usize; 2],
     /// Sets of targets that are interchangeable (same tiers, same requirement): states that differ
     /// only by swapping them are merged.
     interchangeable: Vec<Vec<usize>>,

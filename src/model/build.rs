@@ -56,6 +56,7 @@ impl Model {
             similar: Vec::new(),
             conflicts,
             clashes: Vec::new(),
+            open: [0; 2],
             crafted_limit: true,
             dead_state: None,
             explore_picks: false,
@@ -123,6 +124,12 @@ impl Model {
         self.helpers = (0..seen.len()).filter(|&i| !seen[i]).collect();
         self.requirements = reqs;
         Ok(self)
+    }
+
+    /// The finished item must have room for at least this many more prefixes and suffixes.
+    pub fn with_open(mut self, open: [usize; 2]) -> Self {
+        self.open = open;
+        self
     }
 
     /// Prepare for these `Op::Flux`. Their groups have to be targets; those that only serve as a

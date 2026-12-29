@@ -21,7 +21,6 @@ impl Problem {
         if let Some(r) = &self.rising {
             r.check(self.base_price)?;
         }
-        let mut needed = [0; 2];
         let mut seen = Vec::new();
         for (l, most) in self.lines.iter().zip(self.most_per_line(class)) {
             if l.mods.is_empty() {
@@ -46,8 +45,8 @@ impl Problem {
                 self.check_source(data, class, w, g)?;
                 seen.push(&w.group);
             }
-            needed[class.pool.groups[first].side as usize] += l.count;
         }
+        let needed = self.needed(class)?;
         let max = self.max_affixes(class)?;
         let contempt = self.contempt(class)?;
         for (i, side) in ["prefixes", "suffixes"].into_iter().enumerate() {
@@ -60,6 +59,15 @@ impl Problem {
                 room += 1;
             }
             if needed[i] > room {
+                if self.open[i] > 0 {
+                    return Err(tr!(
+                        "error.no_room_open",
+                        needed = needed[i] - self.open[i],
+                        side = side,
+                        open = self.open[i],
+                        room = room
+                    ));
+                }
                 return Err(tr!(
                     "error.no_room",
                     needed = needed[i],
@@ -159,9 +167,9 @@ impl Problem {
         Ok(())
     }
 
-    /// Wanted prefixes and suffixes.
+    /// Slots that the wanted prefixes and suffixes take, and those that must stay open.
     pub(super) fn needed(&self, class: &ItemClass) -> Result<[usize; 2], String> {
-        let mut needed = [0; 2];
+        let mut needed = self.open;
         for l in self.lines.iter().filter(|l| !l.mods.is_empty()) {
             let group = class.pool.group_index(&l.mods[0].group)?;
             needed[class.pool.groups[group].side as usize] += l.count;

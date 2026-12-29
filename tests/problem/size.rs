@@ -72,6 +72,7 @@ fn ring(others: &[(&str, u32)], methods: Methods, detail: Detail) -> Problem {
         base: None,
         base_price: 15.0,
         rising: None,
+        open: [0; 2],
         lines: std::iter::once(&life)
             .chain(others)
             .map(|&f| line(1, &[f]))

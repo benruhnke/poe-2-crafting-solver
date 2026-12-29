@@ -78,7 +78,8 @@ impl TargetScreen {
         };
         let most_per_line = self.problem.most_per_line(class);
         let here = self.problem.lines.iter().filter(|l| on_side(l));
-        let needed: usize = here.map(|l| l.count).sum();
+        let wanted: usize = here.map(|l| l.count).sum();
+        let needed = wanted + self.problem.open[side as usize];
         ui.horizontal(|ui| {
             style::title(
                 ui,
@@ -107,23 +108,59 @@ impl TargetScreen {
             }
         }
         self.problem.lines.retain(|l| !l.mods.is_empty());
+        let open = &mut self.problem.open[side as usize];
+        if *open > 0 {
+            ui.separator();
+            open_slots(ui, side, open, offer.room.saturating_sub(wanted));
+        }
         let more = needed < offer.room;
-        if more || self.problem.lines.iter().all(|l| !on_side(l)) {
+        if more || needed == 0 {
             ui.separator();
         }
-        if more
-            && ui
-                .horizontal(|ui| ui.button(tr!("target.add", side = side_name(side))))
-                .inner
-                .clicked()
-            && let Some(w) = offer.new_mod(None)
-        {
+        if !more {
+            return;
+        }
+        let (add, keep_open) = ui
+            .horizontal(|ui| {
+                let add = ui.button(tr!("target.add", side = side_name(side)));
+                let keep_open = *open == 0
+                    && ui
+                        .button(tr!("target.keep_open"))
+                        .on_hover_text(tr!("target.keep_open_tip", side = side_name(side)))
+                        .clicked();
+                (add.clicked(), keep_open)
+            })
+            .inner;
+        if keep_open {
+            *open = 1;
+        }
+        if add && let Some(w) = offer.new_mod(None) {
             self.problem.lines.push(Line {
                 count: 1,
                 mods: vec![w],
             });
         }
     }
+}
+
+/// "At least 1 open prefix". `most`: how many fit next to the wanted mods.
+fn open_slots(ui: &mut Ui, side: Side, open: &mut usize, most: usize) {
+    style::row(ui, |ui| {
+        ui.label(tr!("target.at_least"));
+        let most = most.max(*open);
+        ui.add(egui::DragValue::new(open).range(1..=most).speed(0.05));
+        ui.label(match side {
+            Side::Prefix => tr!("target.open_prefixes"),
+            Side::Suffix => tr!("target.open_suffixes"),
+        })
+        .on_hover_text(tr!("target.keep_open_tip", side = side_name(side)));
+        if style::cross(ui)
+            .on_hover_text(tr!("target.remove_open"))
+            .clicked()
+        {
+            *open = 0;
+        }
+    });
 }
 
 /// "At least 1 of these mods". `li`: number of the line, `most`: how many of them can be wanted.

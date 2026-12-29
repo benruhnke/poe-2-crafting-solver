@@ -6,6 +6,7 @@ mod bases;
 mod essences;
 mod impossible;
 mod keys;
+mod open;
 mod recipes;
 mod runes;
 mod samples;
@@ -80,6 +81,7 @@ fn crossbow(levels: [u32; 3], methods: Methods) -> Problem {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines,
         methods,
         detail: Detail::Fast,
@@ -114,6 +116,7 @@ fn boots(methods: Methods) -> Problem {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines,
         methods,
         detail: Detail::Fast,
@@ -142,6 +145,7 @@ fn quiver(methods: Methods) -> Problem {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines,
         methods,
         detail: Detail::Fast,
@@ -188,6 +192,7 @@ fn target(class: &str, methods: Methods, lines: Vec<Line>) -> Problem {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines,
         methods,
         detail: Detail::Fast,

@@ -32,6 +32,7 @@ fn normal_forgemarks_need_a_low_item_level() {
                 base: None,
                 base_price: 1.0,
                 rising: None,
+                open: [0; 2],
                 lines: vec![line(1, &[("Dexterity", 1)])],
                 methods,
                 detail: Detail::Fast,
@@ -75,6 +76,7 @@ fn maximum_quality() {
         base: base.map(String::from),
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines: families.iter().map(|&f| line(1, &[f])).collect(),
         methods: Methods {
             catalysts: true,
@@ -176,6 +178,7 @@ fn other_affix_limits() {
         base: base.map(String::from),
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines: families.iter().map(|&f| line(1, &[f])).collect(),
         methods,
         detail: Detail::Fast,

@@ -85,6 +85,7 @@ fn bloodforged_targets() {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines: lines.to_vec(),
         methods,
         detail: Detail::Fast,

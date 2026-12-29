@@ -2,7 +2,8 @@
 
 use crate::data::{Side, Source};
 use crate::model::{Action, Marks, Model, Op, POOL_RUNE, Rarity, SUFFIX_RUNE, State};
-use crate::solve::{Mdp, Policy};
+use crate::solve::{Choice, Mdp, Policy};
+use crate::tr;
 
 /// The actions that the first plan uses, in their plainest version.
 #[derive(Clone, Copy, PartialEq)]
@@ -87,9 +88,10 @@ fn choose(model: &Model, s: &State) -> Vec<Kind> {
             .any(|&i| s.tgt[i] == 0 && wanted(source(model, i)))
     };
     let slots = [Side::Prefix, Side::Suffix].map(|x| model.slots(s, x));
-    let room: usize = slots.iter().sum();
+    let open: usize = model.open.iter().sum();
+    let room = slots.iter().sum::<usize>().saturating_sub(open);
     let rune = missing(|s| matches!(s, Source::Rune(_))) && s.runes & POOL_RUNE == 0;
-    let mut needed = [0; 2];
+    let mut needed = model.open;
     for r in &model.requirements {
         needed[model.target_side(r.members[0]) as usize] += r.count;
     }
@@ -119,6 +121,14 @@ fn choose(model: &Model, s: &State) -> Vec<Kind> {
         Rarity::Normal => vec![Kind::Transmute, Kind::Alchemy],
         Rarity::Magic if essence => vec![Kind::Essence, Kind::Regal],
         Rarity::Magic => vec![Kind::Regal],
+        // Too many mods for the slots that must stay open.
+        Rarity::Rare
+            if ![Side::Prefix, Side::Suffix]
+                .iter()
+                .all(|&x| model.fits_open(s, x)) =>
+        {
+            vec![Kind::Restart]
+        }
         Rarity::Rare if model.total_mods(s) < room => vec![Kind::Exalt, Kind::Restart],
         Rarity::Rare if essence => vec![
             Kind::PerfectEssence,
@@ -174,5 +184,46 @@ pub(super) fn initial_policy(
             .find_map(find)
             .ok_or_else(|| format!("no first action for state {s:?}"))?;
     }
+    make_proper(mdp, &mut policy)?;
     Ok(policy)
+}
+
+/// Change the policy where it can never finish the item, which policy iteration can't start from.
+/// This happens if slots must stay open and the base already has too many mods.
+fn make_proper(mdp: &Mdp, policy: &mut Policy) -> Result<(), String> {
+    // States from which the item can get finished.
+    let mut ends = mdp.terminal.clone();
+    let leads = |ends: &[bool], c: &Choice| {
+        let next = &mdp.next_state[c.start..c.end];
+        next.iter().any(|&n| ends[n as usize])
+    };
+    loop {
+        let mut changed = false;
+        for si in 0..ends.len() {
+            if !ends[si] && leads(&ends, &mdp.choices[si][policy[si]]) {
+                ends[si] = true;
+                changed = true;
+            }
+        }
+        if changed {
+            continue;
+        }
+        // None of the others gets there by itself, so take any action that does.
+        let old = ends.clone();
+        for si in (0..old.len()).filter(|&si| !old[si]) {
+            if let Some(c) = mdp.choices[si].iter().position(|c| leads(&old, c)) {
+                policy[si] = c;
+                ends[si] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if ends.iter().all(|&e| e) {
+        Ok(())
+    } else {
+        Err(tr!("error.never_finished").into())
+    }
 }

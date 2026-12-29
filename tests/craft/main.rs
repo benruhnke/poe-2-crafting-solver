@@ -55,6 +55,7 @@ fn problem(class: &str, methods: Methods, lines: &[(usize, &[(&str, u32)])]) -> 
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines,
         methods,
         detail: Detail::Fast,
@@ -338,6 +339,18 @@ fn problems() -> Vec<Problem> {
         Problem {
             base: Some("Absent Amulet".into()),
             ..problem("amulet", ALL, &[(1, &[("IncreasedLife", 33)])])
+        },
+        // Slots that must stay open.
+        Problem {
+            open: [1, 2],
+            ..problem(
+                "boots_str",
+                ALL,
+                &[
+                    (1, &[("IncreasedLife", 38)]),
+                    (1, &[("FireResistance", 60)]),
+                ],
+            )
         },
     ]
 }

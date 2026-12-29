@@ -71,6 +71,7 @@ impl TargetScreen {
             self.problem.class = id;
             self.problem.base = None;
             self.problem.lines.clear();
+            self.problem.open = [0; 2];
             self.notes.clear();
         }
         if let Ok(class) = data.class(&self.problem.class)

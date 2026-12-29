@@ -261,6 +261,7 @@ fn differences_from_the_plan() {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines: vec![Line {
             count: 1,
             mods: vec![Wanted {
@@ -289,6 +290,7 @@ fn other_plan() -> Problem {
         base: None,
         base_price: 3.0,
         rising: None,
+        open: [0; 2],
         lines: vec![Line {
             count: 2,
             mods: vec![Wanted {

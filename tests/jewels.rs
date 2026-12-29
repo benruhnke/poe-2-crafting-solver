@@ -24,6 +24,7 @@ fn jewel(class: &str, forgemarks: bool, lines: &[(usize, &[&str])]) -> Problem {
         base: None,
         base_price: 1.0,
         rising: None,
+        open: [0; 2],
         lines: (lines.iter())
             .map(|(count, mods)| Line {
                 count: *count,
